@@ -370,6 +370,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_featured_artist_is_the_same_song() {
+        let a = Track { title: "More To Life".into(), artist: "Jason Ross feat. RUNN".into(), ..Default::default() };
+        let b = Track { title: "More To Life".into(), artist: "Jason Ross, RUNN".into(), ..Default::default() };
+        let c = Track { title: "More To Life".into(), artist: "Jason Ross ft RUNN".into(), ..Default::default() };
+        assert_eq!(song_key(&a), song_key(&b));
+        assert_eq!(song_key(&c), song_key(&b));
+        // (a name with "ft" inside it isn't cut)
+        let d = Track { title: "X".into(), artist: "Daft Punk".into(), ..Default::default() };
+        assert_eq!(song_key(&d), "daftpunk|x");
+    }
+
+    #[test]
     fn soundcloud_titles_name_their_artist() {
         let t = Track::soundcloud(&serde_json::json!({ "id": 5, "kind": "track", "title": "Krewella - Alive (Sumant Remix)", "user": { "username": "sumant" }, "duration": 180000 })).unwrap();
         assert_eq!((t.artist.as_str(), t.title.as_str()), ("Krewella", "Alive (Sumant Remix)"));
@@ -447,7 +459,10 @@ pub fn song_key(t: &Track) -> String {
             _ => {}
         }
     }
+    // (the first artist: "A, B", "A & B" and "A feat. B" all A)
     let artist = t.artist.split([',', '&']).next().unwrap_or("");
+    let low = artist.to_ascii_lowercase();
+    let artist = [" feat.", " feat ", " ft.", " ft ", " featuring "].iter().filter_map(|w| low.find(w)).min().map_or(artist, |i| &artist[..i]);
     let title = words(&title).join(" ");
     if title.is_empty() { String::new() } else { format!("{}|{title}", words(artist).join("")) }
 }

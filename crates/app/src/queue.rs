@@ -388,6 +388,34 @@ pub fn spread_platforms(list: Vec<Track>) -> Vec<Track> {
     out
 }
 
+/// As spread_platforms, a group at a time (the list in its groups' order already): each group's
+/// platforms take turns, and a group starts only when the one before it is used up
+pub fn spread_platforms_in_groups(list: Vec<Track>, group: impl Fn(&Track) -> u8) -> Vec<Track> {
+    let mut out = Vec::with_capacity(list.len());
+    let mut run: Vec<Track> = Vec::new();
+    let mut at = None;
+    for t in list {
+        let g = group(&t);
+        if at.is_some_and(|a| a != g) { out.extend(spread_platforms(std::mem::take(&mut run))); }
+        at = Some(g);
+        run.push(t);
+    }
+    out.extend(spread_platforms(run));
+    out
+}
+
+/// A list's Refresh (Rediscover's): what was at the top (`top` of them) joins those moved on from, and
+/// those go to the back, the rest in their order; all of them moved on from, it starts over. Opened
+/// afresh (`refreshed` false), nothing is moved on from. `seen`: those moved on from, and the top now.
+pub fn move_on(list: Vec<Track>, seen: &mut (std::collections::HashSet<String>, Vec<String>), refreshed: bool, top: usize) -> Vec<Track> {
+    if refreshed { let was = std::mem::take(&mut seen.1); seen.0.extend(was); } else { seen.0.clear(); seen.1.clear(); }
+    if list.iter().all(|t| seen.0.contains(&t.key)) { seen.0.clear(); }
+    let (old, new): (Vec<Track>, Vec<Track>) = list.into_iter().partition(|t| seen.0.contains(&t.key));
+    let out: Vec<Track> = new.into_iter().chain(old).collect();
+    seen.1 = out.iter().take(top).map(|t| t.key.clone()).collect();
+    out
+}
+
 /// Shuffling your Library or a playlist (as the web app's spaceRecent): what you've heard within the
 /// time frame comes up by how much of the list it is: 10% of it, once every 10 songs; 50%, once every
 /// 2. The rest play in between, in the order given.
@@ -554,6 +582,30 @@ mod tests {
         let out = spread_platforms(list);
         assert_eq!(out.len(), 12);
         assert_eq!(out.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["a0", "b1", "a1", "b2", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"]);
+    }
+
+    #[test]
+    fn rediscover_plays_never_heard_songs_before_heard_ones() {
+        // (SoundCloud: one never heard, two heard; YouTube: three never heard. All four never heard first)
+        let list = vec![t("a0", "x", true), t("b0", "y", false), t("b1", "y", false), t("b2", "y", false), t("a1", "x", true), t("a2", "x", true)];
+        let out = spread_platforms_in_groups(list, |x| if x.key == "a1" || x.key == "a2" { 1 } else { 0 });
+        assert_eq!(out.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["b0", "a0", "b1", "b2", "a1", "a2"]);
+    }
+
+    #[test]
+    fn refresh_offers_songs_not_offered_yet() {
+        let list = || (0..5).map(|k| t(&format!("s{k}"), "x", true)).collect::<Vec<_>>();
+        let keys = |v: &[Track]| v.iter().map(|x| x.key.clone()).collect::<Vec<_>>();
+        let mut seen = Default::default();
+        assert_eq!(keys(&move_on(list(), &mut seen, false, 2)), ["s0", "s1", "s2", "s3", "s4"]);
+        // (Refresh: the top two go to the back)
+        assert_eq!(keys(&move_on(list(), &mut seen, true, 2)), ["s2", "s3", "s4", "s0", "s1"]);
+        assert_eq!(keys(&move_on(list(), &mut seen, true, 2))[..1], ["s4"]);
+        // (all offered: it starts over)
+        assert_eq!(keys(&move_on(list(), &mut seen, true, 2))[..2], ["s0", "s1"]);
+        // (opened afresh: nothing moved on from)
+        move_on(list(), &mut seen, true, 2);
+        assert_eq!(keys(&move_on(list(), &mut seen, false, 2))[..2], ["s0", "s1"]);
     }
 
     fn t(key: &str, artist: &str, sc: bool) -> Track {

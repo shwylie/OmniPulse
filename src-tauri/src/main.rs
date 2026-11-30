@@ -186,10 +186,10 @@ fn config_status() -> Value { omnipulse_core::config_status() }
 fn config_set(fields: serde_json::Map<String, Value>) -> Result<(), String> { omnipulse_core::config_set(&fields) }
 /// Settings > App > Back Up: settings and what you've added, into a .zip (crates/core/src/backup.rs)
 #[tauri::command]
-fn backup_create(dest: String, web: String) -> Result<usize, String> { omnipulse_core::backup::create(&dest, &web) }
+fn backup_create(dest: String, web: String) -> Result<usize, String> { omnipulse_core::backup::create_plain(&dest, &web) }
 /// Puts a backup back; returns the page's saved data from it
 #[tauri::command]
-fn backup_restore(src: String) -> Result<String, String> { omnipulse_core::backup::restore(&src) }
+fn backup_restore(src: String) -> Result<String, String> { omnipulse_core::backup::restore(&src, "") }
 /// Opens a platform's developer pages in your browser (only those)
 #[tauri::command]
 fn open_setup_page(url: String) -> Result<(), String> { omnipulse_core::open_setup_page(&url) }

@@ -147,7 +147,9 @@ pub async fn find(t: &Track, prefs: &Value, locals: &[Track], elsewhere: bool) -
         decide(&t.key, None);
         return None;
     }
-    let got = look_in(&ids, t, locals, &[]).await;
+    // (a stranger's re-upload isn't taken here: the song's own source, below these, plays it as it is, a
+    // catalogue song's YouTube Music version (a "Car Music Mix" re-upload was played over the right one))
+    let got = look_in(&ids, t, locals, &[], false).await;
     decide(&t.key, got.clone());
     got
 }
@@ -199,7 +201,8 @@ pub fn strong(t: &Track, c: &Track) -> bool {
 
 /// The song looked for in these sources, in order: the first with it (each asked up to three ways). A
 /// stranger's re-upload on SoundCloud is noted and passed over; it plays only if nothing better turns up
-async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String]) -> Option<Track> {
+/// `take_weak`: a re-upload's taken when nothing better is found (only when the song's own way has failed)
+async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], take_weak: bool) -> Option<Track> {
     let qs = queries(t);
     let mut weak: Option<(String, Track)> = None;
     for id in ids {
@@ -211,7 +214,8 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String]) -
                 omnipulse_core::diag::note(&format!("Play From: {} - {} plays from {} ({}), asked \"{q}\"", t.artist, t.title, id, c.key));
                 return Some(c);
             }
-            if weak.is_none() { if let Some(c) = best(t, found) { weak = Some((id.clone(), c)); } }
+            // (a re-upload as long as the song, give or take: a shorter "mix" or edit of it isn't the song)
+            if weak.is_none() && take_weak { if let Some(c) = best(t, found).filter(|c| t.go_plus || close_length(t, c)) { weak = Some((id.clone(), c)); } }
             // (your files and YouTube Music: one look is every look)
             if matches!(id.as_str(), "local" | "youtube") { break; }
         }
@@ -221,6 +225,13 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String]) -
         return Some(c);
     }
     None
+}
+
+/// A re-upload's length against the song's: within 5 seconds, or 3% of a long one (164 s for 177 s isn't it)
+fn close_length(t: &Track, c: &Track) -> bool {
+    if t.ms == 0 || c.ms == 0 { return true; }
+    let diff = (t.ms as i64 - c.ms as i64).unsigned_abs();
+    diff <= 5_000.max(t.ms / 33)
 }
 
 /// The song's own way failed (a preview, YouTube paused, no version of it): every source that's on asked,
@@ -234,7 +245,7 @@ pub async fn find_anywhere(t: &Track, prefs: &Value, locals: &[Track], failed: &
     let ids: Vec<String> = sources(prefs).into_iter().map(|(i, _)| i).filter(|i| *i != own && !off.contains(i)).collect();
     if ids.is_empty() { return None; }
     omnipulse_core::diag::note(&format!("Play From: {} - {} couldn't play its own way: every source that's on asked", t.artist, t.title));
-    let got = look_in(&ids, t, locals, failed).await;
+    let got = look_in(&ids, t, locals, failed, true).await;
     if got.is_some() { decide(&t.key, got.clone()); }
     got
 }
@@ -279,6 +290,16 @@ mod tests {
         forget_all();
         assert!(rt.block_on(find(&yt, &json!({ "playFromOff": ["youtube", "local", "soundcloud"] }), &[strobe], false)).is_none());
         forget_all();
+    }
+
+    /// A re-upload as a stand-in: only one as long as the song ("Body Talks", 177 s: a 164 s "Car Music Mix" isn't it)
+    #[test]
+    fn a_stand_in_is_as_long_as_the_song() {
+        let t = Track { key: "mb:1".into(), title: "Body Talks".into(), artist: "The Struts feat. Kesha".into(), ms: 177_000, ..Default::default() };
+        let mix = Track { key: "514086462".into(), ms: 164_090, ..Default::default() };
+        let same = Track { key: "2".into(), ms: 178_500, ..Default::default() };
+        assert!(!close_length(&t, &mix));
+        assert!(close_length(&t, &same));
     }
 
     #[test]

@@ -382,6 +382,15 @@ fn load_into(shared: &Shared, page: &'static str, title: String, fut: impl std::
 
 /// Rediscover at its shortest: topped up to this with the likes heard longest ago
 const REDISCOVER_MIN: usize = 100;
+/// Rediscover's top, as Refresh moves it on: this many at a time
+const REDISCOVER_TOP: usize = 50;
+
+thread_local! {
+    /// Rediscover: the songs Refresh has moved on from, and the ones at the top now
+    static REDISCOVER_OFFERED: RefCell<(std::collections::HashSet<String>, Vec<String>)> = RefCell::new(Default::default());
+    /// Rediscover opened by Refresh (not from the sidebar)
+    static REDISCOVER_REFRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -536,7 +545,16 @@ fn open_page_now(shared: &Shared, page: &str) {
             // (the platforms taking turns, spread evenly by their shares, every track kept: an even split
             // stopped when the smallest ran out, so a few forgotten music files or YouTube Music likes cut
             // Rediscover to twice as many tracks)
-            let pool = queue::spread_platforms(pool);
+            // (by how long ago they were heard: never, over a year, half a year, three months, the rest;
+            // each group's platforms taking turns, so one platform running out of never-heard songs doesn't
+            // bring forward its ones from five weeks ago while another still has never-heard ones)
+            let now = now_ms();
+            let group = |t: &Track| { let l = h.last(t); if l == 0 { 0 } else { match now.saturating_sub(l) / (MONTH_MS) { 12.. => 1, 6.. => 2, 3.. => 3, _ => 4 } } };
+            let pool = queue::spread_platforms_in_groups(pool, group);
+            // (Refresh: the ones it just put at the top go to the back, so each press offers ones you haven't
+            // been offered yet, not the same songs in a new order; opened afresh, it starts over)
+            let refreshed = REDISCOVER_REFRESH.with(|r| r.replace(false));
+            let pool = REDISCOVER_OFFERED.with(|o| queue::move_on(pool, &mut o.borrow_mut(), refreshed, REDISCOVER_TOP));
             let none = { let a = shared.borrow(); a.web.favourites.is_empty() && !a.library.iter().any(|t| t.plat() != "local") };
             // (nothing liked yet: asked for some, as the web app's card)
             let sub = if none { "For better recommendations, add some music to your likes or favourites with the heart or the star on any song. Discover and Rediscover will be built around it.".to_string() } else if safe && pool.len() < REDISCOVER_MIN { format!("Stream-Safe Music is on, so only your likes that are safe on stream are here: {}. Autoplay carries on with safe music after them. To have more, clear more artists or labels in Settings > Streaming > What Counts as Safe.", plural(pool.len(), "song", "songs")) } else if pool.is_empty() { "You've played all your likes recently.".to_string() } else if topped { "Likes you haven't heard in a while, the longest-forgotten first.".to_string() } else { "Likes you haven't heard in a month or more, the longest-forgotten first.".to_string() };
@@ -1530,7 +1548,8 @@ fn open_artist_named(shared: &Shared, name: &str) {
             let found = a.clone();
             let _ = slint::invoke_from_event_loop(move || SHARED.with(|s| { NAMED.with(|n| *n.borrow_mut() = Some(found)); if let Some(sh) = s.borrow().clone() { follow_paint(&sh); } }));
         }
-        let on = a.plats().into_iter().map(|p| if p == "spotify" { "Spotify" } else { "SoundCloud" }).collect::<Vec<_>>().join(" and ");
+        let on = a.plats().into_iter().map(|p| match p { "spotify" => "Spotify", "youtube" => "YouTube Music", _ => "SoundCloud" }).collect::<Vec<_>>();
+        let on = match on.split_last() { Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")), _ => on.join("") };
         let (t, dz) = tokio::join!(sources::artist_tracks(&a), artist_top(&name, cat));
         let t = sources::once_each(sources::interleave(vec![mine.clone(), t, dz]));
         let liked = if mine.is_empty() { String::new() } else { format!("{} you like first. ", plural(mine.len(), "song", "songs")) };
@@ -12210,6 +12229,8 @@ fn crash_send(shared: &Shared, text: String) {
 thread_local! {
     /// what an OK does, while it's asked
     static ASKED: RefCell<Option<Box<dyn FnOnce(&Shared)>>> = const { RefCell::new(None) };
+    /// what was typed in its box, as it was answered
+    static ASK_TYPED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Asks (a title, what it'll do, the OK button's word); OK does `then`, Cancel nothing. The self-test
@@ -12225,7 +12246,11 @@ fn ask(shared: &Shared, title: &str, text: &str, ok: &str, then: impl FnOnce(&Sh
 }
 
 fn ask_answer_ui(shared: &Shared, ok: bool) {
-    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_ask_open(false); ui.set_ask_input_on(false); ui.set_ask_input_secret(false); }
+    // (a secret typed (a password, a link): not kept in the box once it's answered or cancelled; what OK does has read it)
+    let secret = shared.borrow().ui.upgrade().is_some_and(|ui| ui.get_ask_input_secret());
+    let typed = shared.borrow().ui.upgrade().map(|ui| ui.get_ask_input().to_string()).unwrap_or_default();
+    ASK_TYPED.with(|t| *t.borrow_mut() = if ok { Some(typed) } else { None });
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_ask_open(false); ui.set_ask_input_on(false); ui.set_ask_input_secret(false); if secret { ui.set_ask_input("".into()); } }
     let then = ASKED.with(|a| a.borrow_mut().take());
     if ok { if let Some(f) = then { f(shared); } }
 }
@@ -12335,7 +12360,7 @@ fn ask_input(shared: &Shared, title: &str, text: &str, ok: &str, now: &str, hint
     ui.set_ask_input_options(ModelRc::from(Rc::new(VecModel::from(options.into_iter().map(slint::SharedString::from).collect::<Vec<_>>()))));
     ui.set_ask_input_on(true);
     ask(shared, title, text, ok, move |s| {
-        let typed = s.borrow().ui.upgrade().map(|u| u.get_ask_input().to_string()).unwrap_or_default();
+        let typed = ASK_TYPED.with(|t| t.borrow_mut().take()).unwrap_or_default();
         then(s, typed);
     });
 }
@@ -14032,22 +14057,51 @@ fn backup_make(shared: &Shared) {
         let (dd, mm) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
         format!("{}-{mm:02}-{dd:02}", yoe + era * 400 + i64::from(mm <= 2))
     };
-    let Some(dest) = ask_path(rfd::FileDialog::new().set_title("Back up OmniPulse").set_file_name(format!("OmniPulse Backup {day}.zip")).add_filter("OmniPulse backup", &["zip"]), Ask::Save, { let s = shared.clone(); move || backup_make(&s) }) else { return };
-    let msg = match omnipulse_core::backup::create(&dest.to_string_lossy(), &backup_web()) {
-        Ok(n) => format!("Backed up: your settings and {n} {}.", if n == 1 { "file" } else { "files" }),
-        Err(e) => format!("Couldn't back up: {e}"),
-    };
-    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(msg.into()); }
+    let Some(dest) = ask_path(rfd::FileDialog::new().set_title("Back up OmniPulse").set_file_name(format!("OmniPulse Backup {day}.opbackup")).add_filter("OmniPulse backup", &["opbackup"]), Ask::Save, { let s = shared.clone(); move || backup_make(&s) }) else { return };
+    // (a password, typed twice: the backup holds your sign-ins, and nothing in it opens without it)
+    let min = omnipulse_core::backup::MIN_PASSWORD;
+    ask_input(shared, "Lock Your Backup", &format!("Your backup has your sign-ins in it, so it's locked with a password. Type one of at least {min} characters. You'll need it to restore the backup, and it can't be found again if you forget it."), "Next", "", "Password", Vec::new(), move |s, pw| {
+        if pw.chars().count() < min { return backup_said(s, format!("Not backed up: the password needs at least {min} characters.")); }
+        ask_input(s, "Type It Again", "Type the same password again, to be sure it's the one you meant.", "Back Up", "", "Password again", Vec::new(), move |s, again| {
+            if again != pw { return backup_said(s, "Not backed up: the two passwords weren't the same.".into()); }
+            backup_said(s, "Backing up...".into());
+            let (rt, weak) = { let a = s.borrow(); (a.rt.clone(), a.ui.clone()) };
+            let web = backup_web();
+            rt.spawn_blocking(move || {
+                let msg = match omnipulse_core::backup::create(&dest.to_string_lossy(), &web, &pw) {
+                    Ok((n, true)) => format!("Backed up: your settings, sign-ins and {n} {}. Keep the password safe.", if n == 1 { "file" } else { "files" }),
+                    Ok((n, false)) => format!("Backed up: your settings and {n} {}. Keep the password safe.", if n == 1 { "file" } else { "files" }),
+                    Err(e) => format!("Couldn't back up: {e}"),
+                };
+                let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
+            });
+        });
+        if let Some(ui) = s.borrow().ui.upgrade() { ui.set_ask_input_secret(true); }
+    });
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_ask_input_secret(true); }
+}
+
+/// Said in the status line, the password box emptied
+fn backup_said(shared: &Shared, msg: String) {
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_ask_input("".into()); ui.set_status(msg.into()); }
 }
 
 fn backup_restore(shared: &Shared) {
-    let Some(src) = ask_path(rfd::FileDialog::new().set_title("Restore an OmniPulse backup").add_filter("OmniPulse backup", &["zip"]), Ask::Open, { let s = shared.clone(); move || backup_restore(&s) }) else { return };
-    ask(shared, "Restore this backup?", "Your settings, favourites, playlists, stats and alerts are replaced with the backup's, and OmniPulse starts again.", "Restore", move |shared| backup_restore_from(shared, src));
+    let Some(src) = ask_path(rfd::FileDialog::new().set_title("Restore an OmniPulse backup").add_filter("OmniPulse backup", &["opbackup", "zip"]), Ask::Open, { let s = shared.clone(); move || backup_restore(&s) }) else { return };
+    let confirm = |shared: &Shared, src: std::path::PathBuf, pw: String| {
+        ask(shared, "Restore this backup?", "Your settings, sign-ins, favourites, playlists, stats and alerts are replaced with the backup's, and OmniPulse starts again.", "Restore", move |shared| backup_restore_from(shared, src, pw));
+    };
+    if !omnipulse_core::backup::is_locked(&src.to_string_lossy()) { return confirm(shared, src, String::new()); }
+    ask_input(shared, "Unlock the Backup", "Type the password you chose when you made this backup.", "Unlock", "", "Password", Vec::new(), move |s, pw| {
+        if let Some(ui) = s.borrow().ui.upgrade() { ui.set_ask_input("".into()); }
+        confirm(s, src, pw);
+    });
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_ask_input_secret(true); }
 }
 
-fn backup_restore_from(shared: &Shared, src: std::path::PathBuf) {
+fn backup_restore_from(shared: &Shared, src: std::path::PathBuf, pw: String) {
     let status = |m: String| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(m.into()); };
-    let web = match omnipulse_core::backup::restore(&src.to_string_lossy()) {
+    let web = match omnipulse_core::backup::restore(&src.to_string_lossy(), &pw) {
         Ok(w) => w,
         Err(e) => return status(format!("Couldn't restore it: {e}")),
     };
@@ -15806,6 +15860,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if page == "mix" { return mix_refresh(&s); }
         if page == "artists" { s.borrow_mut().artists = None; }
         if page == "discover" { return open_discover_fresh(&s); }
+        if page == "rediscover" { REDISCOVER_REFRESH.with(|r| r.set(true)); }
         open_page(&s, &page);
     });
     let s = shared.clone();
@@ -16839,6 +16894,7 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("scpl") { vec![(9, "play"), (14, "scplaylists"), (20, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("np") { vec![(9, "play"), (14, "now"), (18, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("versions") { vec![(9, "play"), (10, "artistnamed"), (30, "vopen"), (31, "listdown"), (32, "artistalbums"), (45, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("artistrow") { vec![(9, "play"), (10, "artistnamed"), (20, "list"), (21, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("rhythm") { vec![(9, "play"), (100, "rhythm"), (101, "end")] }
             // (OMNIPULSE_SELFTEST_PLAN=dnd: a Library track dragged onto the queue; what the sidebar would take,
             // only asked, nothing dropped on your playlists)

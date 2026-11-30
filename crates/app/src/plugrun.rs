@@ -13,6 +13,12 @@
 // With "app": OmniPulse.app.request(user, query, platform), .wrongSong(user, isMod), .nowPlaying(),
 // .alert({ type, user, amount, message }), .openUrl(url), .say(text), .saveSettings(values), each a
 // promise of the app's answer; and register({ start() }) runs once it's up.
+// With "server": OmniPulse.serve(port, seconds) -> { address } answers requests from your network (this
+// PC's address on it, the port given) till the time's up or OmniPulse.stopServing(); each one goes to
+// OmniPulse.onRequest({ method, path, query, body, from }) -> { status, body, type }. With "signins":
+// OmniPulse.signIns() -> { files, spotifyLikes } (your sign-ins, to carry them to another device of yours).
+// Any plugin: OmniPulse.seal(text, code, salt) (sealed with a code, core::seal) and
+// OmniPulse.randomText(length, characters).
 
 use omnipulse_core as core;
 use rquickjs::{Context, Function, Runtime};
@@ -94,6 +100,8 @@ enum Msg {
     Socket(u32, &'static str, String),
     /// the app's answer to an app call (its number, the answer)
     App(u32, String),
+    /// a request to its server: (its number, the request as JSON)
+    Request(u32, String),
     /// stopped: its thread ends and its sockets close, though they still hold its inbox's senders
     Stop,
 }
@@ -170,8 +178,21 @@ var __sock_event = (id, kind, data) => {
   const f = kind === "open" ? s.onopen : kind === "message" ? s.onmessage : s.onclose;
   if (typeof f === "function") { try { f(data); } catch (e) { __host_log("socket: " + ((e && e.message) || e)); } }
 };
+// a request to its server, from the app: the script's onRequest answers it
+var __serve_event = (n, req) => {
+  Promise.resolve()
+    .then(() => { const f = OmniPulse.onRequest; if (typeof f !== "function") return { status: 404, body: "{}" }; return f(JSON.parse(req)); })
+    .then((r) => { r = r || {}; const b = r.body == null ? "" : typeof r.body === "string" ? r.body : JSON.stringify(r.body); __host_respond(n, Number(r.status) || 200, b, String(r.type || "application/json")); },
+      (e) => __host_respond(n, 500, JSON.stringify({ error: String((e && e.message) || e) }), "application/json"));
+};
 var OmniPulse = {
   settings: {},
+  onRequest: null,
+  serve(port, seconds) { const r = JSON.parse(__host_serve(Number(port) || 0, Number(seconds) || 0)); if (r.error) throw new Error(r.error); return r; },
+  stopServing() { __host_unserve(); },
+  signIns() { const r = JSON.parse(__host_signins()); if (r.error) throw new Error(r.error); return r; },
+  seal(text, code, salt) { const r = JSON.parse(__host_seal(String(text), String(code), String(salt == null ? "" : salt))); if (r.error) throw new Error(r.error); return r.ok; },
+  randomText(len, chars) { return __host_random(Number(len) || 0, String(chars || "")); },
   register(x) { __impl = x || {}; },
   async fetch(url, init) {
     init = init || {};
@@ -208,7 +229,8 @@ pub fn start(pkg: &core::plugins::Package, settings: &Value, rt: tokio::runtime:
     let (jobs, inbox) = std::sync::mpsc::channel::<Msg>();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Vec<String>, String>>();
     let hosts = core::plugins::hosts_with(&pkg.manifest, settings);
-    let caps = Caps { sockets: pkg.manifest.capabilities.iter().any(|c| c == "sockets"), app: pkg.manifest.capabilities.iter().any(|c| c == "app"), hosts: hosts.clone() };
+    let has = |c: &str| pkg.manifest.capabilities.iter().any(|x| x == c);
+    let caps = Caps { sockets: has("sockets"), app: has("app"), server: has("server"), signins: has("signins"), hosts: hosts.clone() };
     let (code, settings, pid, tx) = (pkg.code.clone(), settings.to_string(), id.clone(), jobs.clone());
     std::thread::Builder::new()
         .name(format!("plugin {id}"))
@@ -234,7 +256,127 @@ fn rt_spawn_start(p: Arc<Plugin>) {
 struct Caps {
     sockets: bool,
     app: bool,
+    /// answers requests from your network
+    server: bool,
+    /// sees your sign-ins
+    signins: bool,
     hosts: Vec<String>,
+}
+
+/// A plugin's server: what stops it, and its requests waiting for the script's answers
+#[derive(Default)]
+struct Serving {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    waiting: HashMap<u32, tokio::sync::oneshot::Sender<(u16, String, String)>>,
+}
+
+/// This PC's address on the local network (the one it would reach the internet from), if any
+fn lan_ip() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("8.8.8.8:80").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback()).then(|| ip.to_string())
+}
+
+/// Starts a plugin's server (the one it had stops): on `port`, for `secs` at most. Its address on the network.
+fn serve(rt: &tokio::runtime::Handle, tx: &std::sync::mpsc::Sender<Msg>, next: Arc<std::sync::atomic::AtomicU32>, srv: &Arc<Mutex<Serving>>, id: &str, port: u32, secs: u32) -> Result<String, String> {
+    if !(1024..=65535).contains(&port) {
+        return Err("the port must be from 1024 to 65535".into());
+    }
+    let ip = lan_ip().ok_or("This PC isn't on a network.")?;
+    if let Some(old) = srv.lock().unwrap().stop.take() { let _ = old.send(()); }
+    // (the one it had lets go of the port as it stops: tried again for a moment)
+    let mut bound = Err(String::new());
+    for _ in 0..20 {
+        bound = std::net::TcpListener::bind(("0.0.0.0", port as u16)).map_err(|e| format!("Port {port} is in use or blocked ({e})."));
+        if bound.is_ok() { break; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let listener = bound?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+    srv.lock().unwrap().stop = Some(stop_tx);
+    let secs = secs.clamp(1, 3600);
+    let (tx, srv, id2) = (tx.clone(), srv.clone(), id.to_string());
+    rt.spawn(async move {
+        let Ok(l) = tokio::net::TcpListener::from_std(listener) else { return };
+        let end = tokio::time::sleep(Duration::from_secs(secs as u64));
+        tokio::pin!(end);
+        loop {
+            tokio::select! {
+                _ = &mut end => break,
+                // (stopped, another started, or the plugin's gone)
+                _ = &mut stop_rx => break,
+                a = l.accept() => if let Ok((sock, from)) = a {
+                    let (tx, srv, next) = (tx.clone(), srv.clone(), next.clone());
+                    tokio::spawn(async move { serve_one(sock, from, tx, srv, next).await; });
+                },
+            }
+        }
+        core::diag::note(&format!("[plugin {id2}] stopped answering on port {port}"));
+    });
+    core::diag::note(&format!("[plugin {id}] answering on {ip}:{port} for {secs} s"));
+    Ok(format!("{ip}:{port}"))
+}
+
+/// One request to a plugin's server: read, given to the script, its answer sent back
+async fn serve_one(mut sock: tokio::net::TcpStream, from: std::net::SocketAddr, tx: std::sync::mpsc::Sender<Msg>, srv: Arc<Mutex<Serving>>, next: Arc<std::sync::atomic::AtomicU32>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        let n = match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk)).await { Ok(Ok(n)) if n > 0 => n, _ => return };
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break i + 4; }
+        if buf.len() > 16 * 1024 { return; }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next().unwrap_or("").split(' ');
+    let (method, target) = (first.next().unwrap_or("").to_string(), first.next().unwrap_or("/").to_string());
+    let len = lines.filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()).unwrap_or(0).min(64 * 1024);
+    let mut body = buf[head_end..].to_vec();
+    while body.len() < len {
+        let n = match tokio::time::timeout(Duration::from_secs(5), sock.read(&mut chunk)).await { Ok(Ok(n)) if n > 0 => n, _ => break };
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(len);
+    let (path, q) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let query: serde_json::Map<String, Value> = q.split('&').filter(|kv| !kv.is_empty()).map(|kv| { let (k, v) = kv.split_once('=').unwrap_or((kv, "")); (pct_decode(k), Value::String(pct_decode(v))) }).collect();
+    let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let (rtx, rrx) = tokio::sync::oneshot::channel();
+    srv.lock().unwrap().waiting.insert(n, rtx);
+    let req = json!({ "method": method, "path": path, "query": query, "body": String::from_utf8_lossy(&body), "from": from.ip().to_string() });
+    let (status, text, kind) = if tx.send(Msg::Request(n, req.to_string())).is_err() {
+        (410, "{}".to_string(), "application/json".to_string())
+    } else {
+        match tokio::time::timeout(Duration::from_secs(CALL_SECS), rrx).await {
+            Ok(Ok(r)) => r,
+            _ => (500, r#"{"error":"it took too long to answer"}"#.to_string(), "application/json".to_string()),
+        }
+    };
+    srv.lock().unwrap().waiting.remove(&n);
+    let reason = match status { 200 => "OK", 201 => "Created", 204 => "No Content", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found", 410 => "Gone", 429 => "Too Many Requests", 500 => "Internal Server Error", _ => "" };
+    let kind: String = kind.chars().filter(|c| !c.is_control()).take(100).collect();
+    let resp = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
+    let _ = sock.write_all(resp.as_bytes()).await;
+    let _ = sock.write_all(text.as_bytes()).await;
+    let _ = sock.shutdown().await;
+}
+
+/// A query's part as it was meant: %XX and + undone
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => { out.push(b' '); i += 1; }
+            b'%' if i + 2 < b.len() => match u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16) { Ok(x) => { out.push(x); i += 3; } Err(_) => { out.push(b'%'); i += 1; } },
+            c => { out.push(c); i += 1; }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 /// Whether a plugin may open this socket: wss:// to one of its sites, or ws:// to this PC (OBS's)
@@ -258,6 +400,7 @@ fn run(id: String, code: String, settings: String, caps: Caps, rt: tokio::runtim
     let replies: Arc<Mutex<Vec<(u32, String)>>> = Arc::new(Mutex::new(Vec::new()));
     let socks: Arc<Mutex<HashMap<u32, tokio::sync::mpsc::UnboundedSender<Option<String>>>>> = Arc::new(Mutex::new(HashMap::new()));
     let next_n = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let serving: Arc<Mutex<Serving>> = Arc::new(Mutex::new(Serving::default()));
     let next = { let n = next_n.clone(); move || n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 };
     let started: Result<Vec<String>, String> = ctx.with(|ctx| {
         let g = ctx.globals();
@@ -351,6 +494,29 @@ fn run(id: String, code: String, settings: String, caps: Caps, rt: tokio::runtim
         let lid = id.clone();
         // (a plugin's log line: into the app's diag log, with the rest of what happened, not only the console)
         g.set("__host_log", Function::new(ctx.clone(), move |s: String| { core::diag::note(&format!("[plugin {lid}] {}", s.chars().take(2000).collect::<String>())); }).map_err(e)?).map_err(e)?;
+        // a server on your network: only with "server" (one at a time; its requests answered by the script)
+        let (rt5, tx5, nn, srv, lid, server_ok) = (rt.clone(), tx.clone(), next_n.clone(), serving.clone(), id.clone(), caps.server);
+        g.set("__host_serve", Function::new(ctx.clone(), move |port: u32, secs: u32| -> String {
+            if !server_ok { return json!({ "error": "this plugin can't answer on your network (its manifest doesn't ask to)" }).to_string(); }
+            match serve(&rt5, &tx5, nn.clone(), &srv, &lid, port, secs) { Ok(a) => json!({ "address": a }).to_string(), Err(e) => json!({ "error": e }).to_string() }
+        }).map_err(e)?).map_err(e)?;
+        let srv = serving.clone();
+        g.set("__host_unserve", Function::new(ctx.clone(), move || { if let Some(s) = srv.lock().unwrap().stop.take() { let _ = s.send(()); } }).map_err(e)?).map_err(e)?;
+        let srv = serving.clone();
+        g.set("__host_respond", Function::new(ctx.clone(), move |n: u32, status: u32, body: String, kind: String| {
+            if let Some(w) = srv.lock().unwrap().waiting.remove(&n) { let _ = w.send((status.clamp(100, 599) as u16, body, kind)); }
+        }).map_err(e)?).map_err(e)?;
+        // your sign-ins: only with "signins"
+        let (signins_ok, lid) = (caps.signins, id.clone());
+        g.set("__host_signins", Function::new(ctx.clone(), move || -> String {
+            if !signins_ok { return json!({ "error": "this plugin can't see your sign-ins (its manifest doesn't ask to)" }).to_string(); }
+            core::diag::note(&format!("[plugin {lid}] read your sign-ins"));
+            match core::plugins::sign_ins() { Ok(v) => v.to_string(), Err(e) => json!({ "error": e }).to_string() }
+        }).map_err(e)?).map_err(e)?;
+        g.set("__host_seal", Function::new(ctx.clone(), move |text: String, code: String, salt: String| -> String {
+            match core::seal::seal(text.as_bytes(), &code, &salt) { Ok(s) => json!({ "ok": s }).to_string(), Err(e) => json!({ "error": e }).to_string() }
+        }).map_err(e)?).map_err(e)?;
+        g.set("__host_random", Function::new(ctx.clone(), move |len: u32, chars: String| -> String { core::seal::random_text(len as usize, &chars) }).map_err(e)?).map_err(e)?;
         ctx.eval::<(), _>(BOOT).map_err(|e| format!("its setup failed: {e}"))?;
         let set: Function = g.get("__settings").map_err(|e| e.to_string())?;
         set.call::<_, ()>((settings,)).map_err(|e| e.to_string())?;
@@ -393,6 +559,7 @@ fn run(id: String, code: String, settings: String, caps: Caps, rt: tokio::runtim
                         g.get::<_, Function>("__call").and_then(|f| f.call::<_, ()>((n, job.method, job.args)))
                     }
                     Msg::Fetched(n, r) | Msg::App(n, r) => g.get::<_, Function>("__host_done").and_then(|f| f.call::<_, ()>((n, r))),
+                    Msg::Request(n, r) => g.get::<_, Function>("__serve_event").and_then(|f| f.call::<_, ()>((n, r))),
                     Msg::Socket(n, kind, data) => {
                         // (each socket's open and close, and its first message, in the log: to see them reach the script)
                         if (kind != "message" || heard.insert(n)) && !SOCKET_HUSHED.lock().unwrap().remove(&n) { core::diag::note(&format!("[plugin {id}] socket {n} {kind}{} -> script", if kind == "message" { format!(" ({} chars)", data.len()) } else { String::new() })); }
@@ -424,8 +591,10 @@ fn run(id: String, code: String, settings: String, caps: Caps, rt: tokio::runtim
         let late: Vec<u32> = calls.iter().filter(|(_, (_, at))| Instant::now() >= *at).map(|(n, _)| *n).collect();
         for n in late { if let Some((reply, _)) = calls.remove(&n) { let _ = reply.send(Err("it took too long to answer".into())); } }
     }
-    // (its sockets closed as it goes)
+    // (its sockets closed as it goes, and its server)
     for (_, s) in socks.lock().unwrap().drain() { let _ = s.send(None); }
+    let stop = serving.lock().unwrap().stop.take();
+    if let Some(s) = stop { let _ = s.send(()); }
 }
 
 /// The message of what the script threw
@@ -558,6 +727,43 @@ mod tests {
         println!("{st:#?}");
         assert_eq!(st["up"], json!(true), "{st:#?}");
         stop(&p.id);
+    }
+
+    /// A plugin's server: requests reach its onRequest, its answer goes back; sign-ins and the server only
+    /// with their capabilities; seal opens with core::seal
+    #[test]
+    fn a_server_and_sign_ins_only_with_their_capabilities() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let code = r#"OmniPulse.register({ async go(port) {
+            OmniPulse.onRequest = async (req) => req.query.code === "AB CD" ? { status: 200, body: OmniPulse.seal("hi " + req.path, "AB CD", "s:") } : { status: 403, body: { error: "no" } };
+            return OmniPulse.serve(port, 30);
+        }, async signins() { try { OmniPulse.signIns(); return "seen"; } catch (e) { return e.message; } },
+        code() { return OmniPulse.randomText(8, "XY"); } });"#;
+        let mut with = pkg(code);
+        with.manifest.capabilities = vec!["server".into()];
+        let p = start(&with, &json!({}), rt.handle().clone()).unwrap();
+        let addr = rt.block_on(p.call("go", vec![json!(47913)])).unwrap();
+        assert!(addr["address"].as_str().unwrap().ends_with(":47913"), "{addr}");
+        let client = reqwest::Client::new();
+        let (bad, good) = rt.block_on(async {
+            let bad = client.get("http://127.0.0.1:47913/link?code=nope").send().await.unwrap().status().as_u16();
+            let good = client.get("http://127.0.0.1:47913/link?code=AB+CD").send().await.unwrap().text().await.unwrap();
+            (bad, good)
+        });
+        assert_eq!(bad, 403);
+        assert_eq!(core::seal::open(&good, "AB CD", "s:").unwrap(), b"hi /link");
+        assert!(rt.block_on(p.call("signins", vec![])).unwrap().as_str().unwrap().contains("manifest"));
+        let c = rt.block_on(p.call("code", vec![])).unwrap();
+        assert!(c.as_str().unwrap().len() == 8 && c.as_str().unwrap().chars().all(|x| x == 'X' || x == 'Y'));
+        stop(&p.id);
+        // (stopped: nothing answers there any more)
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(rt.block_on(async { client.get("http://127.0.0.1:47913/").timeout(Duration::from_secs(3)).send().await }).is_err());
+        // (without "server": refused)
+        let p = start(&pkg(code), &json!({}), rt.handle().clone()).unwrap();
+        assert!(rt.block_on(p.call("go", vec![json!(47914)])).unwrap_err().contains("manifest"));
+        stop(&p.id);
+        assert_eq!(pct_decode("a%20b+c%2"), "a b c%2");
     }
 
     #[test]

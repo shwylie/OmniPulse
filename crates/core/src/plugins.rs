@@ -483,6 +483,30 @@ pub async fn http_for(hosts: Vec<String>, url: &str, method: &str, headers: Vec<
     Ok(json!({ "status": status, "headers": hdrs, "body": String::from_utf8_lossy(&bytes) }))
 }
 
+/// The sign-in files a plugin with "signins" is given (relative to the data folder), each if it's there:
+/// SoundCloud's, Spotify's, Last.fm's, and your own keys
+pub const SIGN_IN_FILES: [&str; 4] = ["tokens.json", "librespot/credentials.json", "lastfm.json", "config.json"];
+
+/// What a plugin with "signins" sees (to carry them to another device of yours): the files' text by name,
+/// and your Spotify likes as this PC has read them, each one small (so the other device needn't ask Spotify
+/// for every song's details again: asked for thousands at once, Spotify answers a fraction)
+pub fn sign_ins() -> Result<Value, String> {
+    let dir = data_dir()?;
+    let mut files = serde_json::Map::new();
+    for f in SIGN_IN_FILES {
+        if let Ok(text) = std::fs::read_to_string(dir.join(f)) {
+            files.insert(f.to_string(), Value::String(text));
+        }
+    }
+    let likes: Value = std::fs::read_to_string(dir.join("state").join("native-spotify-likes.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let spotify: Vec<Value> = likes["tracks"].as_array().into_iter().flatten().filter_map(|t| {
+        let id = t["id"].as_str()?.strip_prefix("sp:")?;
+        Some(json!({ "id": id, "title": t["title"].as_str()?, "artist": t["displayArtist"].as_str().unwrap_or(""), "album": t["album"].as_str().unwrap_or(""),
+            "ms": t["duration"].as_u64().unwrap_or(0), "art": t["artwork_url"].as_str().unwrap_or("") }))
+    }).collect();
+    Ok(json!({ "files": files, "spotifyLikes": spotify }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

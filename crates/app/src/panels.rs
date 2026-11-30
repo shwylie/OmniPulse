@@ -865,6 +865,8 @@ pub fn plug_access(m: &omnipulse_core::plugins::Manifest) -> (Vec<String>, Vec<S
     if caps.contains("library") { can.push("Add its saved songs to your Library".into()); }
     if caps.contains("sockets") { can.push("Keep live connections open to its sites (a chat, its events)".into()); }
     if caps.contains("app") { warn.push("Lets the plugin use the app: add songs to your queue as requests, show alerts, read what's playing, open its sign-in pages in your browser, and keep its own settings. Only allow this for plugins you trust.".into()); }
+    if caps.contains("server") { warn.push("It can answer other devices on your network (your Wi-Fi), for a while each time it's started. Only allow this for plugins you trust.".into()); }
+    if caps.contains("signins") { warn.push("It can read your sign-ins (SoundCloud, Spotify, Last.fm) and your own keys, to carry them to another device of yours. Whoever it gives them to can use your accounts. Only allow this for plugins you trust.".into()); }
     if !web.is_empty() { can.push(format!("Connect to {}", web.join(", "))); }
     let sets = m.settings.as_array().cloned().unwrap_or_default();
     let typed: Vec<String> = m.host_settings.iter().map(|k| sets.iter().find(|s| s["key"] == *k).and_then(|s| s["label"].as_str()).unwrap_or(k).to_string()).collect();
@@ -873,7 +875,8 @@ pub fn plug_access(m: &omnipulse_core::plugins::Manifest) -> (Vec<String>, Vec<S
     if sets.iter().any(|x| x["type"] == "password") { can.push("Saves a password or key you give it on this PC. The plugin can send it to the sites above.".into()); }
     else if !sets.is_empty() { can.push("Keep its own settings, on this PC".into()); }
     cannot.push(if m.hosts.is_empty() { "Connect to the internet".into() } else { "Connect to any other site".into() });
-    cannot.extend(["See your accounts or sign-ins (SoundCloud, Spotify, YouTube Music, Last.fm, Discord)", "Open, read or change your files", "See your playlists, Library, listening history or settings", "Change anything else in the app"].map(String::from));
+    if !caps.contains("signins") { cannot.push("See your accounts or sign-ins (SoundCloud, Spotify, YouTube Music, Last.fm, Discord)".into()); }
+    cannot.extend(["Open, read or change your files", "See your playlists, Library, listening history or settings", "Change anything else in the app"].map(String::from));
     (can, cannot, warn)
 }
 

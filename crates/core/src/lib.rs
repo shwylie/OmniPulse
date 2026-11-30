@@ -19,6 +19,7 @@ pub mod catalog;
 #[cfg(feature = "desktop")]
 pub mod discord;
 pub mod lastfm;
+pub mod seal;
 #[cfg(feature = "desktop")]
 pub mod local;
 #[cfg(feature = "desktop")]
