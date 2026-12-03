@@ -597,15 +597,7 @@ fn open_page_now(shared: &Shared, page: &str) {
         // (Mod View: its page, a web view the 40 ms timer puts on its spot: see mod_view)
         // (Mod View in Its Own Window, switched on: a window of its own, to keep on another screen; the page you're
         // on stays as it is)
-        "mod" if shared.borrow().web.prefs["modWindow"].as_bool() == Some(true) => {
-            let prefs = shared.borrow().web.prefs.clone();
-            let port = prefs["widgetPort"].as_u64().unwrap_or(7878);
-            // (the widgets' server, if it isn't on yet: its page is served there)
-            let mut on = prefs.clone();
-            if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); }
-            if integrations::widget_start(&prefs).is_none() { let _ = integrations::widget_start(&on); }
-            if let Err(e) = web_preview("modview", "Mod View", &format!("http://localhost:{port}/mod"), 1320, 860) { ui.set_status(format!("Couldn't open Mod View's window: {e}").into()); }
-        }
+        "mod" if shared.borrow().web.prefs["modWindow"].as_bool() == Some(true) => mod_window(shared),
         "mod" => {
             let mut a = shared.borrow_mut();
             a.page = "mod".into();
@@ -617,6 +609,20 @@ fn open_page_now(shared: &Shared, page: &str) {
         }
         _ => {}
     }
+}
+
+/// Mod View in a window of its own, to keep on another screen (its page's Open in Its Own Window, or the sword
+/// with Mod View in Its Own Window on): the app's colours on it, its frame's too. One already open: brought back
+fn mod_window(shared: &Shared) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let prefs = shared.borrow().web.prefs.clone();
+    let port = prefs["widgetPort"].as_u64().unwrap_or(7878);
+    // (the widgets' server, if it isn't on yet: its page is served there)
+    let mut on = prefs.clone();
+    if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); }
+    if integrations::widget_start(&prefs).is_none() { let _ = integrations::widget_start(&on); }
+    // (?window=1: the page paints the theme's background itself, with no app page behind it to show through)
+    if let Err(e) = web_preview("modview", "Mod View", &format!("http://localhost:{port}/mod?window=1"), 1320, 860) { ui.set_status(format!("Couldn't open Mod View's window: {e}").into()); }
 }
 
 // ---------- the platforms, each on or off (the title bar), as the web app's scOn, spOn, ytOn, localOn ----------
@@ -3590,11 +3596,31 @@ async fn link_track(link: &str) -> Result<Track, String> {
     Err("Paste a SoundCloud or YouTube link to the song.".into())
 }
 
+/// Whether a song that didn't start failed for a reason of its own: it can't be found, it's gone, or it's kept
+/// from playing. Such a song is passed over and the next one tried. Anything else (no internet, a service not
+/// answering) may be as true of the next ones
+fn fail_is_the_songs(why: &str) -> bool {
+    let w = why.to_lowercase();
+    !w.contains("service unavailable") && ["no version", "couldn't be found", "not found", "unavailable", "not available", "removed", "no source", "private", "blocked", "signed-in adults"].iter().any(|k| w.contains(k))
+}
+
+/// Whether it stops trying, after a song that didn't start: three in a row that failed for a reason not their own
+/// (offline, say), or twenty in a row of any kind (`run`), so a whole queue isn't gone through
+fn fails_stop(others: u32, run: u32) -> bool { others >= START_FAILS_MAX || run >= SKIPS_MAX }
+
+/// Where a song found in a search plays from, as a link (what Play From a Link keeps): YouTube's and SoundCloud's
+fn find_link(t: &Track) -> Option<String> {
+    match &t.src {
+        track::Src::YouTube(id) => Some(format!("https://music.youtube.com/watch?v={id}")),
+        track::Src::SoundCloud(_) if !t.link.is_empty() => Some(t.link.clone()),
+        _ => None,
+    }
+}
+
 /// A song that didn't play because it couldn't be found (not one that failed for a while, as when you're
 /// offline): kept, newest first, for Settings > Library > Missing Songs
 fn missing_note(shared: &Shared, t: &Track, why: &str) {
-    let w = why.to_lowercase();
-    if !["no version", "couldn't be found", "not found", "unavailable", "not available", "removed", "no source"].iter().any(|k| w.contains(k)) { return; }
+    if !fail_is_the_songs(why) { return; }
     let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
     list.retain(|x| x["key"].as_str() != Some(t.key.as_str()));
     list.insert(0, serde_json::json!({ "key": t.key, "title": t.title, "artist": t.artist }));
@@ -3619,15 +3645,7 @@ fn song_link_ask(shared: &Shared, key: String, title: String, artist: String) {
                 match found {
                     Err(e) => ui.set_status(e.into()),
                     Ok(_) => {
-                        let mut links = shared.borrow().web.prefs["songLinks"].as_object().cloned().unwrap_or_default();
-                        links.insert(key.clone(), serde_json::json!({ "link": link, "title": title, "artist": artist }));
-                        pref_put(&shared, "songLinks", serde_json::Value::Object(links));
-                        let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
-                        list.retain(|x| x["key"].as_str() != Some(key.as_str()));
-                        pref_put(&shared, "missingSongs", serde_json::json!(list));
-                        FAILED.with(|f| f.borrow_mut().remove(&key));
-                        playfrom::undecide(&key);
-                        paint_settings(&shared.borrow());
+                        song_link_set(&shared, &key, &title, &artist, &link, "");
                         ui.set_status(format!("\"{title}\" plays from your link from now on.").into());
                     }
                 }
@@ -3637,6 +3655,102 @@ fn song_link_ask(shared: &Shared, key: String, title: String, artist: String) {
 }
 
 /// A song's link taken away: it's looked for as usual again
+/// A song given where it plays from (a link pasted, or a search's result picked: `from`, what was picked, for
+/// the list to name): kept, and the song off the missing list
+fn song_link_set(shared: &Shared, key: &str, title: &str, artist: &str, link: &str, from: &str) {
+    let mut links = shared.borrow().web.prefs["songLinks"].as_object().cloned().unwrap_or_default();
+    links.insert(key.to_string(), serde_json::json!({ "link": link, "title": title, "artist": artist, "from": from }));
+    pref_put(shared, "songLinks", serde_json::Value::Object(links));
+    let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
+    list.retain(|x| x["key"].as_str() != Some(key));
+    pref_put(shared, "missingSongs", serde_json::json!(list));
+    FAILED.with(|f| f.borrow_mut().remove(key));
+    playfrom::undecide(key);
+    paint_settings(&shared.borrow());
+}
+
+/// Missing Songs: one forgotten (`key`), or all of them (None). The links you've given stay
+fn missing_forget(shared: &Shared, key: Option<&str>) {
+    let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
+    match key { Some(k) => list.retain(|x| x["key"].as_str() != Some(k)), None => list.clear() }
+    pref_put(shared, "missingSongs", serde_json::json!(list));
+    paint_settings(&shared.borrow());
+}
+
+// ---------- Find a Missing Song: searched for in your own words, and one of the results picked to play from ----------
+thread_local! {
+    /// the song being looked for (its key, title, artist), and what the last search found
+    static SONG_FIND: RefCell<(String, String, String, Vec<Track>)> = const { RefCell::new((String::new(), String::new(), String::new(), Vec::new())) };
+    /// which search is the latest (an older one's answer isn't shown)
+    static SONG_FIND_ASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The dialog opened for a song, its artist and title as the search words to start from, and searched at once
+fn song_find_open(shared: &Shared, key: &str, title: &str, artist: &str) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    SONG_FIND.with(|f| *f.borrow_mut() = (key.to_string(), title.to_string(), artist.to_string(), Vec::new()));
+    let g = ui.global::<SongFind>();
+    g.set_what(format!("{artist} - {title}").trim_start_matches(" - ").into());
+    g.set_query(format!("{artist} {title}").trim().into());
+    g.set_rows(ModelRc::default());
+    g.set_note("".into());
+    g.set_open(true);
+    song_find_search(shared);
+}
+
+/// The search words as they are, looked for on SoundCloud (signed in) and YouTube Music: what can play from a link
+fn song_find_search(shared: &Shared) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let g = ui.global::<SongFind>();
+    let q = g.get_query().trim().to_string();
+    if q.is_empty() { g.set_note("Type what to search for first.".into()); return; }
+    let n = SONG_FIND_ASK.with(|c| { c.set(c.get() + 1); c.get() });
+    g.set_busy(true);
+    g.set_note("".into());
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    rt.spawn(async move {
+        let found: Vec<Track> = sources::search(&q).await.into_iter().filter(|t| find_link(t).is_some()).take(40).collect();
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if SONG_FIND_ASK.with(|c| c.get()) != n { return; }
+            let g = ui.global::<SongFind>();
+            g.set_busy(false);
+            if !g.get_open() { return; }
+            let rows: Vec<FindRow> = found.iter().map(|t| FindRow { title: t.title.as_str().into(), artist: t.artist.as_str().into(), time: if t.ms > 0 { track::fmt_ms(t.ms).into() } else { "".into() }, plat: t.plat().into() }).collect();
+            g.set_note(if rows.is_empty() { "Nothing found for those words. Try fewer words, or another spelling.".into() } else { "".into() });
+            if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: song find \"{q}\": {} results, first {:?}", rows.len(), found.first().map(|t| format!("{} - {} ({})", t.artist, t.title, t.plat()))); }
+            g.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+            SONG_FIND.with(|f| f.borrow_mut().3 = found);
+        });
+    });
+}
+
+fn song_find_wire(ui: &AppWindow, shared: &Shared) {
+    let g = ui.global::<SongFind>();
+    let s = shared.clone();
+    g.on_search(move || song_find_search(&s));
+    let s = shared.clone();
+    g.on_pick(move |i| {
+        let (key, title, artist, picked) = SONG_FIND.with(|f| { let f = f.borrow(); (f.0.clone(), f.1.clone(), f.2.clone(), f.3.get(i.max(0) as usize).cloned()) });
+        let Some(t) = picked else { return };
+        let Some(link) = find_link(&t) else { return };
+        let from = format!("{} - {}", t.artist, t.title);
+        song_link_set(&s, &key, &title, &artist, &link, from.trim_start_matches(" - "));
+        if let Some(ui) = s.borrow().ui.upgrade() {
+            ui.global::<SongFind>().set_open(false);
+            ui.set_status(format!("\"{title}\" plays from \"{}\" from now on.", t.title).into());
+        }
+    });
+    // (a link pasted instead: the dialog there was before)
+    let s = shared.clone();
+    g.on_paste(move || {
+        let (key, title, artist) = SONG_FIND.with(|f| { let f = f.borrow(); (f.0.clone(), f.1.clone(), f.2.clone()) });
+        if let Some(ui) = s.borrow().ui.upgrade() { ui.global::<SongFind>().set_open(false); }
+        song_link_ask(&s, key, title, artist);
+    });
+    let weak = ui.as_weak();
+    g.on_close(move || { SONG_FIND_ASK.with(|c| c.set(c.get() + 1)); if let Some(ui) = weak.upgrade() { let g = ui.global::<SongFind>(); g.set_open(false); g.set_busy(false); } });
+}
+
 fn song_link_remove(shared: &Shared, key: &str) {
     let mut links = shared.borrow().web.prefs["songLinks"].as_object().cloned().unwrap_or_default();
     let Some(was) = links.remove(key) else { return };
@@ -4000,6 +4114,7 @@ fn start(shared: &Shared) {
                 match src {
                     Ok(src) => {
                         START_FAILS.with(|f| f.set(0));
+                        OTHER_FAILS.with(|f| f.set(0));
                         // a mix goes out of it next time only if it isn't Spotify's own playback
                         MIX_OUT_OK.with(|c| c.set(version.is_some() || !matches!(t.src, track::Src::Spotify(_))));
                         // the YouTube video it plays from (itself, or its version), for SponsorBlock
@@ -4089,6 +4204,7 @@ fn start(shared: &Shared) {
                     }
                     // age-restricted on YouTube with no other upload: skipped, saying why
                     Err(e) if e == player::AGE_BLOCKED => {
+                        missing_note(&shared, &t, &e);
                         let note = format!("Skipped \"{}\": {e}.", t.title);
                         let s2 = shared.clone();
                         slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
@@ -4102,9 +4218,11 @@ fn start(shared: &Shared) {
                         });
                     }
                     // (anything else: on to the next one, not silence (Seamless Mix has faded the one before out
-                    // already); not past 3 in a row, as when you're offline: then it stops, saying so)
+                    // already). A song that can't be found is only passed over; 3 in a row that failed for another
+                    // reason, as when you're offline, and it stops, saying so: see fails_stop)
                     Err(e) => {
                         let run = START_FAILS.with(|f| { f.set(f.get() + 1); f.get() });
+                        let others = OTHER_FAILS.with(|f| { if !fail_is_the_songs(&e) { f.set(f.get() + 1); } f.get() });
                         FAILED.with(|f| f.borrow_mut().insert(t.key.clone()));
                         missing_note(&shared, &t, &e);
                         omnipulse_core::diag::note(&format!("couldn't play \"{}\": {e}", t.title));
@@ -4114,6 +4232,7 @@ fn start(shared: &Shared) {
                         // to the next, not into a swap with another that fails)
                         if let Some(wait) = omnipulse_core::yt_stream::bot_wait().filter(|_| e.contains("YouTube")) {
                             START_FAILS.with(|f| f.set(0));
+                            OTHER_FAILS.with(|f| f.set(0));
                             // (a song that doesn't need YouTube, or is looked up already: played in its place,
                             // this one straight after it)
                             let moved = if PULLS.with(|p| p.get()) < 8 {
@@ -4147,9 +4266,11 @@ fn start(shared: &Shared) {
                             });
                             return;
                         }
-                        if run >= START_FAILS_MAX {
+                        if fails_stop(others, run) {
                             START_FAILS.with(|f| f.set(0));
-                            ui.set_status(format!("Couldn't play \"{}\": {e}. Stopped after {run} songs in a row didn't play.", t.title).into());
+                            OTHER_FAILS.with(|f| f.set(0));
+                            let why = if others >= START_FAILS_MAX { format!("Stopped after {others} songs in a row didn't play.") } else { format!("Stopped after {run} songs in a row couldn't be found. They're in Settings > Library > Missing Songs.") };
+                            ui.set_status(format!("Couldn't play \"{}\": {e}. {why}", t.title).into());
                         } else {
                             let note = format!("Skipped \"{}\": {e}.", t.title);
                             let s2 = shared.clone();
@@ -5128,6 +5249,8 @@ thread_local! {
     static PRELOADED: RefCell<String> = const { RefCell::new(String::new()) };
     /// songs in a row that couldn't be played (skipped past, up to START_FAILS_MAX)
     static START_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// of those, the ones that failed for a reason not the song's own (see fail_is_the_songs)
+    static OTHER_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     // (a recording's frame clock, in ms, and what moves by it: see OMNIPULSE_SELFTEST_FRAMES)
     static FRAME_CLOCK: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
     static FRAME_HOOKS: RefCell<Vec<Box<dyn FnMut(f32) -> bool>>> = RefCell::new(Vec::new());
@@ -5136,8 +5259,10 @@ thread_local! {
     static FAILED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
 }
 
-/// Songs in a row that don't play before it stops trying (offline, say)
+/// Songs in a row that don't play, for a reason not their own, before it stops trying (offline, say)
 const START_FAILS_MAX: u32 = 3;
+/// Songs in a row passed over, whatever the reason, before it stops
+const SKIPS_MAX: u32 = 20;
 
 thread_local! {
     /// waiting out YouTube's pause to carry on: which wait it is (a newer one, or anything started since, ends it)
@@ -5301,6 +5426,8 @@ fn preload_next(shared: &Shared) {
                     paint_queue(&mut a);
                     save_session(&a);
                 }
+                // (on the missing list too, as one that fails when its turn comes is)
+                missing_note(&shared, &next, &why);
                 omnipulse_core::diag::note(&format!("left out \"{}\" coming up: {why}", next.title));
                 ui.set_status(format!("Left out \"{}\", coming up next: {why}.", next.title).into());
                 PRELOADED.with(|p| p.borrow_mut().clear());
@@ -6084,6 +6211,7 @@ fn bot_imp_wire(ui: &AppWindow, shared: &Shared) {
 
 fn flows_wire(ui: &AppWindow, shared: &Shared) {
     bot_imp_wire(ui, shared);
+    song_find_wire(ui, shared);
     let s = shared.clone();
     ui.on_flow_act(move |act| {
         // (from an action's right-click menu, "copy-at:3": that action picked first, then as its key does)
@@ -7901,11 +8029,11 @@ const SET_ROWS: [(&str, &str, &str, &str, bool); 30] = [
     ("Integrations", "Follow Everywhere", "Following an artist on one platform follows them on the others.", "followEverywhere", true),
     ("Integrations", "Chromecast", "Play to speakers and TVs on your network. They show up with Windows' sound devices.", "castOn", false),
     ("Streaming", "Streamer Mode", "Hides account names, keys, addresses and plugin settings. The title bar's button does this too.", "streamerMode", false),
-    ("Streaming", "Extended", "Also leaves out music that isn't safe on stream. Only openly licensed music, and artists and labels cleared for streaming, play.", "streamSafe", false),
+    ("Streaming", "Extended (WIP)", "Also leaves out music that isn't safe on stream. Only openly licensed music, and artists and labels cleared for streaming, play. The list of safe music is still being built (WIP).", "streamSafe", false),
     ("Integrations", "Discord Status", "Shows what you're playing on your Discord profile.", "presence", false),
     ("Streaming", "Stream Widget", "A now-playing card for OBS, with alerts.", "widget", false),
     ("Streaming", "Lyrics Widget", "Shows the playing song's lyrics in OBS, karaoke style. The line being sung lights up, with the next lines below it.", "lyricsWidget", false),
-    ("Streaming", "Mod View in Its Own Window", "Click the sword in the title bar and Mod View opens as a window of its own, to keep on another screen. Off: it opens as a page in OmniPulse.", "modWindow", false),
+    ("Streaming", "Mod View in Its Own Window", "Click the sword in the title bar and Mod View opens as a window of its own, to keep on another screen. Off: it opens as a page in OmniPulse, and you can click Open in Its Own Window there.", "modWindow", false),
     ("Streaming", "Social Plug", "Your handles on other platforms, in turn, for OBS.", "socials", false),
     ("Streaming", "Alerts", "Shows follows, subs, bits, raids and more from your bot, on the widget.", "alertsOn", false),
     ("Streaming", "Song Requests", "Chat asks for songs through your bot.", "req", false),
@@ -7935,20 +8063,6 @@ fn paint_settings(a: &App) {
                 let more = on && panels::of_switch(key).is_some() && !(streamer && matches!(*key, "req" | "remoteOn"));
                 SetRow { cost: Default::default(), head: Default::default(), label: (*label).into(), note: (*note).into(), on, key: (*key).into(), sub: matches!(*key, "streamSafe" | "alertsOn"), more, button: Default::default() }
             }).collect();
-        // (Missing Songs: the songs that couldn't be found, and the ones you've given a link; head "missing")
-        if sec == "Library" {
-            let p = &a.web.prefs;
-            for m in p["missingSongs"].as_array().into_iter().flatten() {
-                let key = m["key"].as_str().unwrap_or_default();
-                if key.is_empty() || song_link_of(p, key).is_some() { continue; }
-                let name = format!("{} - {}", m["artist"].as_str().unwrap_or_default(), m["title"].as_str().unwrap_or_default());
-                list.push(SetRow { cost: Default::default(), head: "missing".into(), label: name.trim_start_matches(" - ").into(), note: "Couldn't be found to play. If you know where it is, paste the link.".into(), on: false, key: format!("missing:{key}").into(), sub: false, more: false, button: "Paste a Link".into() });
-            }
-            for (key, l) in p["songLinks"].as_object().into_iter().flatten() {
-                let name = format!("{} - {}", l["artist"].as_str().unwrap_or_default(), l["title"].as_str().unwrap_or_default());
-                list.push(SetRow { cost: Default::default(), head: "missing".into(), label: name.trim_start_matches(" - ").into(), note: format!("Plays from {}", l["link"].as_str().unwrap_or_default()).into(), on: false, key: format!("linked:{key}").into(), sub: false, more: false, button: "Remove Link".into() });
-            }
-        }
         // Lyrics: where they come from, and in which order (its own page, as the web app's)
         if sec == "Integrations" {
             list.push(SetRow { cost: Default::default(), head: Default::default(), label: "Lyrics".into(), note: "Where lyrics come from, and in which order.".into(), on: false, key: "lyricsSources".into(), sub: false, more: false, button: "Sources".into() });
@@ -7984,6 +8098,24 @@ fn paint_settings(a: &App) {
     };
     ui.set_set_rows_integrations(rows("Integrations"));
     ui.set_set_rows_library(rows("Library"));
+    // (Missing Songs: the songs that couldn't be found (Find: "missing:<key>", forgotten: "forget:<key>"), then the
+    // ones you've given somewhere to play from (`on`; "linked:<key>" takes that away); a short line each)
+    {
+        let p = &a.web.prefs;
+        let mut list: Vec<SetRow> = Vec::new();
+        for m in p["missingSongs"].as_array().into_iter().flatten() {
+            let key = m["key"].as_str().unwrap_or_default();
+            if key.is_empty() || song_link_of(p, key).is_some() { continue; }
+            let name = format!("{} - {}", m["artist"].as_str().unwrap_or_default(), m["title"].as_str().unwrap_or_default());
+            list.push(SetRow { cost: Default::default(), head: "missing".into(), label: name.trim_start_matches(" - ").into(), note: Default::default(), on: false, key: key.into(), sub: false, more: false, button: Default::default() });
+        }
+        for (key, l) in p["songLinks"].as_object().into_iter().flatten() {
+            let name = format!("{} - {}", l["artist"].as_str().unwrap_or_default(), l["title"].as_str().unwrap_or_default());
+            let from = l["from"].as_str().filter(|f| !f.is_empty()).or(l["link"].as_str()).unwrap_or_default();
+            list.push(SetRow { cost: Default::default(), head: "missing".into(), label: name.trim_start_matches(" - ").into(), note: format!("Plays from {from}").into(), on: true, key: key.as_str().into(), sub: false, more: false, button: Default::default() });
+        }
+        ui.set_missing_rows(ModelRc::from(Rc::new(VecModel::from(list))));
+    }
     ui.set_recent_window(a.web.prefs["recentWindow"].as_str().unwrap_or("week").into());
     ui.set_set_rows_sound(rows("Sound"));
     ui.set_set_rows_plugins(rows("Plugins"));
@@ -10260,6 +10392,7 @@ fn live_widget(shared: &Shared) {
     let path = if ui.get_pf_open() && alive { live_path(&ui) } else { None };
     let Some(path) = path else {
         LIVE_SHOT.with(|s| s.set((None, None)));
+        LIVE_FILM.with(|f| f.borrow_mut().take());
         if LIVE.with(|l| l.borrow_mut().take().is_some()) { if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: live gone (settings open {}, its spot beating {alive}, preview {:?})", ui.get_pf_open(), ui.get_pf_preview()); } g.set_live(false); repaint_all(&ui); }
         return;
     };
@@ -10303,14 +10436,33 @@ fn live_widget(shared: &Shared) {
             let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
             loaded.store(false, std::sync::atomic::Ordering::Relaxed);
             g.set_live(false);
+            // (filmed afresh once it's loaded: its first picture then is the new page's)
+            if LIVE_FILM.with(|f| f.borrow_mut().take().is_some()) { live_ask(view, "Page.stopScreencast", "{}", |_| {}); }
             let _ = view.load_url(&format!("http://127.0.0.1:{port}{path}"));
             *was = path;
         }
         // (its spot a new size: the page the same size, for its picture to fit)
         if *last != at || tick % 50 == 0 { let _ = view.set_bounds(rect); *last = at; }
-        // (its picture: while the spot's in sight, the page has loaded, and the last one asked for has come)
-        let due = LIVE_SHOT.with(|s| { let (busy, at) = s.get(); !busy.is_some_and(|b| b.elapsed() < std::time::Duration::from_secs(3)) && at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(100)) });
-        if !g.get_seen() || !loaded.load(std::sync::atomic::Ordering::Relaxed) || !due { return; }
+        if !loaded.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        // (its pictures: filmed, each sent as the page changes, and drawn as it comes)
+        if LIVE_FILM.with(|f| f.borrow().is_none()) {
+            let (weak, loaded) = (ui.as_weak(), loaded.clone());
+            let film = film_start(view, move |v| {
+                // (while its page is loading, another's or the one before: not shown)
+                if !loaded.load(std::sync::atomic::Ordering::Relaxed) { return; }
+                let Some(img) = v["data"].as_str().and_then(live_png) else { return };
+                if let Some(ui) = weak.upgrade() {
+                    let g = ui.global::<WLive>();
+                    g.set_shot(img);
+                    g.set_live(true);
+                }
+            });
+            LIVE_FILM.with(|f| *f.borrow_mut() = film);
+        }
+        // (and asked for, the old way: only as film_gap has it; while the spot's in sight, and the last one asked for has come)
+        let Some(gap) = film_gap(&LIVE_FILM) else { return };
+        let due = LIVE_SHOT.with(|s| { let (busy, at) = s.get(); !busy.is_some_and(|b| b.elapsed() < std::time::Duration::from_secs(3)) && at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(gap)) });
+        if !g.get_seen() || !due { return; }
         LIVE_SHOT.with(|s| s.set((Some(std::time::Instant::now()), s.get().1)));
         let weak = ui.as_weak();
         let for_page = was.clone();
@@ -10345,9 +10497,14 @@ fn live_ask(view: &wry::WebView, method: &str, params: &str, then: impl FnOnce(O
 
 /// A page's picture as its developer tools give it ({"data": "<a PNG, base64>"}), for the interface to draw
 fn live_picture(json: &str) -> Option<slint::Image> {
-    use base64::Engine;
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    let png = base64::engine::general_purpose::STANDARD.decode(v["data"].as_str()?).ok()?;
+    live_png(v["data"].as_str()?)
+}
+
+/// A picture (a PNG, base64) for the interface to draw
+fn live_png(data: &str) -> Option<slint::Image> {
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
     if let Some(dir) = std::env::var_os("OMNIPULSE_SELFTEST") {
         thread_local! { static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
         let n = N.with(|n| { n.set(n.get() + 1); n.get() });
@@ -10356,6 +10513,86 @@ fn live_picture(json: &str) -> Option<slint::Image> {
     let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()?.to_rgba8();
     let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height());
     Some(slint::Image::from_rgba8(buf))
+}
+
+// ---------- a preview's page filmed ----------
+// Asking a page for its picture over and over (every 100 ms, each one waited for) shows a few frames a second,
+// and takes them just the same while nothing on it moves. Filmed instead (its developer tools' screencast), the
+// page sends a picture itself each time what it shows changes: as fast as it moves, and none while it's still.
+// Asking stays as the net under it: where filming gives nothing, and now and then while it does.
+
+/// A page being filmed: its pictures' receiver (dropped: no more come), when filming began and when the last came
+struct Film {
+    rx: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceiver,
+    token: i64,
+    began: std::time::Instant,
+    last: Rc<std::cell::Cell<Option<std::time::Instant>>>,
+}
+
+impl Drop for Film {
+    fn drop(&mut self) { let _ = unsafe { self.rx.remove_DevToolsProtocolEventReceived(self.token) }; }
+}
+
+thread_local! {
+    /// a widget page's preview, and a creator's, being filmed
+    static LIVE_FILM: RefCell<Option<Film>> = const { RefCell::new(None) };
+    static BLIVE_FILM: RefCell<Option<Film>> = const { RefCell::new(None) };
+}
+
+/// A web view's page filmed from now: each picture ({"data": "<a PNG, base64>", ...}) given to `frame` as it
+/// comes, and acknowledged, which is what lets the next one be sent. None if it can't be filmed
+fn film_start(view: &wry::WebView, mut frame: impl FnMut(&serde_json::Value) + 'static) -> Option<Film> {
+    use wry::WebViewExtWindows;
+    let name = windows::core::HSTRING::from("Page.screencastFrame");
+    let rx = unsafe { view.webview().GetDevToolsProtocolEventReceiver(windows::core::PCWSTR(name.as_ptr())) }.ok()?;
+    let last = Rc::new(std::cell::Cell::new(None));
+    let l2 = last.clone();
+    let handler = webview2_com::DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut json = windows::core::PWSTR::null();
+        unsafe { args.ParameterObjectAsJson(&mut json)? };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&webview2_com::take_pwstr(json)) else { return Ok(()) };
+        if let (Some(wv), Some(id)) = (sender, v["sessionId"].as_i64()) {
+            let (m, p) = (windows::core::HSTRING::from("Page.screencastFrameAck"), windows::core::HSTRING::from(format!("{{\"sessionId\":{id}}}")));
+            let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _: String| Ok(())));
+            let _ = unsafe { wv.CallDevToolsProtocolMethod(windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(p.as_ptr()), &done) };
+        }
+        l2.set(Some(std::time::Instant::now()));
+        if std::env::var_os("OMNIPULSE_SELFTEST").is_some() {
+            thread_local! { static N: std::cell::Cell<(u32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) }; }
+            let (n, since) = N.with(|n| n.get());
+            let since = since.unwrap_or_else(std::time::Instant::now);
+            if since.elapsed() >= std::time::Duration::from_secs(2) { println!("selftest: film: {} pictures in {} ms", n + 1, since.elapsed().as_millis()); N.with(|x| x.set((0, Some(std::time::Instant::now())))); } else { N.with(|x| x.set((n + 1, Some(since)))); }
+        }
+        frame(&v);
+        Ok(())
+    }));
+    let mut token = 0i64;
+    unsafe { rx.add_DevToolsProtocolEventReceived(&handler, &mut token) }.ok()?;
+    live_ask(view, "Page.enable", "{}", |_| {});
+    live_ask(view, "Page.startScreencast", r#"{"format":"png","everyNthFrame":1}"#, |_| {});
+    Some(Film { rx, token, began: std::time::Instant::now(), last })
+}
+
+/// How long to leave between pictures asked for (the old way), or None to ask for none now. Not filmed: one every
+/// 100 ms, as before. Filmed: none in its first second, or while its pictures are coming; none come at all:
+/// every 100 ms, as if it weren't; none for a second (the page still, or a picture lost): one a second
+fn shot_gap(filmed: bool, since_began_ms: u128, since_picture_ms: Option<u128>) -> Option<u64> {
+    if !filmed { return Some(100); }
+    match since_picture_ms {
+        Some(ms) if ms < 1000 => None,
+        Some(_) => Some(1000),
+        None if since_began_ms < 1000 => None,
+        None => Some(100),
+    }
+}
+
+/// (as shot_gap, of a preview's film as it is now)
+fn film_gap(film: &'static std::thread::LocalKey<RefCell<Option<Film>>>) -> Option<u64> {
+    film.with(|f| match f.borrow().as_ref() {
+        Some(f) => shot_gap(true, f.began.elapsed().as_millis(), f.last.get().map(|t| t.elapsed().as_millis())),
+        None => shot_gap(false, 0, None),
+    })
 }
 
 // ---------- Mod View (plugins/modsuite, its page /mod) ----------
@@ -10491,6 +10728,7 @@ fn bot_live(shared: &Shared) {
         if BLIVE.with(|b| b.borrow_mut().take().is_some()) {
             omnipulse_core::widget::creators_preview_set(None);
             BLIVE_SHOT.with(|s| s.set((None, None)));
+            BLIVE_FILM.with(|f| f.borrow_mut().take());
             g.set_live(false);
             repaint_all(&ui);
         }
@@ -10498,7 +10736,7 @@ fn bot_live(shared: &Shared) {
         if !ui.get_pf_open() { g.set_which("".into()); }
         return;
     };
-    if BLIVE.with(|b| b.borrow().as_ref().is_some_and(|x| x.0 != which)) { BLIVE.with(|b| b.borrow_mut().take()); g.set_live(false); }
+    if BLIVE.with(|b| b.borrow().as_ref().is_some_and(|x| x.0 != which)) { BLIVE_FILM.with(|f| f.borrow_mut().take()); BLIVE.with(|b| b.borrow_mut().take()); g.set_live(false); }
     let pictured = creator_pictured(&which);
     let beat = ui.global::<WLive>().get_beat();
     let menu = BLIVE_BEAT.with(|b| {
@@ -10566,8 +10804,25 @@ fn bot_live(shared: &Shared) {
             if (last.2, last.3) != (at.2, at.3) || tick % 50 == 0 { let _ = view.set_bounds(rect); }
             *last = at;
             let loaded = BLIVE_LOADED.with(|l| l.borrow().as_ref().is_some_and(|x| x.load(std::sync::atomic::Ordering::Relaxed)));
-            let due = BLIVE_SHOT.with(|s| { let (busy, at) = s.get(); !busy.is_some_and(|b| b.elapsed() < std::time::Duration::from_secs(3)) && at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(100)) });
-            if !loaded || !due || !seen { return; }
+            if !loaded { return; }
+            // (its pictures: filmed, each sent as the page changes, and drawn as it comes)
+            if BLIVE_FILM.with(|f| f.borrow().is_none()) {
+                let (weak, of) = (ui.as_weak(), which.clone());
+                let film = film_start(view, move |v| {
+                    let Some(img) = v["data"].as_str().and_then(live_png) else { return };
+                    if let Some(ui) = weak.upgrade() {
+                        let g = ui.global::<BLive>();
+                        g.set_shot(img);
+                        g.set_shot_of(of.as_str().into());
+                        g.set_live(true);
+                    }
+                });
+                BLIVE_FILM.with(|f| *f.borrow_mut() = film);
+            }
+            // (and asked for, the old way: only as film_gap has it)
+            let Some(gap) = film_gap(&BLIVE_FILM) else { return };
+            let due = BLIVE_SHOT.with(|s| { let (busy, at) = s.get(); !busy.is_some_and(|b| b.elapsed() < std::time::Duration::from_secs(3)) && at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(gap)) });
+            if !due || !seen { return; }
             BLIVE_SHOT.with(|s| s.set((Some(std::time::Instant::now()), s.get().1)));
             let weak = ui.as_weak();
             let of = which.clone();
@@ -14356,6 +14611,9 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
     if open { return Ok(()); }
     let win = WebPreview::new().map_err(|e| e.to_string())?;
     win.set_name(title.into());
+    // (Mod View's: the theme's background from the start, not a preview's grey)
+    let themed = key == "modview";
+    if let (true, Some((bg, _))) = (themed, theme_now()) { win.set_bg(bg); }
     win.window().set_size(slint::LogicalSize::new(w as f32, h as f32));
     // (a self-test's: off the screen, as its main window is)
     if std::env::var_os("OMNIPULSE_SELFTEST").is_some() || std::env::var_os("OMNIPULSE_OFFSCREEN").is_some() { win.window().set_position(slint::PhysicalPosition::new(-4000, 0)); }
@@ -14363,6 +14621,7 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
     // (every quarter second: the page put in once the window's there, and kept the window's size)
     let timer = slint::Timer::default();
     let (key2, url2) = (key.to_string(), url.to_string());
+    let coloured = std::cell::Cell::new(None);
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
         PREVIEWS.with(|p| {
             let mut p = p.borrow_mut();
@@ -14370,16 +14629,52 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
             // (closed: its web view and window let go)
             if !p[at].1.window().is_visible() { p[at].2.take(); p[at].3.stop(); return; }
             let (win, view) = (&p[at].1, &p[at].2);
+            // (its frame in the app's colours, as the main window's is, and again when the theme changes)
+            if let Some((bg, text)) = theme_now() {
+                if coloured.get() != Some((bg, text)) && frame_colours(win.window(), bg, text) { coloured.set(Some((bg, text))); if themed { win.set_bg(bg); } }
+            }
             let size = win.window().size();
             let rect = wry::Rect { position: wry::dpi::PhysicalPosition::new(0, 0).into(), size: wry::dpi::PhysicalSize::new(size.width, size.height).into() };
             if let Some(v) = view { let _ = v.set_bounds(rect); return; }
             use slint::winit_030::WinitWindowAccessor;
-            let made = win.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&url2).with_autoplay(true).with_bounds(rect).build_as_child(w).ok()).flatten();
+            // (Mod View's: the theme's background under its page while it loads, not white)
+            let back = theme_now().filter(|_| themed).map(|(bg, _)| (bg.red(), bg.green(), bg.blue(), 255));
+            let made = win.window().with_winit_window(|w| { let mut b = wry::WebViewBuilder::new().with_url(&url2).with_autoplay(true).with_bounds(rect); if let Some(c) = back { b = b.with_background_color(c); } b.build_as_child(w).ok() }).flatten();
             p[at].2 = made;
         });
     });
     PREVIEWS.with(|p| p.borrow_mut().push((key.to_string(), win, None, timer)));
     Ok(())
+}
+
+/// The theme's background and its text's colour, as the main window has them now
+fn theme_now() -> Option<(slint::Color, slint::Color)> {
+    let ui = SHARED.with(|s| s.borrow().clone())?.try_borrow().ok()?.ui.upgrade()?;
+    let t = ui.global::<Theme>();
+    Some((t.get_bg(), t.get_text()))
+}
+
+/// A window of the app's with Windows' own frame: its title bar and border in the theme's background, its title in
+/// the theme's text colour (Windows 11; before it, the frame stays Windows' own). False until the window's there
+fn frame_colours(win: &slint::Window, bg: slint::Color, text: slint::Color) -> bool {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use slint::winit_030::WinitWindowAccessor;
+        use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
+        let Some(h) = win.with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) { Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()), _ => None }).flatten() else { return false };
+        let rgb = |c: slint::Color| c.red() as u32 | ((c.green() as u32) << 8) | ((c.blue() as u32) << 16);
+        let (b, t) = (rgb(bg), rgb(text));
+        unsafe {
+            let hw = windows::Win32::Foundation::HWND(h as *mut _);
+            let _ = DwmSetWindowAttribute(hw, DWMWA_CAPTION_COLOR, &b as *const u32 as _, 4);
+            let _ = DwmSetWindowAttribute(hw, DWMWA_BORDER_COLOR, &b as *const u32 as _, 4);
+            let _ = DwmSetWindowAttribute(hw, DWMWA_TEXT_COLOR, &t as *const u32 as _, 4);
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    { let _ = (win, bg, text); true }
 }
 
 // ---------- Apple Music, once (crate::apple_import) ----------
@@ -16223,12 +16518,21 @@ fn main() -> Result<(), slint::PlatformError> {
         // (as switching it off in Settings)
         if set_row_on(&s.borrow().web.prefs, key, true) { set_toggle(&s, key); }
     });
-    // (saved as it's typed; the box keeps what's typed, the title bar and taskbar follow it)
+    // (saved as it's typed; the box keeps what's typed, the title bar and taskbar follow it at once. Renamed
+    // in the title bar itself, only this is told: so the name's set here too, and the sign-in invitation,
+    // which a name of your own replaces, looked at again)
     let s = shared.clone();
     ui.on_app_name_changed(move |name| {
-        let v = serde_json::json!(name.trim());
+        let name = name.trim().to_string();
+        let v = serde_json::json!(name);
         if let Some(o) = s.borrow_mut().web.prefs.as_object_mut() { o.insert("appName".into(), v.clone()); }
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref("appName", v); }
+        let ui = s.borrow().ui.upgrade();
+        let Some(ui) = ui else { return };
+        // (Settings' own box is left as typed: only its spaces at the ends differ)
+        if ui.get_app_name().trim() != name { ui.set_app_name(name.into()); }
+        let prompt = title_prompt(&s.borrow().web.prefs);
+        ui.set_title_prompt(prompt);
     });
     // (your name for Listen Along and Jams, from setup: as Settings' Your Name, never the app's)
     let s = shared.clone();
@@ -16445,6 +16749,9 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_nav(move |p| go(&s, Place::Page(p.into())));
     let s = shared.clone();
     ui.on_back(move || go_back(&s));
+    // (Mod View's page: Open in Its Own Window. Its window opens, and the page it was on is left for the one before)
+    let s = shared.clone();
+    ui.on_mod_pop(move || { mod_window(&s); go_back(&s); });
     // a page fetched again (Discover, Rediscover, Sets & Podcasts, Artists)
     let s = shared.clone();
     ui.on_refresh(move || {
@@ -16556,8 +16863,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if key == "playFromOpen" { return panel_open(&s, "playfrom"); }
         if let Some(k) = key.strip_prefix("missing:") {
             let m = s.borrow().web.prefs["missingSongs"].as_array().into_iter().flatten().find(|x| x["key"].as_str() == Some(k)).cloned().unwrap_or_default();
-            return song_link_ask(&s, k.to_string(), m["title"].as_str().unwrap_or_default().to_string(), m["artist"].as_str().unwrap_or_default().to_string());
+            return song_find_open(&s, k, m["title"].as_str().unwrap_or_default(), m["artist"].as_str().unwrap_or_default());
         }
+        if let Some(k) = key.strip_prefix("forget:") { return missing_forget(&s, Some(k)); }
+        if key == "missingclear" { return missing_forget(&s, None); }
         if let Some(k) = key.strip_prefix("linked:") { return song_link_remove(&s, k); }
         if let Some(name) = panels::of_switch(&key) { panel_open(&s, name); }
     });
@@ -16933,7 +17242,9 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_la_cycle({ let weak = ui.as_weak(); move |i| { LA.with(|l| { if let Some((_, _, c)) = l.borrow_mut().as_mut() { if let Some(x) = c.get_mut(i.max(0) as usize) { x.choice = x.choice.next(); } } }); if let Some(ui) = weak.upgrade() { la_paint(&ui); } } });
     ui.on_la_all({ let weak = ui.as_weak(); move |k| { LA.with(|l| { if let Some((_, _, c)) = l.borrow_mut().as_mut() { for x in c.iter_mut() { x.choice = match k { 0 => lookalike::Choice::Both, 1 => lookalike::Choice::Old, _ => lookalike::Choice::New }; } } }); if let Some(ui) = weak.upgrade() { la_paint(&ui); } } });
     ui.on_la_done({ let s = shared.clone(); move |ok| la_done(&s, ok) });
-    ui.on_open_web(|url| { let _ = omnipulse_core::open_url(url.to_string()); });
+    // (one that can't be opened: said, not passed over in silence)
+    let weak = ui.as_weak();
+    ui.on_open_web(move |url| { if let Err(e) = omnipulse_core::open_url(url.to_string()) { if let Some(ui) = weak.upgrade() { ui.set_status(format!("Couldn't open {url}: {e}.").into()); } } });
     let s = shared.clone();
     ui.on_settings_close(move || settings_close(&s));
     let s = shared.clone();
@@ -17856,6 +18167,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 "accent2" => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { if let Some(o) = sh.borrow_mut().web.prefs.as_object_mut() { o.insert("artAccent".into(), serde_json::json!(false)); o.insert("accent".into(), serde_json::json!("#4cc9f0")); o.insert("accent2".into(), serde_json::json!("#fa586a")); } apply_look(&sh); } }
                 w if w.starts_with("loud:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { loud_pick(&sh, &w[5..]); } }
                 "titleedit" => { ui.set_title_editing(true); }
+                // (Find a Missing Song: its dialog, for a made-up missing song with these words; and a result picked)
+                w if w.starts_with("songfind:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { pref_put(&sh, "missingSongs", serde_json::json!([{ "key": "sp:test1", "title": &w[9..], "artist": "" }, { "key": "sp:test2", "title": "Another Song", "artist": "Someone" }])); paint_settings(&sh.borrow()); song_find_open(&sh, "sp:test1", &w[9..], ""); } }
+                w if w.starts_with("songfindpick:") => { ui.global::<SongFind>().invoke_pick(w[13..].parse().unwrap_or(0)); if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { let a = sh.borrow(); println!("selftest: song find picked: links {}, still missing {}", a.web.prefs["songLinks"], a.web.prefs["missingSongs"].as_array().map_or(0, |l| l.len())); } }
+                // (Mod View's page: Open in Its Own Window clicked; its window's there, and the page left)
+                "modpop" => { ui.invoke_mod_pop(); println!("selftest: mod pop: {} window(s), page {}", PREVIEWS.with(|p| p.borrow().iter().filter(|x| x.0 == "modview").count()), ui.get_page()); }
+                // (the name typed in the title bar and Enter pressed: what its box calls)
+                w if w.starts_with("titlename:") => { ui.set_title_editing(false); ui.invoke_app_name_changed(w[10..].into()); println!("selftest: app name \"{}\", sign-in invitation {}", ui.get_app_name(), ui.get_title_prompt()); }
                 "statsong" => { let before = s.borrow().queue.current().map(|t| t.title.clone()); ui.invoke_stats_song(0); println!("selftest: stats top song 0: {:?} -> {:?}, top {:?}", before, s.borrow().queue.current().map(|t| t.title.clone()), STATS_TOP.with(|t| t.borrow().0.iter().map(|x| x.title.clone()).collect::<Vec<_>>())); }
                 w if w.starts_with("setq:") => { ui.set_search_text(w[5..].into()); ui.invoke_search_edited(w[5..].into()); println!("selftest: settings search \"{}\": query \"{}\", cat \"{}\", {} hits", &w[5..], ui.get_set_query(), ui.get_set_cat(), ui.get_set_hits().row_count()); }
                 "unround" => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { pref_put(&sh, "appRounded", serde_json::json!(false)); apply_look(&sh); } }
@@ -18696,5 +19014,62 @@ mod crash_log_sending_tests {
         assert_eq!(crash_plan(false, "panicked at ...", false), CrashPlan::Say);
         assert_eq!(crash_plan(true, "", true), CrashPlan::Send);
         assert_eq!(crash_plan(false, "panicked at ...", true), CrashPlan::Send);
+    }
+}
+
+#[cfg(test)]
+mod preview_film_tests {
+    use super::shot_gap;
+
+    #[test]
+    fn a_filmed_preview_is_only_asked_for_pictures_when_its_film_gives_none() {
+        // (not filmed: as before, one every 100 ms)
+        assert_eq!(shot_gap(false, 0, None), Some(100));
+        // (filmed: left to it at first, and while its pictures come)
+        assert_eq!(shot_gap(true, 300, None), None);
+        assert_eq!(shot_gap(true, 5000, Some(40)), None);
+        // (no picture ever: as if it weren't filmed; none for a while: one a second)
+        assert_eq!(shot_gap(true, 1500, None), Some(100));
+        assert_eq!(shot_gap(true, 9000, Some(2500)), Some(1000));
+    }
+}
+
+#[cfg(test)]
+mod missing_song_tests {
+    use super::{fail_is_the_songs, fails_stop, find_link, Track};
+
+    #[test]
+    fn a_song_that_cant_be_found_is_its_own_failure() {
+        assert!(fail_is_the_songs("there's no version of it on YouTube Music"));
+        assert!(fail_is_the_songs("This video is unavailable"));
+        assert!(fail_is_the_songs(crate::player::AGE_BLOCKED));
+        // (a service not answering, or no internet: not the song's own)
+        assert!(!fail_is_the_songs("503 Service Unavailable"));
+        assert!(!fail_is_the_songs("error sending request for url"));
+        assert!(!fail_is_the_songs("timed out"));
+    }
+
+    #[test]
+    fn missing_songs_are_skipped_past_and_only_other_failures_stop_it_at_three() {
+        // (songs that can't be found, one after another: on to the next, up to twenty)
+        assert!(!fails_stop(0, 3));
+        assert!(!fails_stop(0, 19));
+        assert!(fails_stop(0, 20));
+        // (three that failed for another reason, as when you're offline: it stops)
+        assert!(!fails_stop(2, 2));
+        assert!(fails_stop(3, 3));
+        assert!(fails_stop(3, 9));
+    }
+
+    #[test]
+    fn a_found_song_gives_the_link_it_plays_from() {
+        let yt = Track { src: crate::track::Src::YouTube("dQw4w9WgXcQ".into()), key: "yt:dQw4w9WgXcQ".into(), ..Default::default() };
+        assert_eq!(find_link(&yt).as_deref(), Some("https://music.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assert_eq!(super::yt_link_id(&find_link(&yt).unwrap()).as_deref(), Some("dQw4w9WgXcQ"));
+        let sc = Track { src: crate::track::Src::SoundCloud(5), link: "https://soundcloud.com/a/b".into(), ..Default::default() };
+        assert_eq!(find_link(&sc).as_deref(), Some("https://soundcloud.com/a/b"));
+        // (a private SoundCloud song has no link to give; a Spotify one doesn't play from a link)
+        assert_eq!(find_link(&Track { src: crate::track::Src::SoundCloud(5), ..Default::default() }), None);
+        assert_eq!(find_link(&Track { src: crate::track::Src::Spotify("x".into()), ..Default::default() }), None);
     }
 }

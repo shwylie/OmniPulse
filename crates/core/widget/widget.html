@@ -1425,9 +1425,12 @@
         if (own.show_requester !== undefined) s.requested_by = own.show_requester ? (s.requested_by_any || "") : "";
       }
       // the alerts alone: no song shown, as when nothing's playing; the alerts split off: none over the song
-      if (ONLY_ALERTS) { delete s.title; s.playing = false; }
-      else if (s.alert_split && !PREVIEW) { s.alerts = []; delete s.preview_alert; if (s.alerts_cfg) s.alerts_cfg = Object.assign({}, s.alerts_cfg, { on: false }); }
-      if (PREVIEW && !s.title) Object.assign(s, { title: "Sample Song", artist: "OmniPulse", playing: true, position_ms: 42000, duration_ms: 180000, updated_at: Date.now(), platform: "soundcloud" });
+      // (a preview of the alerts while they're split off, at whichever address: as their own source shows
+      // them, with no song, a sample one included; the widget's own preview then: the song, and no alerts)
+      const alone = ONLY_ALERTS || (PREVIEW && s.alert_split && !!s.preview_alert);
+      if (alone) { delete s.title; s.playing = false; }
+      else if (s.alert_split) { s.alerts = []; delete s.preview_alert; if (s.alerts_cfg) s.alerts_cfg = Object.assign({}, s.alerts_cfg, { on: false }); }
+      if (PREVIEW && !alone && !s.title) Object.assign(s, { title: "Sample Song", artist: "OmniPulse", playing: true, position_ms: 42000, duration_ms: 180000, updated_at: Date.now(), platform: "soundcloud" });
       if (PREVIEW && s.preview_alert && Date.now() - previewAlertAt > 8000 && !showing) {
         previewAlertAt = Date.now();
         alertQueue(Object.assign({ user: "", amount: "", message: "", test: true, id: "preview" + previewAlertAt }, s.preview_alert));

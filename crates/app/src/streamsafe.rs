@@ -171,7 +171,7 @@ pub fn panel_values(prefs: &Value) -> serde_json::Map<String, Value> {
 /// The panel's fields
 pub fn panel_fields(prefs: &Value) -> Vec<Value> {
     let tog = |k: String, label: String, note: &str| serde_json::json!({ "key": k, "label": label, "note": note, "type": "toggle" });
-    let mut f = vec![serde_json::json!({ "key": "", "label": "With Extended on, only these play (and songs under an open licence, such as SoundCloud's Creative Commons ones). Switch off any you don't have a licence for.", "note": "", "type": "note" })];
+    let mut f = vec![serde_json::json!({ "key": "", "label": "With Extended (WIP) on, only these play (and songs under an open licence, such as SoundCloud's Creative Commons ones). Switch off any you don't have a licence for.", "note": "", "type": "note" })];
     for (id, artists, labels, _) in CLEARED {
         let mut what: Vec<&str> = Vec::new();
         for x in artists.iter().chain(labels.iter()) { if !what.contains(x) { what.push(x); } }

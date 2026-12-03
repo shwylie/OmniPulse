@@ -354,7 +354,9 @@ pub fn open_url(url: String) -> Result<(), String> {
         || url.starts_with("https://help.throne.com/")
         || url.starts_with("https://throne.com/")
         || url.starts_with("https://docs.fourthwall.com/")
-        || url.starts_with("https://fourthwall.com/"))
+        || url.starts_with("https://fourthwall.com/")
+        // (what the app's made with: Settings > About's link)
+        || url.starts_with("https://slint.dev/"))
     {
         return Err("Only links to the services OmniPulse works with can be opened from it".to_string());
     }

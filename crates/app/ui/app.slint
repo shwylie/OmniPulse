@@ -150,6 +150,22 @@ component LiveShot inherits Rectangle {
 /// Import From Another Bot (WIP), on the Actions page: commands read from a bot's public list by the channel's
 /// name (or from a pasted list), ticked, and brought over as actions
 export struct ImpRow { name: string, reply: string, on: bool, off: bool }
+/// Find a Missing Song (Settings > Library > Missing Songs > Find): searched for in your own words, and one of the
+/// results picked for the song to play from
+export struct FindRow { title: string, artist: string, time: string, plat: string }
+export global SongFind {
+    in-out property <bool> open;
+    // (the song being looked for, "Artist - Title")
+    in-out property <string> what;
+    in-out property <string> query;
+    in-out property <bool> busy;
+    in-out property <string> note;
+    in-out property <[FindRow]> rows;
+    callback search();
+    callback pick(int);
+    callback paste();
+    callback close();
+}
 export global BotImp {
     in-out property <bool> open;
     // ("nightbot", "streamelements", "fossabot", "moobot", "botrix", or "paste")
@@ -6337,8 +6353,8 @@ component BotPage inherits Rectangle {
                     spacing: 10px;
                     WidgetTile {
                         horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
-                        tint: BotLook.tile(6); name: "Webcam Overlay"; d: Icons.star-out; on: Wid.on("cam", Wid.rev); gear-tip: "Make it yours";
-                        note: "A frame round your camera with your widgets on it.";
+                        tint: BotLook.tile(6); name: "Webcam Overlay (WIP)"; d: Icons.star-out; on: Wid.on("cam", Wid.rev); gear-tip: "Make it yours";
+                        note: "A frame round your camera with your widgets on it. Still being built (WIP).";
                         toggle => { root.act("woff:cam"); }
                         copy => { root.act("copy:http://127.0.0.1:" + root.port + "/cam/main"); }
                         gear => { root.act("sheet:cam"); }
@@ -7209,6 +7225,9 @@ export component AppWindow inherits Window {
     callback pf-set(int, string);
     callback pf-save();
     in property <[SetRow]> set-rows-library;
+    // (Missing Songs: the ones not found, then the ones given somewhere to play from (`on`); all of them shown or the first few)
+    in property <[SetRow]> missing-rows;
+    property <bool> missing-all;
     in property <[SetRow]> set-rows-sound;
     // Seamless Mix's cost, as measured (an audit: the engine's work only, not measuring songs)
     in property <string> mix-audit;
@@ -7229,6 +7248,8 @@ export component AppWindow inherits Window {
     callback window-resized();
 
     callback nav(string);
+    // (Mod View's page: Open in Its Own Window)
+    callback mod-pop();
     callback side(int);
     callback chip(int);
     callback play-row(int);
@@ -8139,6 +8160,8 @@ export component AppWindow inherits Window {
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        // (Mod View's page: its window of its own, from here)
+                        if root.page-kind == "mod": VerticalLayout { alignment: center; Pill { label: "Open in Its Own Window"; tip: "Opens Mod View as a window of its own, to keep on another screen."; clicked => { root.mod-pop(); } } }
                         RoundButton { tip: root.page == "settings" ? "Close Settings" : "Settings"; d: root.page == "settings" ? Icons.close : Icons.gear; clicked => { if (root.page == "settings") { root.settings-close(); } else { root.nav("settings"); } } }
                     }
                     Rectangle { height: 10px; }
@@ -9005,7 +9028,7 @@ export component AppWindow inherits Window {
                                     slta := TouchArea {
                                         width: sltx.preferred-width;
                                         mouse-cursor: MouseCursor.pointer;
-                                        clicked => { root.open-web("https://slint.dev"); }
+                                        clicked => { root.open-web("https://slint.dev/"); }
                                         sltx := Text { text: "slint.dev"; color: slta.has-hover ? Theme.text : Theme.accent; font-size: 11px; vertical-alignment: center; }
                                     }
                                 }
@@ -9473,15 +9496,31 @@ export component AppWindow inherits Window {
                                 SectionHead { text: "What Plays Next"; }
                                 VerticalLayout {
                                     for r[i] in root.set-rows-library: VerticalLayout {
-                                        if r.key == "autoplay" || r.key == "avoidRecent" || r.key == "hideOn" || r.key == "queueSets" || r.key == "sbOn": VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
-                                        // (Avoid Recent Plays' one choice, right under it: no page of its own)
-                                        if r.key == "avoidRecent" && r.on: HorizontalLayout {
-                                            padding-left: 16px;
-                                            padding-bottom: 12px;
-                                            spacing: 6px;
-                                            alignment: start;
-                                            VerticalLayout { alignment: center; Text { text: "Heard in the"; color: Theme.muted; font-size: 12px; } }
-                                            for w in [{ k: "day", t: "Past Day" }, { k: "week", t: "Past Week" }, { k: "month", t: "Past Month" }]: Pill { label: w.t; on: root.recent-window == w.k; clicked => { root.recent-window-set(w.k); } }
+                                        if r.key == "autoplay" || r.key == "hideOn" || r.key == "queueSets" || r.key == "sbOn": VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
+                                        // (Avoid Recent Plays and its one choice, how far back, in one card: the choice there only while it's on)
+                                        if r.key == "avoidRecent": VerticalLayout {
+                                            padding-bottom: 10px;
+                                            Card {
+                                                VerticalLayout {
+                                                    padding: 16px;
+                                                    padding-top: 12px;
+                                                    padding-bottom: 12px;
+                                                    spacing: 10px;
+                                                    GroupSwitch { name: r.label; note: r.note; checked: r.on; toggled(v) => { root.set-toggle(r.key); } }
+                                                    if r.on: GroupLine { }
+                                                    if r.on: HorizontalLayout {
+                                                        spacing: 8px;
+                                                        VerticalLayout {
+                                                            horizontal-stretch: 1;
+                                                            alignment: center;
+                                                            spacing: 2px;
+                                                            HiTitle { text: "How Far Back"; }
+                                                            Text { text: "A song counts as heard lately if you played it in this time."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                                        }
+                                                        for w in [{ k: "day", t: "Past Day" }, { k: "week", t: "Past Week" }, { k: "month", t: "Past Month" }]: VerticalLayout { alignment: center; Chip { label: w.t; on: root.recent-window == w.k; clicked => { root.recent-window-set(w.k); } } }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -9529,10 +9568,29 @@ export component AppWindow inherits Window {
                                 }
                                 // ---- songs that couldn't be found, and the links you've given them ----
                                 SectionHead { text: "Missing Songs"; }
-                                Text { text: "A song that couldn't be found to play shows up here. If it's on SoundCloud or YouTube, even under another name, paste its link and it plays from there. You can also right-click any song and choose Play From a Link."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                                VerticalLayout {
-                                    for r in root.set-rows-library: VerticalLayout {
-                                        if r.head == "missing": VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
+                                Text { text: root.missing-rows.length == 0 ? "A song that can't be found to play shows up here, so you can find it yourself. Nothing's missing right now." : "These couldn't be found to play. Click Find to search for one in your own words and pick what it plays from. You can also right-click any song and choose Play From a Link."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                // (one card, a short line each: the first six, the rest behind Show All)
+                                if root.missing-rows.length > 0: Card {
+                                    VerticalLayout {
+                                        padding: 6px;
+                                        padding-left: 14px;
+                                        padding-right: 8px;
+                                        for r[i] in root.missing-rows: VerticalLayout {
+                                            if i < 6 || root.missing-all: HorizontalLayout {
+                                                height: 34px;
+                                                spacing: 8px;
+                                                Text { text: r.label; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 80px; }
+                                                if r.on: Text { text: r.note; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 60px; }
+                                                if !r.on: VerticalLayout { alignment: center; Pill { height: 26px; label: "Find"; tip: "Search for it and pick what it plays from"; clicked => { root.set-more("missing:" + r.key); } } }
+                                                VerticalLayout { alignment: center; IconButton { d: Icons.close; size: 28px; tip: r.on ? "Stop playing it from there. It's looked for as usual again." : "Take it off this list"; clicked => { root.set-more((r.on ? "linked:" : "forget:") + r.key); } } }
+                                            }
+                                        }
+                                        if root.missing-rows.length > 6: HorizontalLayout {
+                                            padding-top: 4px;
+                                            padding-bottom: 4px;
+                                            alignment: start;
+                                            Pill { height: 28px; label: root.missing-all ? "Show Fewer" : "Show All " + root.missing-rows.length; clicked => { root.missing-all = !root.missing-all; } }
+                                        }
                                     }
                                 }
                             }
@@ -12238,6 +12296,82 @@ export component AppWindow inherits Window {
             }
         }
     }
+    // ---------- Find a Missing Song: your own search words, and a result picked to play it from ----------
+    if SongFind.open: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000080;
+        TouchArea { }
+        Rectangle {
+            width: min(680px, root.width - 40px);
+            height: sfcol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.elevated;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            TouchArea { }
+            sfcol := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Find a Missing Song"; color: Theme.text; font-size: 18px; font-weight: 800; wrap: word-wrap; }
+                Text { text: "Looking for \"" + SongFind.what + "\". Change the search words to whatever finds it, then click the one it should play from. It plays from that one from now on."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        clip: true;
+                        height: 38px;
+                        border-radius: 8px;
+                        background: Theme.panel;
+                        border-width: 1px;
+                        border-color: sfin.has-focus ? Theme.accent : Theme.line;
+                        if sfin.text == "": Text { x: 12px; height: parent.height; vertical-alignment: center; text: "Search words"; color: Theme.muted; font-size: 13px; }
+                        sfin := TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 24px - 2px) { self.sx = parent.width - 24px - 2px - p.x; } }  x: 12px + min(0px, max(parent.width - 24px - self.width, self.sx)); width: max(parent.width - 24px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text <=> SongFind.query; init => { self.focus(); } accepted => { SongFind.search(); } }
+                    }
+                    Pill { label: SongFind.busy ? "Searching..." : "Search"; clicked => { if (!SongFind.busy) { SongFind.search(); } } }
+                }
+                if SongFind.note != "": Text { text: SongFind.note; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                if SongFind.rows.length > 0: Rectangle {
+                    height: min(340px, max(140px, root.height - 380px));
+                    border-radius: 8px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    clip: true;
+                    ListView {
+                        x: 4px;
+                        y: 4px;
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                        for r[i] in SongFind.rows: Rectangle {
+                            height: 40px;
+                            border-radius: 6px;
+                            background: sfrt.has-hover ? Theme.elevated : transparent;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                VerticalLayout { alignment: center; PlatIcon { plat: r.plat; width: 16px; height: 16px; } }
+                                Text { horizontal-stretch: 3; min-width: 100px; text: r.title; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                                Text { horizontal-stretch: 2; min-width: 80px; text: r.artist; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                Text { width: 44px; text: r.time; color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-alignment: right; }
+                            }
+                            sfrt := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { SongFind.pick(i); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Pill { label: "Paste a Link Instead"; clicked => { SongFind.paste(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Pill { label: "Cancel"; clicked => { SongFind.close(); } }
+                }
+            }
+        }
+    }
     if root.ask-open: Rectangle {
         x: 0;
         y: 0;
@@ -12605,11 +12739,13 @@ export component TaskbarWidget inherits Window {
 /// A widget's pop-out preview: its page (?preview=1) in a web view of OmniPulse's own, the window named for it
 export component WebPreview inherits Window {
     in property <string> name: "Preview";
+    // (a preview's grey; Mod View's window: the theme's background)
+    in property <color> bg: #2a2a2e;
     title: root.name + " - OmniPulse";
     icon: @image-url("../../../src-tauri/icons/128x128.png");
     preferred-width: 720px;
     preferred-height: 360px;
-    background: #2a2a2e;
+    background: root.bg;
 }
 
 export component AppleSignIn inherits Window {

@@ -835,7 +835,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             }
             v
         }),
-        "cam" => ("Webcam Overlay".into(), {
+        "cam" => ("Webcam Overlay (WIP)".into(), {
             let or = |k: &str, d: &'static str| if s(cur, k).is_empty() { d.to_string() } else { s(cur, k).to_string() };
             let at = CAM_STEP.with(|c| c.get()).min(CAM_STEPS.len() - 1);
             let mut wiz = f("wizard", "cam", "", "", &at.to_string(), &CAM_STEPS.join("|"));

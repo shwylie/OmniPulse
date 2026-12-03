@@ -17,6 +17,10 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: transparent; color: var(--text); font: 13px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
   body.sq { --r: 0px; }
+  /* in a window of its own (?window=1): no app page behind it, so the theme's background is its own, the two
+     accents a soft light in it, and a little room round the quarters */
+  body.win { background: radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--accent2) 16%, transparent), transparent 60%), radial-gradient(120% 90% at 100% 100%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 60%), var(--bg); }
+  body.win #grid { padding: 10px; }
   /* behind it all: the two accents as soft light, drifting slowly */
   /* (see-through: the app's own page behind it, so it sits in the app, not in a box of its own; no edge round it) */
   #grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; height: 100vh; gap: 10px; padding: 0; }
@@ -152,6 +156,7 @@
   let said = { text: "", bad: false, at: 0 };
   function say(text, bad) { said = { text, bad: !!bad, at: Date.now() }; draw(); }
 
+  if (/[?&]window=1/.test(location.search)) document.body.classList.add("win");
   // (the app theme's colours, as the docks have them)
   async function theme() {
     try {
