@@ -147,6 +147,27 @@ component LiveShot inherits Rectangle {
     Image { x: WLive.x - root.absolute-position.x; y: WLive.y - root.absolute-position.y; width: WLive.w; height: WLive.h; source: WLive.shot; visible: WLive.live; image-fit: fill; }
 }
 
+/// Import From Another Bot (WIP), on the Actions page: commands read from a bot's public list by the channel's
+/// name (or from a pasted list), ticked, and brought over as actions
+export struct ImpRow { name: string, reply: string, on: bool, off: bool }
+export global BotImp {
+    in-out property <bool> open;
+    // ("nightbot", "streamelements", "fossabot", "moobot", "botrix", or "paste")
+    in-out property <string> bot: "nightbot";
+    in-out property <string> channel;
+    in-out property <string> pasted;
+    in-out property <bool> busy;
+    in-out property <string> note;
+    in-out property <[ImpRow]> rows;
+    in-out property <int> ticked;
+    callback find();
+    callback picked();
+    // (a row ticked or not; -1: all of them)
+    callback tick(int, bool);
+    callback bring();
+    callback close();
+}
+
 /// A channel panel's words being written (Panels): the dialog open, whose words, and where its editor goes (a web
 /// view, as the app places it on the dialog's spot); done(true) keeps what was written
 export global WEdit {
@@ -10308,6 +10329,11 @@ export component AppWindow inherits Window {
                                     Pill { label: "Restore"; tip: "Choose a backup from OmniPulse, Streamer.bot (an export, .sb file or backup zip) or Mix It Up (.miubackup or .miucommand)"; clicked => { root.flow-act("restore"); } }
                                     Pill { label: "Paste"; tip: "A Streamer.bot import code, as Streamer.bot's Export copies it"; clicked => { root.flow-act("paste"); } }
                                 }
+                                // (and commands from another bot, by its public list or a pasted one)
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Pill { label: "Import From Another Bot (WIP)"; tip: "Bring your commands over from Nightbot, StreamElements, Fossabot, Moobot or Botrix, or paste a list from any other bot"; clicked => { root.flow-act("import"); } }
+                                }
                                 // (finding one: by its name, its group or what starts it)
                                 Rectangle {
                                     clip: true;
@@ -10557,6 +10583,7 @@ export component AppWindow inherits Window {
                                             spacing: 8px;
                                             Pill { label: "Restore a Backup or Import"; d: Icons.restore; tip: "Choose a backup from OmniPulse, Streamer.bot (an export, .sb file or backup zip) or Mix It Up (.miubackup or .miucommand)"; clicked => { root.flow-act("restore"); } }
                                             Pill { label: "Paste a Streamer.bot Code"; d: Icons.copy; tip: "A Streamer.bot import code, as Streamer.bot's Export copies it"; clicked => { root.flow-act("paste"); } }
+                                            Pill { label: "Import From Another Bot (WIP)"; d: Icons.restore; tip: "Bring your commands over from Nightbot, StreamElements, Fossabot, Moobot or Botrix, or paste a list from any other bot"; clicked => { root.flow-act("import"); } }
                                         }
                                         Rectangle { height: 20px; }
                                     }
@@ -12091,6 +12118,124 @@ export component AppWindow inherits Window {
             }
         }
     }
+    // ---------- Import From Another Bot (WIP): a bot's public command list, or a pasted one, ticked and brought over ----------
+    if BotImp.open: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000080;
+        TouchArea { }
+        Rectangle {
+            width: min(680px, root.width - 40px);
+            height: bicol.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.elevated;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            TouchArea { }
+            bicol := VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Import From Another Bot (WIP)"; color: Theme.text; font-size: 18px; font-weight: 800; wrap: word-wrap; }
+                Text { text: "Pick the bot your commands are in, then type your channel's name. OmniPulse reads the bot's public command list, so you don't sign in to anything. This is still being built: check each command after it comes in. Timers and filters don't come over."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    for b in [{ id: "nightbot", name: "Nightbot" }, { id: "streamelements", name: "StreamElements" }, { id: "fossabot", name: "Fossabot" }, { id: "moobot", name: "Moobot" }, { id: "botrix", name: "Botrix" }, { id: "paste", name: "Paste a List" }]: Pill {
+                        height: 32px;
+                        label: b.name;
+                        on: BotImp.bot == b.id;
+                        clicked => { if (BotImp.bot != b.id) { BotImp.bot = b.id; BotImp.picked(); } }
+                    }
+                }
+                if BotImp.bot != "paste": HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        clip: true;
+                        height: 38px;
+                        border-radius: 8px;
+                        background: Theme.panel;
+                        border-width: 1px;
+                        border-color: bich.has-focus ? Theme.accent : Theme.line;
+                        if bich.text == "": Text { x: 12px; height: parent.height; vertical-alignment: center; text: BotImp.bot == "botrix" ? "Your Kick channel's name" : "Your Twitch channel's name"; color: Theme.muted; font-size: 13px; }
+                        bich := TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 24px - 2px) { self.sx = parent.width - 24px - 2px - p.x; } }  x: 12px + min(0px, max(parent.width - 24px - self.width, self.sx)); width: max(parent.width - 24px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text <=> BotImp.channel; init => { self.focus(); } accepted => { BotImp.find(); } }
+                    }
+                    Pill { label: BotImp.busy ? "Looking..." : "Find Commands"; clicked => { if (!BotImp.busy) { BotImp.find(); } } }
+                }
+                if BotImp.bot == "paste": Text { text: "For any other bot: copy its command list and paste it here, one command on each line, like \"!discord Join us at discord.gg/example\". Lines from a spreadsheet (name, reply) work too."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                if BotImp.bot == "paste": HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        clip: true;
+                        height: 120px;
+                        border-radius: 8px;
+                        background: Theme.panel;
+                        border-width: 1px;
+                        border-color: bipa.has-focus ? Theme.accent : Theme.line;
+                        if bipa.text == "": Text { x: 12px; y: 10px; text: "Paste your commands here (Ctrl+V)"; color: Theme.muted; font-size: 13px; }
+                        bipa := TextInput { x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px; color: Theme.text; font-size: 13px; single-line: false; wrap: word-wrap; text <=> BotImp.pasted; init => { self.focus(); } }
+                    }
+                    VerticalLayout { alignment: start; Pill { label: "Read Them"; clicked => { BotImp.find(); } } }
+                }
+                if BotImp.note != "": Text { text: BotImp.note; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                if BotImp.rows.length > 0: HorizontalLayout {
+                    alignment: start;
+                    spacing: 6px;
+                    Pill { height: 30px; label: "Tick All"; clicked => { BotImp.tick(-1, true); } }
+                    Pill { height: 30px; label: "Untick All"; clicked => { BotImp.tick(-1, false); } }
+                }
+                if BotImp.rows.length > 0: Rectangle {
+                    height: min(300px, max(120px, root.height - 520px));
+                    border-radius: 8px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    clip: true;
+                    ListView {
+                        x: 4px;
+                        y: 4px;
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                        for r[i] in BotImp.rows: Rectangle {
+                            height: 34px;
+                            border-radius: 6px;
+                            background: birt.has-hover ? Theme.elevated : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 5px;
+                                        border-width: 1px;
+                                        border-color: r.on ? Theme.accent : Theme.muted;
+                                        background: r.on ? Theme.accent : transparent;
+                                        if r.on: Glyph { x: 2px; y: 2px; width: 14px; height: 14px; d: Icons.check; fill: Theme.on-accent; }
+                                    }
+                                }
+                                Text { width: 150px; text: r.name; color: r.on ? Theme.text : Theme.muted; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                                Text { horizontal-stretch: 1; text: r.reply; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                if r.off: Text { text: "Off at the bot"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                            }
+                            birt := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { BotImp.tick(i, !r.on); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Pill { label: "Cancel"; clicked => { BotImp.close(); } }
+                    if BotImp.rows.length > 0: Pill { label: BotImp.ticked == 1 ? "Import 1 Command" : "Import " + BotImp.ticked + " Commands"; on: BotImp.ticked > 0; clicked => { BotImp.bring(); } }
+                }
+            }
+        }
+    }
     if root.ask-open: Rectangle {
         x: 0;
         y: 0;
@@ -12169,7 +12314,7 @@ export component AppWindow inherits Window {
             jam-col := VerticalLayout {
                 padding: 20px;
                 spacing: 12px;
-                Text { text: "Your Jam"; color: Theme.text; font-size: 18px; font-weight: 800; }
+                Text { text: "Your Jam (WIP)"; color: Theme.text; font-size: 18px; font-weight: 800; }
                 Text { text: "Send this invite to friends you want to join. They hear what you play and can add songs. You choose what plays."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                 Rectangle {
                     height: 34px;

@@ -5763,7 +5763,9 @@ fn flows_restored(shared: &Shared, r: Result<botimport::Restored, String>) {
             let mut missed = String::new();
             if steps > 0 { missed += &format!(" {} had no match here: kept as notes in their actions.", plural(steps, "step", "steps")); }
             if triggers > 0 { missed += &format!(" {} had no match here: those actions are Only When Run.", plural(triggers, "trigger", "triggers")); }
-            ui.set_status(format!("Restored {}{} from {}.{missed}", plural(n, "action", "actions"), if q > 0 { format!(" and {}", plural(q, "quote", "quotes")) } else { String::new() }, r.from).into());
+            // (a backup is restored; another bot's commands are imported)
+            let did = if r.from == "a pasted list" || botimport::BOTS.iter().any(|b| b.1 == r.from) { "Imported" } else { "Restored" };
+            ui.set_status(format!("{did} {}{} from {}.{missed}", plural(n, "action", "actions"), if q > 0 { format!(" and {}", plural(q, "quote", "quotes")) } else { String::new() }, r.from).into());
         }
         all
     };
@@ -5984,7 +5986,104 @@ fn flow_clip_paste(shared: &Shared) {
     if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("Pasted. Ctrl+Z takes it away again.".into()); }
 }
 
+// ---------- Import From Another Bot (WIP): commands from a bot's public list, or a pasted list ----------
+
+thread_local! {
+    /// what the dialog found (as its rows are, in their order), and which bot it's from
+    static BOT_IMP: RefCell<(String, Vec<botimport::Found>)> = const { RefCell::new((String::new(), Vec::new())) };
+    /// each look for a list, numbered: an answer to one that's been passed by is dropped
+    static BOT_IMP_ASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The dialog's rows, from what was found (those on at the bot ticked), and what it says under them
+fn bot_imp_show(ui: &AppWindow, found: Vec<botimport::Found>, note: &str) {
+    let g = ui.global::<BotImp>();
+    let rows: Vec<ImpRow> = found.iter().map(|f| ImpRow { name: f.name.as_str().into(), reply: f.reply.replace(['\r', '\n'], " ").chars().take(160).collect::<String>().into(), on: f.on, off: !f.on }).collect();
+    g.set_ticked(rows.iter().filter(|r| r.on).count() as i32);
+    g.set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+    g.set_note(note.into());
+    let bot = g.get_bot().to_string();
+    BOT_IMP.with(|b| *b.borrow_mut() = (bot, found));
+}
+
+fn bot_imp_found_note(found: &[botimport::Found]) -> String {
+    let off = found.iter().filter(|f| !f.on).count();
+    format!("Found {}. Untick any you don't want.{}", plural(found.len(), "command", "commands"), if off > 0 { format!(" {} switched off or built in at the bot, so {} not ticked.", if off == 1 { "1 is".to_string() } else { format!("{off} are") }, if off == 1 { "it's" } else { "they're" }) } else { String::new() })
+}
+
+fn bot_imp_wire(ui: &AppWindow, shared: &Shared) {
+    let g = ui.global::<BotImp>();
+    let s = shared.clone();
+    g.on_find(move || {
+        let Some(ui) = s.borrow().ui.upgrade() else { return };
+        let g = ui.global::<BotImp>();
+        let bot = g.get_bot().to_string();
+        let ask = BOT_IMP_ASK.with(|a| { a.set(a.get() + 1); a.get() });
+        if bot == "paste" {
+            let found = botimport::found_pasted(&g.get_pasted());
+            let note = if found.is_empty() { "No commands found in that. Put one on each line: its name, a space, then what it answers.".to_string() } else { bot_imp_found_note(&found) };
+            g.set_busy(false);
+            return bot_imp_show(&ui, found, &note);
+        }
+        let channel = g.get_channel().to_string();
+        bot_imp_show(&ui, Vec::new(), &format!("Asking {}...", botimport::bot_name(&bot)));
+        g.set_busy(true);
+        let (rt, weak) = { let a = s.borrow(); (a.rt.clone(), a.ui.clone()) };
+        rt.spawn(async move {
+            let got = botimport::fetch_found(&bot, &channel).await;
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                // (asked again since, or another bot picked: this answer's not wanted)
+                if BOT_IMP_ASK.with(|a| a.get()) != ask { return; }
+                let g = ui.global::<BotImp>();
+                g.set_busy(false);
+                match got {
+                    Ok(found) => { let note = bot_imp_found_note(&found); bot_imp_show(&ui, found, &note); }
+                    Err(e) => bot_imp_show(&ui, Vec::new(), &e),
+                }
+            });
+        });
+    });
+    let s = shared.clone();
+    g.on_picked(move || {
+        // (another bot: what was found for the one before is gone, and any answer still coming dropped)
+        BOT_IMP_ASK.with(|a| a.set(a.get() + 1));
+        if let Some(ui) = s.borrow().ui.upgrade() { ui.global::<BotImp>().set_busy(false); bot_imp_show(&ui, Vec::new(), ""); }
+    });
+    let s = shared.clone();
+    g.on_tick(move |i, on| {
+        let Some(ui) = s.borrow().ui.upgrade() else { return };
+        let g = ui.global::<BotImp>();
+        let rows = g.get_rows();
+        let all = i < 0;
+        for k in 0..rows.row_count() {
+            if !all && k != i as usize { continue; }
+            if let Some(mut r) = rows.row_data(k) { if r.on != on { r.on = on; rows.set_row_data(k, r); } }
+        }
+        g.set_ticked((0..rows.row_count()).filter(|k| rows.row_data(*k).is_some_and(|r| r.on)).count() as i32);
+    });
+    let s = shared.clone();
+    g.on_bring(move || {
+        let Some(ui) = s.borrow().ui.upgrade() else { return };
+        let g = ui.global::<BotImp>();
+        let rows = g.get_rows();
+        let (bot, found) = BOT_IMP.with(|b| b.borrow().clone());
+        // (ticked: brought over, and on, whatever it was at the bot: ticking one that was off there asks for it)
+        let picked: Vec<botimport::Found> = found.into_iter().enumerate().filter(|(k, _)| rows.row_data(*k).is_some_and(|r| r.on)).map(|(_, mut f)| { f.on = true; f }).collect();
+        if picked.is_empty() { g.set_note("Tick the commands you want first.".into()); return; }
+        g.set_open(false);
+        bot_imp_show(&ui, Vec::new(), "");
+        flow_snap();
+        flows_restored(&s, Ok(botimport::found_actions(&bot, &picked)));
+    });
+    let s = shared.clone();
+    g.on_close(move || {
+        BOT_IMP_ASK.with(|a| a.set(a.get() + 1));
+        if let Some(ui) = s.borrow().ui.upgrade() { let g = ui.global::<BotImp>(); g.set_open(false); g.set_busy(false); }
+    });
+}
+
 fn flows_wire(ui: &AppWindow, shared: &Shared) {
+    bot_imp_wire(ui, shared);
     let s = shared.clone();
     ui.on_flow_act(move |act| {
         // (from an action's right-click menu, "copy-at:3": that action picked first, then as its key does)
@@ -6094,6 +6193,8 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
                     flows_restored(&s, botimport::restore_file(&path));
                 });
             }
+            // (Import From Another Bot (WIP): its dialog, as it was left, nothing found yet)
+            "import" => { if let Some(ui) = s.borrow().ui.upgrade() { bot_imp_show(&ui, Vec::new(), ""); ui.global::<BotImp>().set_busy(false); ui.global::<BotImp>().set_open(true); } }
             "paste" => {
                 let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
                 if text.trim().is_empty() { if let Some(ui) = s.borrow().ui.upgrade() { ui.set_status("Nothing to paste. In Streamer.bot, click Export, then copy the code it gives you.".into()); } return; }
@@ -7794,7 +7895,7 @@ const SET_ROWS: [(&str, &str, &str, &str, bool); 30] = [
     ("Integrations", "YouTube Music", "Search, radio, and Go+ tracks in full.", "ytOn", true),
     ("Integrations", "Deezer and Apple Music catalogues", "Open music catalogues, with no account needed. Search, Discover and artist pages find their songs, and they play from YouTube Music.", "catOn", true),
     ("Integrations", "MusicBrainz", "An open music catalogue. Search finds its songs too, and they play from YouTube Music.", "mbOn", true),
-    ("Integrations", "Listen Along & Jams", "Listen together with friends, from your Discord status or a Jam invite. When this is off, there's no Jam button, and invites and requests are turned away. Song requests aren't affected.", "jamsOn", true),
+    ("Integrations", "Listen Along & Jams", "Listen together with friends, from your Discord status or a Jam invite. When this is off, there's no Jam button, and invites and requests are turned away. Song requests aren't affected. Jams are still being built (WIP).", "jamsOn", true),
     ("Integrations", "Last.fm Scrobbling", "What you play goes to your Last.fm profile.", "scrobble", true),
     ("Integrations", "Like Other Tracks There Too", "When your YouTube account is connected, liking a SoundCloud or Spotify track also likes it on YouTube.", "ytMirror", false),
     ("Integrations", "Follow Everywhere", "Following an artist on one platform follows them on the others.", "followEverywhere", true),
@@ -13377,7 +13478,7 @@ fn jam_mod(shared: &Shared, cmd: &serde_json::Value) {
     }
 }
 
-/// The title bar: Start a Jam / Jam · n, or someone's ask (its ring emptying; declined when it runs out)
+/// The title bar: Start a Jam (WIP) / Jam · n, or someone's ask (its ring emptying; declined when it runs out)
 fn jam_paint(shared: &Shared) {
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     let ask = ASK.with(|a| a.borrow().clone());
@@ -13410,7 +13511,7 @@ fn jam_paint(shared: &Shared) {
     ui.set_jam_hidden(!jams_on(&shared.borrow()));
     let waiting = JOINS.with(|j| j.borrow().iter().map(|x| slint::SharedString::from(x.1.as_str())).collect::<Vec<_>>());
     let wait = if waiting.is_empty() { String::new() } else { format!(" \u{b7} {} waiting", waiting.len()) };
-    ui.set_jam_label(if jam { if members.is_empty() { format!("Jam{wait}") } else { format!("Jam \u{b7} {}{wait}", members.len()) } } else { "Start a Jam".into() }.into());
+    ui.set_jam_label(if jam { if members.is_empty() { format!("Jam{wait}") } else { format!("Jam \u{b7} {}{wait}", members.len()) } } else { "Start a Jam (WIP)".into() }.into());
     ui.set_jam_waiting(ModelRc::from(Rc::new(VecModel::from(waiting))));
     ui.set_jam_link(ROOM.with(|r| r.borrow().as_ref().filter(|r| r.kind == "jam").map(|r| r.join_url.clone())).unwrap_or_default().into());
     ui.set_jam_members(if members.is_empty() { "Nobody has joined yet.".to_string() } else { format!("In the Jam: {}", members.join(", ")) }.into());
@@ -17762,6 +17863,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 "flows" => flows_open(&s),
                 w if w.starts_with("flownew:") => ui.invoke_flow_new(w[8..].parse().unwrap_or(0)),
                 // (a backup restored, as Restore would: restore:<its path>; a run like this keeps nothing)
+                // ("botimp:nightbot:somechannel": Import From Another Bot (WIP) opened, and that channel's list asked for;
+                // "botimpgo": what it found brought over)
+                w if w.starts_with("botimp:") => {
+                    let (bot, channel) = w[7..].split_once(':').unwrap_or((&w[7..], ""));
+                    ui.invoke_flow_act("import".into());
+                    let g = ui.global::<BotImp>();
+                    g.set_bot(bot.into());
+                    if bot == "paste" { g.set_pasted(channel.replace('|', "\n").into()); } else { g.set_channel(channel.into()); }
+                    g.invoke_find();
+                }
+                "botimpgo" => { let g = ui.global::<BotImp>(); println!("selftest: import dialog: {} rows, {} ticked, note \"{}\"", g.get_rows().row_count(), g.get_ticked(), g.get_note()); g.invoke_bring(); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("restore:") => { flows_restored(&s, botimport::restore_file(std::path::Path::new(&w[8..]))); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("flowpick:") => ui.invoke_flow_pick(w[9..].parse().unwrap_or(0)),
                 // (a setting, for this run only: prefset:key=value)

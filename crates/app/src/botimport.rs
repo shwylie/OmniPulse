@@ -661,6 +661,339 @@ pub fn merge(actions: &mut Vec<Value>, kept: &mut Map<String, Value>, r: &Restor
     (r.actions.len(), added)
 }
 
+// ---------- commands from another bot's public list, or a pasted list (WIP) ----------
+//
+// Nightbot, StreamElements, Fossabot, Moobot and Botrix each give a channel's command list to anyone who
+// asks by the channel's name (it's what their own public command pages read): nothing is signed in to.
+// Only Nightbot's is documented; the others can change without a word, so each is read forgivingly. A
+// command becomes an action: A Chat Command, then Send a Message, with the bot's variables as ours; a
+// counter as Add to a Variable, a web lookup as Fetch a Web Address, and what has no match left in the
+// message as it was, with a note under it. Timers, filters and quotes aren't in those lists.
+
+/// The bots read by a channel's name: (id, name)
+pub const BOTS: [(&str, &str); 5] = [("nightbot", "Nightbot"), ("streamelements", "StreamElements"), ("fossabot", "Fossabot"), ("moobot", "Moobot"), ("botrix", "Botrix")];
+
+/// What a list is said to be from ("paste", or anything else: a pasted list)
+pub fn bot_name(bot: &str) -> &'static str {
+    BOTS.iter().find(|b| b.0 == bot).map(|b| b.1).unwrap_or("a pasted list")
+}
+
+/// A command as another bot has it: what's typed, what it answers (in the bot's own words and variables),
+/// who can use it (as ours), its cooldowns where the list has them, how often it's been used (Nightbot's
+/// count), whether it's on there, and whether it answers as a reply
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub name: String,
+    pub reply: String,
+    pub aliases: Vec<String>,
+    pub who: &'static str,
+    pub cooldown: Option<f64>,
+    pub usercooldown: Option<f64>,
+    pub count: Option<u64>,
+    pub on: bool,
+    pub threaded: bool,
+}
+
+impl Found {
+    fn new(name: String, reply: String) -> Found {
+        Found { name, reply: reply.trim().to_string(), aliases: Vec::new(), who: "everyone", cooldown: None, usercooldown: None, count: None, on: true, threaded: false }
+    }
+}
+
+/// A command's name as it's typed: small letters, and a ! before one kept without it ("discord")
+fn bang(name: &str) -> String {
+    let n = name.trim().to_lowercase();
+    if n.chars().next().is_some_and(|c| c.is_alphanumeric()) { format!("!{n}") } else { n }
+}
+
+/// The channel's name out of what was typed: the name itself, or its page's address (twitch.tv/name,
+/// kick.com/name, nightbot.tv/t/name/commands, moo.bot/r/commands#name)
+pub fn channel_name(typed: &str) -> String {
+    let t = typed.trim();
+    let t = match t.split_once('#') { Some((_, after)) if !after.trim().is_empty() => after, Some((before, _)) => before, None => t };
+    let t = t.split('?').next().unwrap_or(t).trim_end_matches('/');
+    let last = t.rsplit('/').find(|p| !p.is_empty() && !["commands", "about", "videos", "chat"].contains(&p.to_lowercase().as_str())).unwrap_or("");
+    last.trim_start_matches('@').to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || "_-.".contains(*c)).collect()
+}
+
+/// Who can use it, from the names of the roles let (the widest of them; none: everyone; a role of the
+/// channel's own: its moderators, to be safe)
+fn who_of(roles: &[String]) -> &'static str {
+    let rank = |r: &String| { let r = r.to_lowercase(); if r.contains("all") || r.contains("everyone") || r.contains("viewer") { 0 } else if r.contains("sub") { 1 } else if r.contains("vip") || r.contains("regular") || r == "og" { 2 } else if r.contains("broadcaster") || r.contains("streamer") || r.contains("owner") { 4 } else { 3 } };
+    ["everyone", "subscribers", "vips", "mods", "you"][roles.iter().map(rank).min().unwrap_or(0)]
+}
+
+/// A bot's public list, as it answers, as its commands (none: not the list expected)
+pub fn found_in(bot: &str, v: &Value) -> Vec<Found> {
+    let arr = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut out: Vec<Found> = Vec::new();
+    match bot {
+        "nightbot" => for c in arr(&v["commands"]) {
+            // (Nightbot keeps a command's name as it's typed, its ! included, or without one)
+            let mut f = Found::new(s(&c["name"]).trim().to_lowercase(), s(&c["message"]));
+            f.who = match s(&c["userLevel"]).as_str() { "subscriber" => "subscribers", "regular" | "twitch_vip" => "vips", "moderator" | "admin" => "mods", "owner" => "you", _ => "everyone" };
+            f.cooldown = c["coolDown"].as_f64();
+            f.usercooldown = Some(0.0);
+            f.count = c["count"].as_u64();
+            out.push(f);
+        },
+        "streamelements" => for c in arr(v) {
+            let mut f = Found::new(bang(&s(&c["command"])), s(&c["reply"]));
+            f.aliases = arr(&c["aliases"]).iter().map(|a| bang(&s(a))).filter(|a| !a.is_empty()).collect();
+            let level = n(&c["accessLevel"]);
+            f.who = if level >= 1500.0 { "you" } else if level >= 500.0 { "mods" } else if level >= 300.0 { "vips" } else if level >= 250.0 { "subscribers" } else { "everyone" };
+            f.cooldown = c["cooldown"]["global"].as_f64();
+            f.usercooldown = c["cooldown"]["user"].as_f64();
+            f.on = c["enabled"].as_bool() != Some(false);
+            f.threaded = matches!(s(&c["type"]).as_str(), "reply" | "mention");
+            out.push(f);
+        },
+        "fossabot" => {
+            let roles: HashMap<String, String> = arr(&v["roles"]).iter().map(|r| (s(&r["id"]), s(&r["name"]))).collect();
+            for c in arr(&v["commands"]) {
+                let mut f = Found::new(bang(&s(&c["name"])), s(&c["response"]));
+                f.aliases = arr(&c["aliases"]).iter().map(|a| bang(&s(a))).filter(|a| !a.is_empty()).collect();
+                let let_in: Vec<String> = arr(&c["role_ids"]).iter().map(|id| roles.get(&s(id)).cloned().unwrap_or_else(|| "a role".into())).collect();
+                f.who = who_of(&let_in);
+                // (Fossabot's own built-in commands are in the list too: brought only if ticked)
+                f.on = s(&c["type"]) == "custom" && (c["enabled_online"].as_bool() != Some(false) || c["enabled_offline"].as_bool() != Some(false));
+                out.push(f);
+            }
+        }
+        "moobot" => {
+            let all = arr(&v["list"]);
+            for c in all.iter().filter(|c| s(&c["type"]) != "alias") { out.push(Found::new(bang(&s(&c["identifier"])), s(&c["response"]))); }
+            // (an alias: another name for one of them)
+            for c in all.iter().filter(|c| s(&c["type"]) == "alias") {
+                let of = bang(&s(&c["command"]));
+                if let Some(f) = out.iter_mut().find(|f| f.name == of) { f.aliases.push(bang(&s(&c["identifier"]))); }
+            }
+        }
+        "botrix" => for c in arr(v) {
+            let mut f = Found::new(bang(&s(&c["cmd"])), s(&c["msg"]));
+            f.who = who_of(&arr(&c["allowed_roles"]).iter().map(s).collect::<Vec<_>>());
+            out.push(f);
+        },
+        _ => {}
+    }
+    out.retain(|f| !f.name.is_empty() && !f.reply.is_empty());
+    out
+}
+
+/// A pasted list: a command on each line, its name then what it answers ("!discord Join us at ..."), or a
+/// spreadsheet's lines (name, reply; or with a tab between them)
+pub fn found_pasted(text: &str) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let Some(cut) = l.find(|c: char| c.is_whitespace() || c == ',') else { continue };
+        let unquote = |t: &str| { let t = t.trim(); let t = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') { &t[1..t.len() - 1] } else { t }; t.replace("\"\"", "\"") };
+        let name = unquote(&l[..cut]).trim_end_matches([':', '=']).to_string();
+        let rest = l[cut..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        let rest = unquote(rest);
+        let reply = ["- ", "\u{2013} ", "\u{2014} ", ": ", "= ", "-> ", "=> "].iter().find_map(|p| rest.strip_prefix(*p)).unwrap_or(&rest).trim().to_string();
+        // (a spreadsheet's heading line)
+        if ["command", "commands", "name", "identifier", "cmd"].contains(&name.to_lowercase().as_str()) && ["response", "reply", "message", "msg", "text"].contains(&reply.to_lowercase().as_str()) { continue; }
+        if name.is_empty() || name.chars().count() > 40 || reply.is_empty() { continue; }
+        let f = Found::new(bang(&name), reply);
+        match out.iter_mut().find(|x| x.name == f.name) { Some(x) => *x = f, None => out.push(f) }
+    }
+    out
+}
+
+/// How a bot writes a variable: $(user), ${user}, <username>, {user}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Style { Paren, Curly, Angle, Brace }
+
+fn styles(bot: &str) -> &'static [Style] {
+    match bot {
+        "streamelements" => &[Style::Curly, Style::Paren],
+        "moobot" => &[Style::Angle],
+        "nightbot" | "fossabot" | "botrix" => &[Style::Paren],
+        _ => &[Style::Curly, Style::Paren, Style::Brace],
+    }
+}
+
+/// What bringing a message over made beside its words: the steps before it (a counter, web lookups), and
+/// the variables with no match here
+#[derive(Default)]
+struct Brought {
+    steps: Vec<Value>,
+    unknown: Vec<String>,
+    fetches: usize,
+    counter: Option<String>,
+}
+
+/// A message's variables as ours; those with no match left as they were (and listed)
+fn bring(text: &str, styles: &[Style], cmd: &str, b: &mut Brought) -> String {
+    const OPENS: [(Style, &str, char, char); 4] = [(Style::Curly, "${", '{', '}'), (Style::Paren, "$(", '(', ')'), (Style::Angle, "<", '<', '>'), (Style::Brace, "{", '{', '}')];
+    let c: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let open = OPENS.iter().find(|o| styles.contains(&o.0) && o.1.chars().enumerate().all(|(k, ch)| c.get(i + k) == Some(&ch)));
+        if let Some(&(style, lead, up, down)) = open {
+            let from = i + lead.chars().count();
+            // (its end: the closing one that's its own, others inside it counted)
+            let (mut depth, mut j) = (1, from);
+            while j < c.len() {
+                if c[j] == up { depth += 1; } else if c[j] == down { depth -= 1; if depth == 0 { break; } }
+                j += 1;
+            }
+            if j < c.len() {
+                let inner: String = c[from..j].iter().collect();
+                let whole: String = c[i..=j].iter().collect();
+                // (<3, a < b: not a variable; one in plain braces is only taken when it's one known)
+                let named = inner.chars().next().is_some_and(|ch| ch.is_alphabetic()) && inner.chars().count() <= 40 && inner.chars().all(|ch| ch.is_alphanumeric() || " ._".contains(ch));
+                if style != Style::Angle || named {
+                    match one(&inner, styles, cmd, b) {
+                        Some(t) => { out += &t; i = j + 1; continue; }
+                        None if style != Style::Brace => { b.unknown.push(whole.clone()); out += &whole; i = j + 1; continue; }
+                        None => {}
+                    }
+                }
+            }
+        }
+        out.push(c[i]);
+        i += 1;
+    }
+    out
+}
+
+/// One variable (what's between its brackets), as ours; none: no match here
+fn one(inner: &str, styles: &[Style], cmd: &str, b: &mut Brought) -> Option<String> {
+    let inner = inner.trim();
+    let (head, rest) = inner.split_once(char::is_whitespace).unwrap_or((inner, ""));
+    let (head, rest) = (head.to_lowercase(), rest.trim());
+    // (a web lookup: "urlfetch https://...", "urlfetch json https://...", "customapi.https://...", "readapi.https://...")
+    let url = ["customapi.", "readapi.", "urlfetch."].iter().find(|l| head.starts_with(**l)).map(|l| inner[l.len()..].trim().to_string())
+        .or_else(|| (["urlfetch", "customapi", "readapi"].contains(&head.as_str()) && !rest.is_empty()).then(|| rest.strip_prefix("json ").unwrap_or(rest).trim().to_string()));
+    if let Some(url) = url {
+        // (what was typed, in an address: made safe for one)
+        let url = bring(&url, styles, cmd, b).replace("%rawInput%", "%rawInputUrlEncoded%");
+        b.fetches += 1;
+        let into = if b.fetches == 1 { "reply".to_string() } else { format!("reply{}", b.fetches) };
+        b.steps.push(ours(STEPS, "fetch", json!({ "url": url, "into": into })));
+        return Some(format!("%{into}%"));
+    }
+    if let Ok(k) = head.trim_end_matches(':').parse::<usize>() {
+        // ($(1): the first word after the command; ${1:}: from the first word on)
+        return match (k, head.ends_with(':')) { (1, true) => Some("%rawInput%".into()), (k, false) if k >= 1 => Some(format!("%input{}%", k - 1)), _ => None };
+    }
+    Some(match head.as_str() {
+        "user" | "sender" | "username" | "user.name" | "user.display_name" | "source" => "%user%".into(),
+        "touser" | "target" | "touser.name" | "target.name" | "tousername" => "%input0%".into(),
+        "query" | "args" | "arguments" => "%rawInput%".into(),
+        "querystring" | "queryescaped" | "queryencoded" => "%rawInputUrlEncoded%".into(),
+        "channel" | "channel.name" | "channel.display_name" | "streamer" | "broadcaster" => "%channel%".into(),
+        "pointsname" => "%pointsname%".into(),
+        // (a counter: the command's own, or a named one; counted up as it's used, but not by "getcount")
+        "count" | "counter" | "getcount" => {
+            let letters = |t: &str| t.to_lowercase().chars().filter(|ch| ch.is_alphanumeric()).collect::<String>();
+            let name = if rest.is_empty() { format!("{}count", letters(cmd)) } else { letters(rest.split_whitespace().next().unwrap_or("")) };
+            let name = if name.is_empty() { "count".to_string() } else { name };
+            if head != "getcount" && b.counter.as_deref() != Some(name.as_str()) {
+                b.steps.push(ours(STEPS, "addvar", json!({ "name": name, "amount": 1 })));
+                b.counter = Some(name.clone());
+            }
+            format!("%var:{name}%")
+        }
+        _ => return None,
+    })
+}
+
+/// The commands picked, as actions (in a group named for where they're from): what `merge` takes
+pub fn found_actions(bot: &str, found: &[Found]) -> Restored {
+    let from = bot_name(bot);
+    let mut r = Restored { from, ..Default::default() };
+    for f in found {
+        if f.name.trim().is_empty() || f.reply.trim().is_empty() { continue; }
+        let mut b = Brought::default();
+        let text = bring(f.reply.trim(), styles(bot), &f.name, &mut b);
+        let mut set = json!({ "command": f.name, "aliases": f.aliases.join(", "), "who": f.who });
+        if let Some(c) = f.cooldown { set["cooldown"] = json!(c); }
+        if let Some(c) = f.usercooldown { set["usercooldown"] = json!(c); }
+        let mut steps = std::mem::take(&mut b.steps);
+        steps.push(ours(STEPS, "say", json!({ "text": text, "reply": f.threaded })));
+        for u in &b.unknown { steps.push(note(from, &format!("{u} (it's left in the message as it was)"), &mut r.missed)); }
+        // (Nightbot's count so far: the counter goes on from it)
+        if let (Some(name), Some(count)) = (&b.counter, f.count) { r.vars.insert(name.clone(), json!(count)); }
+        let group = if BOTS.iter().any(|x| x.0 == bot) { from } else { "Imported" };
+        r.actions.push(json!({ "name": f.name, "on": f.on, "group": group, "trigger": ours(TRIGGERS, "command", set), "steps": steps }));
+    }
+    r
+}
+
+/// A channel's commands, read from the bot's public list by the channel's name
+pub async fn fetch_found(bot: &str, channel: &str) -> Result<Vec<Found>, String> {
+    let name = channel_name(channel);
+    if name.is_empty() { return Err("Type your channel's name first.".into()); }
+    let who = bot_name(bot);
+    let http = reqwest::Client::builder().user_agent("OmniPulse").timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
+    let unknown = || format!("{who} doesn't know a channel called {name}. Check the name, and that {who} is set up for that channel.");
+    let changed = |code: u16| format!("{who} didn't answer as expected ({code}). Its list may have changed: use Paste a List for now.");
+    async fn ask(req: reqwest::RequestBuilder, who: &str) -> Result<(u16, Value), String> {
+        let r = req.header("Accept", "application/json").send().await.map_err(|_| format!("Couldn't reach {who}. Check you're online, then try again."))?;
+        let code = r.status().as_u16();
+        Ok((code, r.json::<Value>().await.unwrap_or(Value::Null)))
+    }
+    // (the channel's id there, then its list)
+    let id_of = |code: u16, id: &Value| -> Result<String, String> {
+        let id = s(id);
+        if code == 404 || (code < 300 && id.is_empty()) { Err(unknown()) } else if code >= 300 { Err(changed(code)) } else { Ok(id) }
+    };
+    let form = |body: String| http.post(if body.starts_with("name=") { "https://moo.bot/a/1/channel/meta" } else { "https://moo.bot/a/1/channel/public/commands/list" }).header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8").body(body);
+    let list = match bot {
+        "nightbot" => {
+            let (code, v) = ask(http.get(format!("https://api.nightbot.tv/1/channels/t/{name}")), who).await?;
+            let id = id_of(code, &v["channel"]["_id"])?;
+            let (code, v) = ask(http.get("https://api.nightbot.tv/1/commands").header("Nightbot-Channel", id), who).await?;
+            if code >= 300 { return Err(changed(code)); }
+            v
+        }
+        "streamelements" => {
+            let (code, v) = ask(http.get(format!("https://api.streamelements.com/kappa/v2/channels/{name}")), who).await?;
+            let id = id_of(code, &v["_id"])?;
+            let (code, v) = ask(http.get(format!("https://api.streamelements.com/kappa/v2/bot/commands/{id}/public")), who).await?;
+            if code >= 300 { return Err(changed(code)); }
+            v
+        }
+        "fossabot" => {
+            let (code, v) = ask(http.get(format!("https://fossabot.com/api/v2/cached/channels/by-slug/{name}")), who).await?;
+            let id = id_of(code, &v["channel"]["id"])?;
+            let (code, v) = ask(http.get(format!("https://fossabot.com/api/v2/cached/channels/{id}/commands")), who).await?;
+            if code >= 300 { return Err(changed(code)); }
+            v
+        }
+        "moobot" => {
+            let (code, v) = ask(form(format!("name={name}")), who).await?;
+            let id = id_of(code, &v["channel"]["userid"])?;
+            // (a hundred at a time, to its total)
+            let mut all: Vec<Value> = Vec::new();
+            for page in 0..10 {
+                let (code, v) = ask(form(format!("_limit=100&_offset={}&_order=identifier&channel={id}", page * 100)), who).await?;
+                if code >= 300 { return Err(changed(code)); }
+                let got = v["list"].as_array().cloned().unwrap_or_default();
+                let total = v["_total"].as_u64().unwrap_or(0) as usize;
+                let none = got.is_empty();
+                all.extend(got);
+                if none || all.len() >= total { break; }
+            }
+            json!({ "list": all })
+        }
+        "botrix" => {
+            let (code, v) = ask(http.get(format!("https://botrix.live/api/public/commands?platform=kick&user={name}")), who).await?;
+            if code == 404 || v["error"].as_bool() == Some(true) { return Err(unknown()); }
+            if code >= 300 { return Err(changed(code)); }
+            v
+        }
+        _ => return Err("Pick a bot first.".into()),
+    };
+    let found = found_in(bot, &list);
+    if found.is_empty() { return Err(format!("{who} has no commands listed for {name}.")); }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,5 +1179,132 @@ mod tests {
         assert_eq!(b["steps"][1]["seconds"], json!(90.0));
         // (the same reply on either platform: one step, ours answering where it was asked)
         assert_eq!(r.actions[2]["steps"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod other_bots_tests {
+    use super::*;
+
+    fn step<'a>(a: &'a Value, kind: &str) -> Option<&'a Value> { a["steps"].as_array().unwrap().iter().find(|x| x["type"] == kind) }
+
+    #[test]
+    fn a_channel_name_from_what_was_typed() {
+        assert_eq!(channel_name("  SomeOne "), "someone");
+        assert_eq!(channel_name("@Some_One"), "some_one");
+        assert_eq!(channel_name("https://www.twitch.tv/SomeOne"), "someone");
+        assert_eq!(channel_name("https://kick.com/some-one/"), "some-one");
+        assert_eq!(channel_name("https://nightbot.tv/t/someone/commands"), "someone");
+        assert_eq!(channel_name("https://moo.bot/r/commands#someone"), "someone");
+        assert_eq!(channel_name("twitch.tv/someone?referrer=raid"), "someone");
+        assert_eq!(channel_name("   "), "");
+    }
+
+    #[test]
+    fn nightbot_commands_become_actions() {
+        let v = json!({ "_total": 3, "commands": [
+            { "name": "!discord", "message": "Join us, $(user): discord.gg/example", "userLevel": "everyone", "coolDown": 30, "count": 4 },
+            { "name": "!deaths", "message": "$(touser) has died $(count) times. $(eval 1+1)", "userLevel": "moderator", "coolDown": 5, "count": 12 },
+            { "name": "!weather", "message": "$(urlfetch https://example.com/w?q=$(querystring)&by=$(user))", "userLevel": "subscriber", "coolDown": 10, "count": 0 },
+        ] });
+        let found = found_in("nightbot", &v);
+        assert_eq!(found.len(), 3);
+        assert_eq!((found[1].who, found[1].cooldown, found[1].usercooldown), ("mods", Some(5.0), Some(0.0)));
+        let r = found_actions("nightbot", &found);
+        assert_eq!(r.from, "Nightbot");
+        let a = &r.actions[0];
+        assert_eq!((a["name"].as_str(), a["group"].as_str(), a["trigger"]["type"].as_str(), a["trigger"]["command"].as_str()), (Some("!discord"), Some("Nightbot"), Some("command"), Some("!discord")));
+        assert_eq!(a["trigger"]["cooldown"], json!(30.0));
+        assert_eq!(step(a, "say").unwrap()["text"], json!("Join us, %user%: discord.gg/example"));
+        assert_eq!(step(a, "say").unwrap()["reply"], json!(false));
+        // (a counter: counted up before the message, and going on from Nightbot's count; the script it can't run kept, with a note)
+        let d = &r.actions[1];
+        assert_eq!(d["trigger"]["who"], json!("mods"));
+        assert_eq!(d["steps"][0]["type"], json!("addvar"));
+        assert_eq!(d["steps"][0]["name"], json!("deathscount"));
+        assert_eq!(step(d, "say").unwrap()["text"], json!("%input0% has died %var:deathscount% times. $(eval 1+1)"));
+        assert!(step(d, "note").unwrap()["text"].as_str().unwrap().contains("$(eval 1+1)"));
+        assert_eq!(r.vars.get("deathscount"), Some(&json!(12)));
+        assert_eq!(r.missed.len(), 1);
+        // (a web lookup: fetched first, what was typed made safe for the address)
+        let w = &r.actions[2];
+        assert_eq!(w["steps"][0]["type"], json!("fetch"));
+        assert_eq!(w["steps"][0]["url"], json!("https://example.com/w?q=%rawInputUrlEncoded%&by=%user%"));
+        assert_eq!(step(w, "say").unwrap()["text"], json!("%reply%"));
+    }
+
+    #[test]
+    fn streamelements_commands_become_actions() {
+        let v = json!([
+            { "command": "points", "reply": "${user} has ${user.points} ${pointsname}, says ${1} and $(touser)", "accessLevel": 100, "type": "mention", "cooldown": { "global": 0, "user": 5 }, "aliases": ["p"], "enabled": true },
+            { "command": "so", "reply": "Go follow ${1:}! ${customapi.https://example.com/last?u=${1}}", "accessLevel": 500, "type": "say", "cooldown": { "global": 5, "user": 15 }, "aliases": [], "enabled": false },
+        ]);
+        let found = found_in("streamelements", &v);
+        assert_eq!((found[0].name.as_str(), found[0].aliases.clone(), found[0].who, found[0].threaded), ("!points", vec!["!p".to_string()], "everyone", true));
+        assert_eq!((found[1].who, found[1].on), ("mods", false));
+        let r = found_actions("streamelements", &found);
+        let a = &r.actions[0];
+        assert_eq!(a["trigger"]["aliases"], json!("!p"));
+        assert_eq!((a["trigger"]["cooldown"].clone(), a["trigger"]["usercooldown"].clone()), (json!(0.0), json!(5.0)));
+        assert_eq!(step(a, "say").unwrap()["text"], json!("%user% has ${user.points} %pointsname%, says %input0% and %input0%"));
+        assert_eq!(step(a, "say").unwrap()["reply"], json!(true));
+        let b = &r.actions[1];
+        assert_eq!(b["on"], json!(false));
+        assert_eq!(b["steps"][0]["url"], json!("https://example.com/last?u=%input0%"));
+        assert_eq!(step(b, "say").unwrap()["text"], json!("Go follow %rawInput%! %reply%"));
+    }
+
+    #[test]
+    fn fossabot_moobot_and_botrix_lists_are_read() {
+        let f = found_in("fossabot", &json!({ "roles": [{ "id": "A", "name": "Moderator" }, { "id": "B", "name": "VIP" }], "commands": [
+            { "name": "cam", "response": "A camera", "type": "custom", "aliases": ["camera"], "role_ids": [], "enabled_online": true, "enabled_offline": true },
+            { "name": "ban", "response": "Built in", "type": "default", "aliases": [], "role_ids": ["A", "B"], "enabled_online": true, "enabled_offline": true },
+            { "name": "empty", "response": "", "type": "custom", "aliases": [], "role_ids": [] },
+        ] }));
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].name.as_str(), f[0].aliases.clone(), f[0].who, f[0].on), ("!cam", vec!["!camera".to_string()], "everyone", true));
+        assert_eq!((f[1].who, f[1].on), ("vips", false));
+        let m = found_in("moobot", &json!({ "_total": 3, "list": [
+            { "type": "custom", "identifier": "guide", "response": "@<username> Read the guide <3 <notathing here> a < b" },
+            { "type": "alias", "command": "guide", "identifier": "help", "response": "Alias for !guide" },
+        ] }));
+        assert_eq!((m.len(), m[0].name.as_str(), m[0].aliases.clone()), (1, "!guide", vec!["!help".to_string()]));
+        let r = found_actions("moobot", &m);
+        assert_eq!(r.actions[0]["steps"][0]["text"], json!("@%user% Read the guide <3 <notathing here> a < b"));
+        assert_eq!(r.missed.len(), 1);
+        let b = found_in("botrix", &json!([{ "cmd": "donate", "msg": "@$(sender) example.com/tip", "allowed_roles": ["all"] }, { "cmd": "mods", "msg": "Hi", "allowed_roles": ["mod", "vip"] }]));
+        assert_eq!((b[0].name.as_str(), b[0].who, b[1].who), ("!donate", "everyone", "vips"));
+        assert_eq!(found_actions("botrix", &b).actions[0]["steps"][0]["text"], json!("@%user% example.com/tip"));
+        // (an answer that isn't the list expected: nothing, not a crash)
+        assert!(found_in("botrix", &json!({ "error": true })).is_empty());
+        assert!(found_in("nightbot", &json!("nope")).is_empty());
+    }
+
+    #[test]
+    fn a_pasted_list_is_read_a_line_at_a_time() {
+        let found = found_pasted("command,response\n!discord Join us at discord.gg/example\nlurk\tThanks for lurking, {user}!\n\"!so\",\"Go follow {touser.name}, \"\"the best\"\"\"\n!rules: - Be kind {notours}\n\njustoneword\n");
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["!discord", "!lurk", "!so", "!rules"]);
+        assert_eq!(found[2].reply, "Go follow {touser.name}, \"the best\"");
+        assert_eq!(found[3].reply, "Be kind {notours}");
+        let r = found_actions("paste", &found);
+        assert_eq!(r.from, "a pasted list");
+        assert_eq!(r.actions[1]["steps"][0]["text"], json!("Thanks for lurking, %user%!"));
+        assert_eq!(r.actions[2]["steps"][0]["text"], json!("Go follow %input0%, \"the best\""));
+        // (plain braces that aren't a variable known: left alone, without a note)
+        assert_eq!(r.actions[3]["steps"][0]["text"], json!("Be kind {notours}"));
+        assert_eq!((r.actions[3]["group"].as_str(), r.missed.len()), (Some("Imported"), 0));
+    }
+
+    #[test]
+    fn brought_over_commands_merge_as_other_imports_do() {
+        let found = found_pasted("!hello Hi {user}\n!bye See you");
+        let r = found_actions("paste", &found);
+        let mut actions = vec![json!({ "name": "!hello", "on": true, "trigger": { "type": "manual" }, "steps": [] })];
+        let mut kept = Map::new();
+        let (n, _) = merge(&mut actions, &mut kept, &r);
+        assert_eq!(n, 2);
+        let names: Vec<String> = actions.iter().map(|a| s(&a["name"])).collect();
+        assert_eq!(names, vec!["!hello", "!hello (a pasted list)", "!bye"]);
     }
 }
