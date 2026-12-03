@@ -752,6 +752,20 @@ async function act(cmd) {
       if (failed.length) throw new Error("couldn't send it on " + failed.join("; "));
       return "";
     }
+    // (a message flagged for the streamer: "!flag" sent as a reply to it, as you. Their OmniPulse highlights
+    // that message if they've turned Mods Can Flag Messages on, and only a moderator's flag counts there)
+    case "flag": {
+      need();
+      if (!cmd.id) throw new Error("that message has no id to flag it by");
+      const w = watching[plat];
+      if (!w) throw new Error("you're not watching their " + PNAME[plat] + " chat");
+      if (plat === "kick") await kickApi("POST", "chat", { content: "!flag", type: "user", broadcaster_user_id: Number(w.id), reply_to_message_id: String(cmd.id) });
+      else {
+        if (!conn.twitch.irc || !w.up) throw new Error("not in the chat yet");
+        conn.twitch.irc.send("@reply-parent-msg-id=" + cmd.id + " PRIVMSG #" + w.login + " :!flag");
+      }
+      return "Flagged " + who + "'s message for " + (w.name || "the streamer") + ".";
+    }
     case "delete":
       need();
       if (!cmd.id) throw new Error("that message has no id to delete it by");

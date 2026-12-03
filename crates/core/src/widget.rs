@@ -364,8 +364,11 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     "/dock/viewers" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::VIEWERS_HTML.as_bytes()),
                     "/dock/viewers.json" => reply_own(&mut stream, "200 OK", "application/json", crate::docks::viewers_json().to_string().as_bytes()),
                     "/dock/chat.json" | "/dock/activity.json" => {
-                        let after = query_map(query).get("after").and_then(|v| v.as_str().and_then(|a| a.parse().ok())).unwrap_or(0);
-                        let v = if path == "/dock/chat.json" { crate::docks::chat_json(after) } else { crate::docks::activity_json(after) };
+                        let asked = query_map(query);
+                        let after = asked.get("after").and_then(|v| v.as_str().and_then(|a| a.parse().ok())).unwrap_or(0);
+                        // (hl: the highlighted messages as the dock last had them, so they're only sent again when they change)
+                        let hl_have = asked.get("hl").and_then(|v| v.as_str().and_then(|a| a.parse().ok()));
+                        let v = if path == "/dock/chat.json" { crate::docks::chat_json(after, hl_have) } else { crate::docks::activity_json(after) };
                         reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
                     }
                     "/dock/emotes.json" => reply_own(&mut stream, "200 OK", "application/json", crate::emotes::json().to_string().as_bytes()),

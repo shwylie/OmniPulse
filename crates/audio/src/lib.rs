@@ -1,5 +1,6 @@
 // OmniPulse's playback engine, for the native app (the web app plays through WebView2 instead).
 
+pub mod cue;
 pub mod dsp;
 pub mod engine;
 pub mod hls;

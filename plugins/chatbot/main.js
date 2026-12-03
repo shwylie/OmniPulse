@@ -2192,6 +2192,14 @@ function kickEmotesIn(text) {
 
 // A message in your Kick chat (to the one it answers): from the bot account if there is one, else you; kept
 // a moment, so its echo isn't taken as chat
+// A Kick message that's a reply: the id of the message it answers ("" if it isn't one). Kick sends it in the
+// message's metadata, as an object or as that object written out
+function kickReplyTo(d) {
+  let meta = d && d.metadata;
+  if (typeof meta === "string") { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
+  return String((meta && meta.original_message && meta.original_message.id) || "");
+}
+
 function kickSay(to, text, guestSlug) {
   // (a command heard in a guest's Kick chat: answered there, by the bot account, else as that guest)
   const g = guestSlug ? kickGuestBySlug(guestSlug) : null;
@@ -2411,7 +2419,7 @@ function onKick(event, d, guest) {
       const badgeImgs = subImg ? [{ url: subImg.url, title: "Subscriber (" + Math.max(1, num(sub.count)) + " months)" }] : [];
       // (each badge as Kick names it, new ones too (Pioneer...): Kick sends no pictures for them)
       const badgeList = ((sender.identity && sender.identity.badges) || []).map((b) => ({ type: String(b.type || "").toLowerCase(), text: String(b.text || b.type || ""), count: num(b.count) }));
-      OmniPulse.app.dockChat({ platform: "kick", id: String(d.id || ""), user: sender.username || slug, login: slug, userId: String(sender.id || ""), color: (sender.identity && sender.identity.color) || "", badges: kinds, badgeImgs, badgeList, text: content, self: own, channel: gch || String(S().kickChannel || "").toLowerCase(), shared: !!guest, sharedFrom: gch }).catch(() => {});
+      OmniPulse.app.dockChat({ platform: "kick", id: String(d.id || ""), user: sender.username || slug, login: slug, userId: String(sender.id || ""), color: (sender.identity && sender.identity.color) || "", badges: kinds, badgeImgs, badgeList, text: content, self: own, channel: gch || String(S().kickChannel || "").toLowerCase(), shared: !!guest, sharedFrom: gch, replyTo: kickReplyTo(d) }).catch(() => {});
     }
     // (the bot account's messages never start anything; our own message coming back: not chat)
     if (S().kickBotLogin && String(sender.username || "").toLowerCase() === String(S().kickBotLogin).toLowerCase()) return;
@@ -3307,6 +3315,8 @@ function dockTwitch(m) {
   if (me) text = me[1].replace(/\u0001$/, "");
   OmniPulse.app.dockChat({
     platform: "twitch", id: m.tags.id || "", user: m.tags["display-name"] || login, login, userId: m.tags["user-id"] || "", color: m.tags.color || "",
+    // (a reply: the message it answers, so a moderator's "!flag" reply highlights that one in the Chat Dock)
+    replyTo: m.tags["reply-parent-msg-id"] || "",
     // (from a Shared Chat partner: their badges in their own channel, and whose chat it is; each as Twitch
     // draws it, where it's known)
     badges: String((sharedFrom(m) && m.tags["source-badges"]) || m.tags.badges || "").split(",").map((b) => b.split("/")[0]).filter(Boolean),

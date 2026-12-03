@@ -35,6 +35,8 @@ const ACTIONS: &[&str] = &[
     "mix-good", "mix-bad",
     // the Stream Suite's Raid Shoutout: your latest raider, shown with one of their clips
     "raid-shoutout",
+    // the Chat Dock's highlighted messages: the oldest dismissed, or all of them
+    "chat-dismiss", "chat-dismiss-all",
 ];
 
 static GEN: AtomicU64 = AtomicU64::new(0);

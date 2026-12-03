@@ -4,6 +4,7 @@
 // Toggle keys (play/pause, like, favourite, shuffle, repeat, sets & podcasts) show the app's state.
 // The Play / Pause keys show the cover of what's playing (each key's settings: ui/art.html).
 // A Chatbot Action key runs one of the chatbot's actions (its settings: ui/chatbot.html), its name on it.
+// The Dismiss keys (the Chat Dock's highlighted messages) show how many are waiting.
 
 import streamDeck from "@elgato/streamdeck";
 import { readFile } from "node:fs/promises";
@@ -29,6 +30,8 @@ const STATES = {
 };
 // keys that can show the cover
 const ART_KEYS = new Set(["toggle", "play", "pause"]);
+// keys that show how many of the Chat Dock's highlighted messages are waiting (nothing on them when none are)
+const COUNT_KEYS = new Set(["chat-dismiss", "chat-dismiss-all"]);
 
 const visible = new Map();    // keys on screen: action id -> action
 const settings = new Map();   // action id -> its settings ({ art, sign }: both on unless switched off)
@@ -118,6 +121,7 @@ function paint(state) {
     const show = STATES[name];
     if (show) action.setState(state && show(state) ? 1 : 0).catch(() => {});
     if (ART_KEYS.has(name)) paintCover(action, state);
+    if (COUNT_KEYS.has(name)) action.setTitle(state && state.chatHighlights ? String(state.chatHighlights) : "").catch(() => {});
   }
 }
 
@@ -173,7 +177,7 @@ streamDeck.actions.onKeyDown(async (ev) => {
 
 // keep the toggle keys and covers in step with the app (only while there are any on screen)
 setInterval(async () => {
-  if (![...visible.values()].some((a) => STATES[nameOf(a)] || (ART_KEYS.has(nameOf(a)) && artOn(a.id)))) return;
+  if (![...visible.values()].some((a) => STATES[nameOf(a)] || COUNT_KEYS.has(nameOf(a)) || (ART_KEYS.has(nameOf(a)) && artOn(a.id)))) return;
   try { paint(await call(null)); } catch { paint(null); }
 }, POLL_MS);
 

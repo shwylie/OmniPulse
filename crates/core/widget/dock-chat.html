@@ -250,7 +250,7 @@
   .nomod-twitch .msg.twitch .mod .ib, .nomod-kick .msg.kick .mod .ib { opacity: .3; cursor: not-allowed; }
   .suite label:has(#oModAb) { display: none !important; }
   /* the Moderation dock (/dock/mod): only the panel and Pile-Up's cards, the panel filling it */
-  body.modonly #log, body.modonly #logs, body.modonly #more, body.modonly #send, body.modonly #modBtn, body.modonly #modHide { display: none !important; }
+  body.modonly #log, body.modonly #logs, body.modonly #hls, body.modonly #more, body.modonly #send, body.modonly #modBtn, body.modonly #modHide { display: none !important; }
   body.modonly #mod { display: block; flex: 1; max-height: none; border-bottom: 0; }
   body.modonly #piles { max-height: 45%; order: -1; }
   body.modonly header { order: -2; }
@@ -268,6 +268,51 @@
   .pile .acts { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
   .pile.done { opacity: 0.55; }
   .msg.piled { display: none; }
+
+  /* ---------- catching up ---------- */
+  /* highlighted: a priority viewer's message, or one a moderator flagged; lit till it's dismissed */
+  .msg.hl, .line.hl { background: color-mix(in srgb, var(--warn) 16%, transparent) !important; box-shadow: inset 3px 0 0 var(--warn); }
+  .msg.hl.flag, .line.hl.flag { background: color-mix(in srgb, var(--accent) 18%, transparent) !important; box-shadow: inset 3px 0 0 var(--accent); }
+  .hltag { margin-left: 6px; padding: 0 7px; border: 0; border-radius: 999px; font-size: 0.75em; font-weight: 700; background: var(--warn); color: #111; vertical-align: 1px; }
+  .hl.flag > .hltag { background: var(--accent); }
+  .hltag:hover { filter: brightness(1.15); }
+  /* (kept above chat too, so one that's scrolled away is still there to answer) */
+  #hls { flex: none; max-height: 34%; overflow-y: auto; display: none; background: color-mix(in srgb, var(--warn) 9%, var(--panel)); border-bottom: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); }
+  #hls.some { display: block; }
+  #hls .hhead { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 4px 8px 3px 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); background: inherit; }
+  #hls .hhead .sw { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .hitem { display: flex; align-items: flex-start; gap: 6px; padding: 3px 8px 3px 8px; border-left: 3px solid var(--warn); }
+  .hitem.flag { border-left-color: var(--accent); }
+  .hitem .hbody { flex: 1; min-width: 0; word-wrap: break-word; cursor: pointer; }
+  .hitem .hname { font-weight: 700; }
+  .hitem .hwhy { display: block; font-size: 0.8em; color: var(--dim); }
+  /* a person's messages in a row, grouped: each after the first a line under it */
+  .line { display: block; margin-top: 2px; }
+  .line.gone .text { text-decoration: line-through; color: var(--dim); }
+  .line.piled { display: none; }
+  .line > .ib { float: right; margin-left: 6px; padding: 1px 3px; opacity: 0; }
+  .msg:hover .line > .ib, .line > .ib:focus { opacity: 0.8; }
+  /* the same message from several viewers, folded into one line: the words, then how many sent it */
+  .fold { border-left: 2px solid var(--line); }
+  .fhead { padding: 3px 8px 3px 10px; word-wrap: break-word; }
+  .fhead:hover { background: #ffffff08; }
+  .fwho { border: 0; background: transparent; padding: 0; color: var(--dim); font-size: 0.92em; }
+  .fwho:hover { color: var(--text); text-decoration: underline; }
+  .fbody { display: none; margin-left: 10px; border-left: 1px dashed var(--line); }
+  .fold.open .fbody { display: block; }
+  /* commands (messages starting with !), in a column of their own beside chat; in a narrow dock, where two
+     columns wouldn't fit their buttons, under it instead */
+  #logs .col { min-height: 0; }
+  #logs .col.cmds { display: none; flex: 0 0 34%; border-left: 1px solid var(--line); }
+  body.cmdcol #logs .col.cmds { display: flex; }
+  body.cmdcol.cmdunder #logs { flex-direction: column; }
+  body.cmdcol.cmdunder #logs .col.cmds { flex: 0 0 30%; border-left: 0; border-top: 1px solid var(--line); }
+  .col.cmds .colhead { display: block; padding: 4px 10px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); border-bottom: 1px solid var(--line); }
+  #cmdlog { flex: 1; overflow-y: auto; padding: 4px 0 8px; overscroll-behavior: contain; }
+  /* a viewer's star: theirs are highlighted. Shown on the message under the mouse, and lit on a priority viewer's */
+  .mod .ib.prio { display: none; }
+  .msg:hover .mod .ib.prio, .mod .ib.prio.on { display: inline-flex; }
+  .mod .ib.prio.on { color: var(--warn); border-color: var(--warn); }
   #pileBtn.on { background: var(--warn); border-color: var(--warn); color: #111; }
   /* the look (Settings > Streaming > Suite, the dock's gear): the app theme's colours, font and corners, or Classic */
   body.sq *, body.sq *::after { border-radius: 0 !important; }
@@ -329,31 +374,38 @@
 </div>
 <div id="settings">
   <label><input type="checkbox" id="oTime"> Times</label>
-  <label><input type="checkbox" id="oSplit"> Split by stream</label>
+  <label><input type="checkbox" id="oSplit"> Split by Stream</label>
   <label><input type="checkbox" id="oBadges" checked> Badges</label>
-  <label><input type="checkbox" id="oHover"> Buttons only on hover</label>
-  <label><input type="checkbox" id="oConfirm" checked> Ask before banning</label>
+  <label><input type="checkbox" id="oHover"> Buttons Only on Hover</label>
+  <label><input type="checkbox" id="oConfirm" checked> Ask Before Banning</label>
   <label>Time-out <select id="oSecs"><option value="60">1 min</option><option value="300">5 min</option><option value="600" selected>10 min</option><option value="3600">1 hour</option><option value="86400">1 day</option></select></label>
   <label>Design <select id="oStyle"><option value="plain">Plain</option><option value="glass">Glass</option><option value="bubbles">Bubbles</option><option value="neon">Neon</option><option value="ribbon">Ribbon</option></select></label>
   <label>Text <select id="oSize"><option value="12">Small</option><option value="13" selected>Normal</option><option value="15">Large</option><option value="17">Larger</option></select></label>
   <button class="chip" id="clearView" type="button">Clear the View</button>
-  <span class="head">Moderation shows</span>
+  <span class="head">Catching Up</span>
+  <label><input type="checkbox" id="oGroup"> Group Each Person's Messages</label>
+  <label><input type="checkbox" id="oFold" checked> Fold Repeats Into One Line</label>
+  <label>Commands (!) <select id="oCmds"><option value="chat">In Chat</option><option value="column">In Their Own Column</option><option value="hide">Hidden</option></select></label>
+  <label><input type="checkbox" id="oHlTop" checked> Keep Highlighted Messages at the Top</label>
+  <span class="head">Moderation Shows</span>
   <label><input type="checkbox" id="oModLock" checked> Raid Lockdown</label>
-  <label><input type="checkbox" id="oModModes" checked> Chat modes</label>
+  <label><input type="checkbox" id="oModModes" checked> Chat Modes</label>
   <label><input type="checkbox" id="oModShield" checked> Shield Mode and Clear Chat</label>
   <label><input type="checkbox" id="oModAb" checked> Auto-Ban</label>
   <label><input type="checkbox" id="oModPile" checked> Pile-Up</label>
-  <span class="head">Raid Lockdown turns on</span>
+  <span class="head">Raid Lockdown Turns On</span>
   <label><input type="checkbox" id="oLkPile" checked> Pile-Up</label>
   <label><input type="checkbox" id="oLkShield" checked> Shield Mode</label>
-  <label><input type="checkbox" id="oLkFollow" checked> Followers only</label>
+  <label><input type="checkbox" id="oLkFollow" checked> Followers Only</label>
   <label><input type="checkbox" id="oLkSlow" checked> Slow</label>
-  <label><input type="checkbox" id="oLkEmote"> Emotes only</label>
-  <label><input type="checkbox" id="oLkSub"> Subscribers only</label>
+  <label><input type="checkbox" id="oLkEmote"> Emotes Only</label>
+  <label><input type="checkbox" id="oLkSub"> Subscribers Only</label>
 </div>
 <div id="piles"></div>
+<div id="hls"></div>
 <div id="logs">
   <div class="col"><div class="colhead" id="head1"></div><div id="log"><div id="empty">Chat shows here while OmniPulse's chatbot is on (Settings &gt; Streaming), signed in to Twitch or Kick.</div></div></div>
+  <div class="col cmds"><div class="colhead">Commands</div><div id="cmdlog"></div></div>
 </div>
 <button id="more" type="button">New messages &#8595;</button>
 <form id="send" autocomplete="off">
@@ -386,6 +438,11 @@
     modLock: store.get("modLock", true), modModes: store.get("modModes", true), modShield: store.get("modShield", true), modAb: store.get("modAb", true),
     modPile: store.get("modPile", true), lkPile: store.get("lkPile", true), pileMin: store.get("pileMin", "3"),
     lkShield: store.get("lkShield", true), lkFollow: store.get("lkFollow", true), lkSlow: store.get("lkSlow", true), lkEmote: store.get("lkEmote", false), lkSub: store.get("lkSub", false),
+    // (catching up: each person's messages in a row grouped; the same message from several viewers folded; where
+    // commands go ("chat", "column" or "hide"); the highlighted kept at the top; your priority viewers, and
+    // whether moderators can flag a message for you)
+    group: store.get("group", false), fold: store.get("fold", true), cmds: store.get("cmds", "chat"), hlTop: store.get("hlTop", true),
+    prioOn: store.get("prioOn", true), prio: store.get("prio", ""), flags: store.get("flags", false),
   };
   let last = 0, cleared = 0;
   const rows = new Map();
@@ -427,7 +484,13 @@
     [["oModPile", "modPile", "mPile"], ["oModLock", "modLock", "mLock"], ["oModModes", "modModes", "mModes"], ["oModShield", "modShield", "mShield"], ["oModAb", "modAb", "mAb"]].forEach(([c, k, s]) => { $(c).checked = opt[k]; $(s).hidden = !opt[k]; });
     $("pileMin").value = opt.pileMin;
     [["oLkPile", "lkPile"], ["oLkShield", "lkShield"], ["oLkFollow", "lkFollow"], ["oLkSlow", "lkSlow"], ["oLkEmote", "lkEmote"], ["oLkSub", "lkSub"]].forEach(([c, k]) => ($(c).checked = opt[k]));
+    $("oGroup").checked = !!opt.group; $("oFold").checked = opt.fold !== false; $("oCmds").value = opt.cmds || "chat"; $("oHlTop").checked = opt.hlTop !== false;
+    document.body.classList.toggle("cmdcol", opt.cmds === "column");
     for (const [, r] of rows) show(r);
+    for (const fo of folds.values()) if (fo.el) foldDraw(fo);
+    document.querySelectorAll(".ib.prio").forEach(prioSet);
+    hlDraw();
+    narrowCheck();
   }
   function setOpt(k, v) { opt[k] = v; store.set(k, v); applyOpts(); sendSettings(); }
   // (?preview=1: its settings page's preview: it follows the page as it's changed, and keeps nothing itself)
@@ -468,13 +531,17 @@
   $("oBadges").onchange = (e) => setOpt("badges", e.target.checked);
   $("oHover").onchange = (e) => setOpt("hover", e.target.checked);
   $("oConfirm").onchange = (e) => setOpt("confirm", e.target.checked);
+  $("oGroup").onchange = (e) => setOpt("group", e.target.checked);
+  $("oFold").onchange = (e) => setOpt("fold", e.target.checked);
+  $("oCmds").onchange = (e) => setOpt("cmds", e.target.value);
+  $("oHlTop").onchange = (e) => setOpt("hlTop", e.target.checked);
   [["oModPile", "modPile"], ["oLkPile", "lkPile"], ["oModLock", "modLock"], ["oModModes", "modModes"], ["oModShield", "modShield"], ["oModAb", "modAb"], ["oLkShield", "lkShield"], ["oLkFollow", "lkFollow"], ["oLkSlow", "lkSlow"], ["oLkEmote", "lkEmote"], ["oLkSub", "lkSub"]]
     .forEach(([c, k]) => ($(c).onchange = (e) => setOpt(k, e.target.checked)));
   $("oSecs").onchange = (e) => setOpt("secs", e.target.value);
   $("oSize").onchange = (e) => setOpt("size", e.target.value);
   $("oStyle").onchange = (e) => setOpt("style", e.target.value);
   $("to").onchange = (e) => setOpt("to", e.target.value);
-  $("clearView").onclick = () => { cleared = last; log.querySelectorAll(".msg, .notice").forEach((r) => r.remove()); rows.clear(); };
+  $("clearView").onclick = () => { cleared = last; document.querySelectorAll("#logs .msg, #logs .notice, #logs .fold").forEach((r) => r.remove()); rows.clear(); folds.clear(); };
 
   // ---------- a message: its emotes as pictures (Twitch's by place, Kick's by their [emote:id:name]) ----------
   function emoteImg(src, name) { const i = document.createElement("img"); i.src = src; i.alt = name; i.title = name; return i; }
@@ -617,6 +684,8 @@
     bolt: "M7 2v11h3v9l7-12h-4l4-8z",
     check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
     shield: "M12 2l8 3v6c0 5-3.4 9.4-8 11-4.6-1.6-8-6-8-11V5z",
+    star: "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z",
+    flag: "M14.4 6L14 4H5v17h2v-7h5.6l.4 2h7V6z",
     eraser: "M15.14 3c-.51 0-1.02.2-1.41.59L2.59 14.73c-.78.78-.78 2.05 0 2.83L5.03 20h7.66l8.72-8.72c.79-.78.79-2.05 0-2.83l-4.85-4.86c-.39-.39-.9-.59-1.42-.59zM6.24 18l-2.24-2.24 6.07-6.07 4.24 4.24L10.24 18H6.24z",
   };
   function svg(name) {
@@ -635,18 +704,38 @@
     return b;
   }
 
+  // (something asked of a message as a moderator: deleted, its sender timed out or banned, or flagged for the streamer)
+  function askMod(m, what, extra) {
+    // (Mod View: not a moderator on this message's platform, so nothing's asked: said, by platform)
+    if (SUITE && document.documentElement.classList.contains("nomod-" + (m.platform === "kick" ? "kick" : "twitch"))) {
+      addNotice("You're not a moderator in this " + (m.platform === "kick" ? "Kick" : "Twitch") + " chat, so you can't do that to " + (m.user || "them") + " there.", true);
+      return;
+    }
+    act(Object.assign({ do: what }, { platform: m.platform, id: m.id, user: m.user, login: m.login, userId: m.userId, channel: m.channel || "" }, extra || {}));
+  }
+
+  // ---------- your priority viewers: their messages are highlighted. Picked in the dock's settings in
+  // OmniPulse, or with the star on one of their messages ----------
+  function prioNames() { return String(opt.prio || "").split(/[\s,;]+/).map((n) => n.replace(/^@/, "").toLowerCase()).filter(Boolean); }
+  function prioSet(b) {
+    const l = prioNames(), on = opt.prioOn !== false && (l.includes(b.dataset.login) || l.includes(b.dataset.user));
+    b.classList.toggle("on", on);
+    b.dataset.tip = on ? "Stop highlighting " + b.dataset.name + "'s messages" : "Highlight " + b.dataset.name + "'s messages from now on (a priority viewer)";
+    b.setAttribute("aria-label", b.dataset.tip);
+  }
+  function prioToggle(b) {
+    const l = prioNames(), mine = [b.dataset.login, b.dataset.user].filter(Boolean);
+    const has = l.some((n) => mine.includes(n));
+    const next = has ? l.filter((n) => !mine.includes(n)) : l.concat(b.dataset.login || b.dataset.user);
+    opt.prioOn = true; store.set("prioOn", true);
+    setOpt("prio", next.join(", "));
+    addNotice(has ? b.dataset.name + "'s messages are no longer highlighted." : b.dataset.name + "'s messages are highlighted from now on.");
+  }
+
   function modButtons(m) {
     const box = document.createElement("span");
     box.className = "mod";
-    const base = { platform: m.platform, id: m.id, user: m.user, login: m.login, userId: m.userId, channel: m.channel || "" };
-    const ask = (what, extra) => {
-      // (Mod View: not a moderator on this message's platform, so nothing's asked: said, by platform)
-      if (SUITE && document.documentElement.classList.contains("nomod-" + (m.platform === "kick" ? "kick" : "twitch"))) {
-        addNotice("You're not a moderator in this " + (m.platform === "kick" ? "Kick" : "Twitch") + " chat, so you can't do that to " + (m.user || "them") + " there.", true);
-        return;
-      }
-      act(Object.assign({ do: what }, base, extra || {}));
-    };
+    const ask = (what, extra) => askMod(m, what, extra);
     const secs = () => Number(opt.secs) || 600;
     const short = () => { const s = secs(); return s >= 86400 ? s / 86400 + "d" : s >= 3600 ? s / 3600 + "h" : s / 60 + "m"; };
     if (m.id) box.append(iconButton("trash", "Delete this message", "", "del", () => ask("delete")));
@@ -666,17 +755,176 @@
     box.append(iconButton("undo", "Let " + m.user + " back in (after a ban or time-out)", "", "unban", () => ask("unban")));
     // (Mod View: greyed out where you're not a moderator, and saying so)
     if (SUITE) box.title = "Your mod buttons for " + (m.platform === "kick" ? "Kick" : "Twitch") + " messages";
+    // (yours: a star, to make them a priority viewer. Mod View: a flag, for the streamer to see it highlighted)
+    if (!SUITE) {
+      const st = iconButton("star", "", "", "prio", (b) => prioToggle(b));
+      st.dataset.login = String(m.login || "").toLowerCase(); st.dataset.user = String(m.user || "").toLowerCase(); st.dataset.name = m.user || m.login || "them";
+      prioSet(st);
+      box.append(st);
+    } else if (m.id) {
+      box.append(iconButton("flag", "Flag this for the streamer: it sends !flag as a reply. They see the message highlighted if they use OmniPulse with Mods Can Flag Messages on", "", "flagb", () => ask("flag")));
+    }
     box.append(iconButton("shield", "Auto-Ban this message's words", "", "ab", () => { modOpen(true); $("abTerm").value = String(m.text || "").replace(/\[emote:\d+:[^\]]*\]/g, "").trim().slice(0, 100); $("abTerm").focus(); $("abTerm").select(); }));
     return box;
+  }
+
+  // ---------- catching up ----------
+  // (a command: a message starting with !)
+  const isCmd = (m) => /^\s*!/.test(String((m && m.text) || ""));
+  const whoKey = (m, pl) => pl + "|" + String(m.login || m.user || "").toLowerCase();
+
+  // Grouped: a message straight after the same person's last (within two minutes) joins it as another line,
+  // with its own delete button, so you answer them once
+  const GROUP_MS = 120000;
+  function groupTake(m, pl, col) {
+    if (!opt.group || m.hl || m.first || m.me) return false;
+    const r = col.lastElementChild;
+    if (!r || !r.classList.contains("msg") || ["gone", "hl", "me", "piled"].some((c) => r.classList.contains(c))) return false;
+    if (r.dataset.who !== whoKey(m, pl) || Date.now() - Number(r.dataset.at) > GROUP_MS) return false;
+    const stay = atBottom(col);
+    const line = document.createElement("span"); line.className = "line";
+    if (m.id && !m.self && m.platform !== "youtube") line.append(iconButton("trash", "Delete this message", "", "del", () => askMod(m, "delete")));
+    const time = document.createElement("span"); time.className = "time"; time.textContent = stamp(m.ts);
+    const text = document.createElement("span"); text.className = "text"; text.append(...textNodes(m));
+    line.append(time, text);
+    // (a narrow dock has the buttons under the words: the line goes above them)
+    const tail = narrow ? r.querySelector(":scope > .mod") : null;
+    if (tail) r.insertBefore(line, tail); else r.append(line);
+    r.dataset.at = String(Date.now());
+    rows.set(m.n, line);
+    show(line);
+    if (stay) col.scrollTop = col.scrollHeight; else if (col === log) $("more").classList.add("show");
+    if (!m.self) pileUp(m, line);
+    return true;
+  }
+
+  // Folded: the same words from another viewer within half a minute don't get a row of their own. The first
+  // one's row becomes "the words - sent by 3 viewers"; pointing at the count names them, and clicking it shows
+  // each message with its buttons, so none is out of a moderator's reach
+  const FOLD_MS = 30000;
+  const folds = new Map();
+  // (the words as one: case and spacing aside, a word or emote said over and over once, a letter held down twice)
+  function foldKey(m) {
+    const out = [];
+    for (const w of String(m.text || "").trim().toLowerCase().split(/\s+/)) if (w && out[out.length - 1] !== w) out.push(w);
+    return out.join(" ").replace(/(.)\1{2,}/g, "$1$1").slice(0, 160);
+  }
+  function foldTake(m, r, col) {
+    if (!opt.fold || m.self || m.hl || m.first) return false;
+    const k = foldKey(m);
+    if (!k) return false;
+    const key = (col.id || "g" + [...guestCols.values()].indexOf(col)) + "|" + k, now = Date.now(), who = r.dataset.who;
+    let f = folds.get(key);
+    // (too long ago, gone from the view, or a row that's since become more than those words: not one to fold into)
+    if (f && (now - f.at > FOLD_MS || !f.anchor.isConnected || (!f.el && (f.anchor.querySelector(".line") || ["hl", "gone", "piled"].some((c) => f.anchor.classList.contains(c)))))) { folds.delete(key); f = null; }
+    if (!f) {
+      folds.set(key, { anchor: r, at: now, el: null, items: [{ m, r, who }] });
+      if (folds.size > 300) for (const [kk, v] of folds) if (now - v.at > FOLD_MS) folds.delete(kk);
+      return false;
+    }
+    // (the same viewer saying it again: a message as any other, till someone else says it too)
+    if (!f.el && f.items[0].who === who) return false;
+    const stay = atBottom(col);
+    f.at = now;
+    if (!f.el) {
+      const el = document.createElement("div"); el.className = "fold";
+      const head = document.createElement("div"); head.className = "fhead";
+      const t = document.createElement("span"); t.className = "text"; t.append(...textNodes(f.items[0].m));
+      const count = document.createElement("button"); count.type = "button"; count.className = "fwho";
+      count.onclick = () => el.classList.toggle("open");
+      head.append(t, document.createTextNode(" \u2013 "), count);
+      const body = document.createElement("div"); body.className = "fbody";
+      el.append(head, body);
+      f.anchor.replaceWith(el);
+      body.append(f.anchor);
+      f.el = el; f.anchor = el;
+    }
+    f.items.push({ m, r, who });
+    f.el.querySelector(".fbody").append(r);
+    foldDraw(f);
+    if (stay) col.scrollTop = col.scrollHeight;
+    return true;
+  }
+  function foldDraw(f) {
+    const names = [...new Map(f.items.map((x) => [x.who, x.m.user || x.m.login || "?"])).values()];
+    const b = f.el.querySelector(".fwho");
+    b.textContent = "sent by " + names.length + " viewers";
+    b.dataset.tip = names.slice(0, 40).join(", ") + (names.length > 40 ? " and " + (names.length - 40) + " more" : "") + ". Click to show each message, with its buttons.";
+    b.setAttribute("aria-label", b.dataset.tip);
+    f.el.hidden = f.items.every((x) => x.r.hidden);
+  }
+
+  // Highlighted: a priority viewer's message, or one a moderator flagged. OmniPulse keeps which are (so a
+  // Stream Deck key or a hotkey can dismiss them too); lit in chat, and kept above it, till each is dismissed
+  let hlN = -1;
+  const hls = new Map();
+  const hlWhy = (x) => (x.hl === "flag" ? "Flagged by " + (x.hlBy || "a moderator") : "Priority");
+  function hlMark(n, x) {
+    const r = rows.get(n);
+    if (!r) return;
+    r.classList.add("hl"); r.classList.toggle("flag", x.hl === "flag");
+    let t = r.querySelector(":scope > .hltag");
+    if (!t) {
+      t = document.createElement("button"); t.type = "button"; t.className = "hltag";
+      t.dataset.tip = "Click when you've answered it: the highlight goes";
+      t.onclick = (e) => { e.stopPropagation(); hlDismiss(n); };
+      const after = r.querySelector(":scope > .text");
+      if (after) after.after(t); else r.append(t);
+    }
+    t.textContent = hlWhy(x) + " \u00d7";
+    // (inside folded repeats: opened, so it shows)
+    const fo = r.closest(".fold");
+    if (fo) fo.classList.add("open");
+  }
+  function hlUnmark(n) {
+    const r = rows.get(n);
+    if (!r) return;
+    r.classList.remove("hl", "flag");
+    const t = r.querySelector(":scope > .hltag");
+    if (t) t.remove();
+  }
+  function hlTake(list) {
+    const now = new Map((list || []).map((x) => [x.n, x]));
+    for (const n of hls.keys()) if (!now.has(n)) hlUnmark(n);
+    hls.clear();
+    for (const [n, x] of now) { hls.set(n, x); hlMark(n, x); }
+    hlDraw();
+  }
+  // (gone here at once; OmniPulse told, so it's gone from every dock and from the Stream Deck key's count)
+  function hlDismiss(n) { hlUnmark(n); hls.delete(n); hlDraw(); act({ do: "hldismiss", n }); }
+  function hlDraw() {
+    const box = $("hls"), some = !SUITE && opt.hlTop !== false && hls.size > 0;
+    box.classList.toggle("some", some);
+    box.textContent = "";
+    if (!some) return;
+    const head = document.createElement("div"); head.className = "hhead";
+    head.textContent = "Highlighted (" + hls.size + ")";
+    if (hls.size > 1) head.append(button("Dismiss All", "sw", "Every highlight goes: for when you've answered them all", () => { for (const n of [...hls.keys()]) hlUnmark(n); hls.clear(); hlDraw(); act({ do: "hlclear" }); }));
+    box.append(head);
+    for (const x of hls.values()) {
+      const it = document.createElement("div"); it.className = "hitem" + (x.hl === "flag" ? " flag" : "");
+      const body = document.createElement("div"); body.className = "hbody";
+      body.dataset.tip = "Click to find it in chat";
+      body.onclick = () => { const r = rows.get(x.n); if (r && r.isConnected) r.scrollIntoView({ block: "center" }); };
+      const name = document.createElement("span"); name.className = "hname"; name.textContent = x.user || x.login || "?"; name.style.color = colourOf(x);
+      const text = document.createElement("span"); text.className = "text"; text.append(...textNodes(x));
+      const why = document.createElement("span"); why.className = "hwhy"; why.textContent = hlWhy(x) + " \u00b7 " + stamp(x.ts);
+      body.append(name, document.createTextNode(": "), text, why);
+      it.append(body, iconButton("check", "Dismiss it: for when you've answered it", "", "", () => hlDismiss(x.n)));
+      box.append(it);
+    }
   }
 
   function addMessage(m) {
     if (m.notice) return addNotice(m.notice, /^Couldn't/.test(m.notice));
     heard(m);
-    const r = document.createElement("div");
     const pl = m.platform === "kick" ? "kick" : m.platform === "youtube" ? "youtube" : "twitch";
+    const col = colOf(m);
+    if (groupTake(m, pl, col)) return;
+    const r = document.createElement("div");
     r.className = "msg " + pl + (m.first ? " first" : "") + (m.me ? " me" : "") + (m.gone ? " gone" : "") + (m.shared ? " shared" : "");
     r.dataset.platform = pl;
+    r.dataset.who = whoKey(m, pl); r.dataset.at = String(Date.now());
     const time = document.createElement("span"); time.className = "time"; time.textContent = stamp(m.ts); r.append(time);
     // (from a Shared Chat partner's channel: whose)
     if (m.shared) { const f = document.createElement("span"); f.className = "from"; f.textContent = m.sharedFrom ? "@" + m.sharedFrom : "Shared chat"; f.title = "From " + (m.sharedFrom || "the channel you're sharing chat with"); r.append(f); }
@@ -699,7 +947,7 @@
     if (mod && narrow) r.append(mod);
     rows.set(m.n, r);
     show(r);
-    place(r, m);
+    if (!foldTake(m, r, col)) place(r, m);
     if (!m.self) pileUp(m, r);
   }
 
@@ -722,7 +970,9 @@
   // (narrow: the chat's column is under 400px, so each message's buttons move under its words)
   let narrow = false;
   function narrowCheck() {
-    const cols = [log].concat([...guestCols.values()].filter((l) => l.offsetParent));
+    // (the commands' column: under chat when the dock's too narrow for two side by side)
+    document.body.classList.toggle("cmdunder", $("logs").clientWidth < 520 && !document.body.classList.contains("split"));
+    const cols = [log].concat([...guestCols.values()].filter((l) => l.offsetParent), document.body.classList.contains("cmdcol") ? [$("cmdlog")] : []);
     const w = Math.min(...cols.map((l) => l.clientWidth || Infinity));
     const now = w < 400;
     if (now === narrow) return;
@@ -731,7 +981,12 @@
     for (const mod of document.querySelectorAll(".msg > .mod")) { const r = mod.parentElement; if (narrow) r.append(mod); else r.insertBefore(mod, r.querySelector(".pm")); }
   }
   new ResizeObserver(() => narrowCheck()).observe($("logs"));
-  function colOf(m) { const k = guestKey(m); return document.body.classList.contains("split") && k && guestCols.has(k) ? guestCols.get(k) : log; }
+  function colOf(m) {
+    // (commands out of the chat: to their own column, shown or not, so they're still there to moderate)
+    if (m && (opt.cmds === "column" || opt.cmds === "hide") && isCmd(m)) return $("cmdlog");
+    return chatCol(m);
+  }
+  function chatCol(m) { const k = guestKey(m); return document.body.classList.contains("split") && k && guestCols.has(k) ? guestCols.get(k) : log; }
   function sharedDraw(sh) {
     const was = JSON.stringify(shared);
     shared = Object.assign({ on: false, host: {}, guests: [], accounts: [] }, sh || {});
@@ -765,7 +1020,7 @@
     const stay = atBottom(l);
     $("empty").hidden = true;
     l.append(r);
-    while (l.children.length > 400) { const x = l.children[l === log ? 1 : 0]; if (!x) break; for (const [n, v] of rows) if (v === x) rows.delete(n); x.remove(); }
+    while (l.children.length > 400) { const x = l.children[l === log ? 1 : 0]; if (!x) break; for (const [n, v] of rows) if (v === x || x.contains(v)) rows.delete(n); x.remove(); }
     if (stay) l.scrollTop = l.scrollHeight; else if (l === log) $("more").classList.add("show");
   }
   log.onscroll = () => { if (atBottom()) $("more").classList.remove("show"); };
@@ -901,12 +1156,14 @@
   let failing = false;
   async function poll() {
     try {
-      const r = await fetch(BASE + "/chat.json?after=" + last, { cache: "no-store" });
+      const r = await fetch(BASE + "/chat.json?after=" + last + (SUITE ? "" : "&hl=" + hlN), { cache: "no-store" });
       const j = await r.json();
       // (OmniPulse restarted: its numbering began again)
       if (j.last < last) last = 0;
       for (const m of j.items || []) { if (m.n > cleared) addMessage(m); last = Math.max(last, m.n); }
       for (const n of j.gone || []) { const row = rows.get(n); if (row) row.classList.add("gone"); }
+      // (the highlighted, when they've changed: a new one, or one dismissed here, on another dock or by a key)
+      if (j.hl) { hlN = j.hln; hlTake(j.hl); }
       if (failing) { failing = false; addNotice("OmniPulse is back."); }
     } catch (e) {
       if (!failing) { failing = true; addNotice("Can't reach OmniPulse: is it open, with the Stream Widget on?", true); }

@@ -31,7 +31,15 @@ fn defaults(page: &str) -> Map<String, Value> {
         "activity" => json!({ "hidden": ["firstwords"], "newest": true, "compact": false, "platform": true, "msg": true, "cmds": false, "size": "13", "from": "all", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         _ => json!({ "from": "all", "cmds": false, "bot": true, "badges": true, "marks": true, "style": "plain", "size": 20, "bg": "0", "shadow": true, "dir": "bottom", "align": "left", "flow": "stack", "out": "fade", "speed": "normal", "rcol": "sunset", "ricon": "chat", "rdots": true, "rglow": false, "rshine": false, "fade": 0, "max": 30, "bttv": true, "ffz": true, "stv": true, "name": "beside", "anim": "rise", "events": false, "pronouns": false, "first": true }),
     };
-    v.as_object().cloned().unwrap_or_default()
+    let mut m = v.as_object().cloned().unwrap_or_default();
+    // (the Chat Dock's catching up: grouping, folded repeats, where commands go, the highlighted and their
+    // sound and keys. Apart from the rest: one list of them all is more than the json macro takes)
+    if page == "chat" {
+        let more = json!({ "group": false, "fold": true, "cmds": "chat", "prioOn": true, "prio": "", "flags": false, "hlTop": true,
+            "hlKey": "", "hlKeyAll": "", "hlSound": false, "hlTone": "chime", "hlVol": "0.6", "hlDevice": "" });
+        if let Some(o) = more.as_object() { for (k, x) in o { m.insert(k.clone(), x.clone()); } }
+    }
+    m
 }
 
 /// The feed's kinds of event, as its page lists them: (id, name, group); read from the page itself, so a kind
@@ -77,17 +85,38 @@ pub fn saved(prefs: &Value, panel: &str, vals: &Map<String, Value>) -> Value {
     Value::Object(all)
 }
 
-/// A change made on the page itself (its gear): kept, as the page sent it (only the keys it has)
+/// A change made on the page itself (its gear): kept, as the page sent it (only the keys it has). What the
+/// page doesn't send (the Chat Dock's sound and hotkeys, which only OmniPulse uses) stays as it's kept
 pub fn from_page(prefs: &Value, page: &str, opt: &Value) -> Value {
     let mut all = prefs["dockSet"].as_object().cloned().unwrap_or_default();
     let base = page.trim_end_matches(|c: char| c.is_ascii_digit());
     if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") { return Value::Object(all); }
     let mut m = defaults(base);
+    if let Some(o) = prefs["dockSet"][page].as_object() { for (k, v) in o { if m.contains_key(k) { m.insert(k.clone(), v.clone()); } } }
     if let Some(o) = opt.as_object() { for (k, v) in o { if m.contains_key(k) { m.insert(k.clone(), v.clone()); } } }
     all.insert(page.into(), Value::Object(m));
     Value::Object(all)
 }
 
+/// This PC's sound outputs by name, for where the highlighted messages' sound plays (looked up at most every
+/// ten seconds: the page is drawn again with each change)
+pub fn outputs() -> Vec<String> {
+    if cfg!(test) { return Vec::new(); }
+    static SEEN: std::sync::Mutex<Option<(std::time::Instant, Vec<String>)>> = std::sync::Mutex::new(None);
+    let mut s = SEEN.lock().unwrap();
+    if let Some((at, list)) = s.as_ref() { if at.elapsed().as_secs() < 10 { return list.clone(); } }
+    let list = omnipulse_audio::Engine::devices();
+    *s = Some((std::time::Instant::now(), list.clone()));
+    list
+}
+
+/// How loud the highlighted messages' sound is, from its setting
+pub fn cue_volume(set: &Map<String, Value>) -> f32 {
+    set.get("hlVol").and_then(|v| v.as_str().and_then(|s| s.parse::<f32>().ok()).or(v.as_f64().map(|n| n as f32))).unwrap_or(0.6).clamp(0.0, 1.0)
+}
+
+fn typed(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "text" }) }
+fn press(key: &str, label: &str, says: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "button", "value": says }) }
 fn tog(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "toggle" }) }
 fn note(t: &str) -> Value { json!({ "key": "", "label": t, "note": "", "type": "note" }) }
 fn info(label: &str, value: &str, n: &str) -> Value { json!({ "key": "", "label": label, "note": n, "type": "info", "value": value, "copy": value }) }
@@ -128,6 +157,32 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             tog("time", "Times", "When each message was sent."),
             tog("split", "Split by Stream", "Co-Stream only: your channels' chat on the left, the guest's on the right. Off, it's one chat, the guest's messages marked with their channel."),
             sel("size", "Text Size", "", &[(json!("12"), "Small"), (json!("13"), "Normal"), (json!("15"), "Large"), (json!("17"), "Larger")]),
+            note("Catching Up in a Fast Chat"),
+            tog("group", "Group Each Person's Messages", "Messages someone sends one after another join into one, so you answer them once. Each line keeps its own delete button."),
+            tog("fold", "Fold Repeats", "When several viewers send the same thing, it shows once: the message, then \"sent by 3 viewers\". Point at the count to see who sent it. Click it to see each message with its buttons."),
+            sel("cmds", "Commands", "Messages starting with !, like !sr. In Their Own Column takes them out of your chat and shows them beside it, so you can still moderate them. Hidden keeps them out of sight.", &[(json!("chat"), "In Chat"), (json!("column"), "In Their Own Column"), (json!("hide"), "Hidden")]),
+            note("Highlighted Messages"),
+            tog("prioOn", "Highlight Priority Viewers", "Messages from the viewers you name below stay highlighted until you dismiss them."),
+            typed("prio", "Priority Viewers", "Type their names with commas between, like ann, bob. You can also click the star on one of their messages in the dock."),
+            tog("flags", "Mods Can Flag Messages", "Off until you turn it on. A moderator replies to a message with !flag, or types !flag and a name, and that message is highlighted for you with the moderator's name. In Mod View, every message has a flag button that does it."),
+            tog("hlTop", "Keep Them at the Top", "Highlighted messages also stay in a list above chat, so one that has scrolled away is still there. Click its tick when you've answered it."),
+            typed("hlKey", "Hotkey: Dismiss the Oldest", "For example Ctrl+Alt+D. It works from anywhere, with a game in front too. Use Ctrl, Shift, Alt or Win, with + between, and a key. Stream Deck has a key for this too: Dismiss Highlighted Message."),
+            typed("hlKeyAll", "Hotkey: Dismiss All", "For example Ctrl+Alt+Shift+D. Stream Deck's key for it is Dismiss All Highlighted."),
+            note("Sound for Highlighted Messages"),
+            tog("hlSound", "Play a Sound", "OmniPulse plays it itself, not OBS, so you choose where it's heard."),
+            sel("hlTone", "Sound", "", &omnipulse_audio::cue::TONES.map(|(id, name)| (json!(id), name))),
+            sel("hlVol", "Volume", "", &[(json!("0.3"), "Quiet"), (json!("0.6"), "Normal"), (json!("1"), "Loud")]),
+            {
+                // (where it plays: Windows' default, or one of this PC's outputs; one picked that's since been unplugged is still listed, and says so)
+                let now = vals.get("hlDevice").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let mut names = outputs();
+                let missing = !now.is_empty() && !names.contains(&now);
+                if missing { names.push(now.clone()); }
+                let labels: Vec<String> = std::iter::once("Windows' Default".to_string()).chain(names.iter().map(|n| if missing && *n == now { format!("{n} (Not Connected)") } else { n.clone() })).collect();
+                let options: Vec<String> = std::iter::once(String::new()).chain(names.iter().cloned()).collect();
+                json!({ "key": "hlDevice", "label": "Plays On", "note": "To hear it without your viewers hearing it, pick your headphones or any output your stream doesn't capture. Windows' Default follows your PC's sound.", "type": "select", "options": options, "labels": labels })
+            },
+            press("hlTest", "Test the Sound", "Play It", "Plays it once, as it's set here, saved or not."),
         ].into_iter().chain(look_for(true, false)).chain([
             sel("style", "Design", "How the dock is drawn, in the colours above. Each one keeps every message on a band of its own so chat is easy to read, and dresses the Moderation panel to match. The other docks follow it unless told not to.", &[(json!("plain"), "Plain"), (json!("glass"), "Glass"), (json!("bubbles"), "Bubbles"), (json!("neon"), "Neon"), (json!("ribbon"), "Ribbon")]),
             note("Emotes"),
@@ -324,6 +379,32 @@ mod tests {
             changed.insert("style".into(), json!("neon"));
             assert_eq!(saved(&json!({}), panel, &changed)[page]["style"], json!("neon"));
         }
+    }
+
+    #[test]
+    fn the_chat_docks_catching_up_settings_are_all_kept() {
+        let v = values(&json!({}), "dockchat");
+        let f = fields("dockchat", &v, 7878);
+        for x in f.iter().filter(|x| x["key"] != "" && x["type"] != "button") { assert!(v.contains_key(x["key"].as_str().unwrap()), "{}", x["key"]); }
+        for k in ["group", "fold", "cmds", "prio", "prioOn", "flags", "hlTop", "hlKey", "hlKeyAll", "hlSound", "hlTone", "hlVol", "hlDevice"] { assert!(f.iter().any(|x| x["key"] == k), "{k}"); }
+        // (as they start: repeats folded, the rest off until they're turned on)
+        assert_eq!((v["fold"].clone(), v["group"].clone(), v["flags"].clone(), v["hlSound"].clone(), v["cmds"].clone()), (json!(true), json!(false), json!(false), json!(false), json!("chat")));
+        // (a device picked that isn't connected any more is still on the list, and says so)
+        let mut gone = v.clone();
+        gone.insert("hlDevice".into(), json!("Old Headphones"));
+        let dev = fields("dockchat", &gone, 7878).into_iter().find(|x| x["key"] == "hlDevice").unwrap();
+        assert_eq!(dev["labels"].as_array().unwrap().last().unwrap(), "Old Headphones (Not Connected)");
+        assert_eq!(dev["options"][0], "");
+        assert_eq!((cue_volume(&v), cue_volume(&gone)), (0.6, 0.6));
+    }
+
+    #[test]
+    fn a_change_made_on_the_dock_keeps_what_the_dock_does_not_send() {
+        let prefs = json!({ "dockSet": { "chat": { "hlSound": true, "hlDevice": "Headphones", "hlKey": "Ctrl+Alt+D", "prio": "ann", "size": "15" } } });
+        let all = from_page(&prefs, "chat", &json!({ "size": "17", "prio": "ann, bob", "fold": false }));
+        let c = &all["chat"];
+        assert_eq!((c["size"].as_str(), c["prio"].as_str(), c["fold"].as_bool()), (Some("17"), Some("ann, bob"), Some(false)));
+        assert_eq!((c["hlSound"].as_bool(), c["hlDevice"].as_str(), c["hlKey"].as_str()), (Some(true), Some("Headphones"), Some("Ctrl+Alt+D")));
     }
 
     #[test]

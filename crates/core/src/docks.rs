@@ -41,17 +41,144 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// A chat message (the chatbot's: platform, id, user, login, userId, color, badges, text, emotes, self), or a notice
-pub fn chat_push(mut v: Value) {
-    let Some(o) = v.as_object_mut() else { return };
-    o.insert("n".into(), json!(CHAT_N.fetch_add(1, Ordering::SeqCst) + 1));
-    o.insert("ts".into(), json!(now_ms()));
+// ---------- catching up: messages highlighted until they're dismissed (a priority viewer's, or one a
+// moderator flagged), kept apart from the chat so one that's scrolled out of it is still there ----------
+const HL_KEPT: usize = 50;
+static HL: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static HL_N: AtomicU64 = AtomicU64::new(1);
+
+/// The Chat Dock's settings as they're kept (its Suite page): the priority viewers, whether moderators can
+/// flag, where commands go
+fn chat_opt() -> Value {
+    PAGE_SETTINGS.lock().unwrap().as_ref().map(|a| a["chat"].clone()).unwrap_or(Value::Null)
+}
+
+/// The names in a typed list ("Ann, @bob carol"): lower case, without the @
+pub fn names_in(list: &str) -> Vec<String> {
+    list.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).map(|n| n.trim().trim_start_matches('@').to_lowercase()).filter(|n| !n.is_empty()).collect()
+}
+
+/// A moderator's "!flag": who it names ("" when it names no one: a reply says which message itself). None:
+/// the words aren't a flag. A reply's words may start with who it answers ("@ann !flag"); "!flag @ann" and
+/// "!flag ann" name them outright
+pub fn flag_ask(text: &str) -> Option<String> {
+    let mut words = text.split_whitespace().peekable();
+    let mut answered = None;
+    if let Some(w) = words.peek().filter(|w| w.starts_with('@')) { answered = Some(w.trim_start_matches('@').to_lowercase()); words.next(); }
+    if !words.next()?.eq_ignore_ascii_case("!flag") { return None; }
+    let named = words.next().map(|w| w.trim_start_matches('@').to_lowercase()).filter(|w| !w.is_empty());
+    Some(named.or(answered).unwrap_or_default())
+}
+
+/// Whether a message is a moderator's or the streamer's, by its badges (Twitch's and Kick's names for them)
+fn from_a_mod(m: &Value) -> bool {
+    m["badges"].as_array().map(|b| b.iter().any(|x| matches!(x.as_str(), Some("moderator" | "broadcaster" | "lead_moderator")))).unwrap_or(false)
+}
+
+/// What a message that's just come in is, for catching up
+#[derive(Debug, PartialEq)]
+pub enum Heard {
+    /// chat, as any other
+    Plain,
+    /// from one of your priority viewers: highlighted
+    Priority,
+    /// a moderator's flag that found its message: that message (as it's kept) is highlighted, and the flag
+    /// itself isn't shown. With the moderator's name
+    Flag(Value, String),
+}
+
+/// (`opt`: the Chat Dock's settings; `chat`: the chat so far, oldest first)
+pub fn heard<'a>(opt: &Value, chat: impl DoubleEndedIterator<Item = &'a Value>, m: &Value) -> Heard {
+    if m.get("notice").is_some() { return Heard::Plain; }
+    let text = m["text"].as_str().unwrap_or("");
+    let same = |a: &Value, b: &str| a.as_str().map(|a| a.eq_ignore_ascii_case(b)).unwrap_or(false);
+    // (flagging is off until it's turned on, and only a moderator's or your own counts)
+    if opt["flags"] == true && from_a_mod(m) {
+        if let Some(name) = flag_ask(text) {
+            let reply = m["replyTo"].as_str().unwrap_or("");
+            let mut theirs = chat.rev().filter(|x| x["platform"] == m["platform"] && x.get("notice").is_none() && x["gone"] != true);
+            let found = if !reply.is_empty() { theirs.find(|x| x["id"] == reply) }
+                else if !name.is_empty() { theirs.find(|x| x["self"] != true && (same(&x["login"], &name) || same(&x["user"], &name))) }
+                else { None };
+            if let Some(x) = found { return Heard::Flag(x.clone(), m["user"].as_str().or(m["login"].as_str()).unwrap_or("a moderator").to_string()); }
+        }
+        return Heard::Plain;
+    }
+    if m["self"] == true || opt["prioOn"] == false { return Heard::Plain; }
+    // (a command isn't something to answer: with commands out of the chat, a priority viewer's isn't highlighted)
+    if text.trim_start().starts_with('!') && matches!(opt["cmds"].as_str(), Some("column" | "hide")) { return Heard::Plain; }
+    let names = names_in(opt["prio"].as_str().unwrap_or(""));
+    let has = |k: &str| m[k].as_str().map(|v| names.contains(&v.to_lowercase())).unwrap_or(false);
+    if !names.is_empty() && (has("login") || has("user")) { Heard::Priority } else { Heard::Plain }
+}
+
+/// A message put among the highlighted ("priority" or "flag", and who flagged it): once each, a flag over a
+/// priority highlight; the oldest let go past the most kept. Whether anything changed
+fn hl_put(list: &mut Vec<Value>, m: &Value, kind: &str, by: &str) -> bool {
+    let mut e = m.clone();
+    e["hl"] = json!(kind);
+    e["hlBy"] = json!(by);
+    if let Some(have) = list.iter_mut().find(|x| x["n"] == m["n"]) {
+        if have["hl"] == kind && have["hlBy"] == by { return false; }
+        // (a priority viewer's message, then flagged: the flag is what it says)
+        if kind != "flag" && have["hl"] == "flag" { return false; }
+        *have = e;
+        return true;
+    }
+    list.push(e);
+    while list.len() > HL_KEPT { list.remove(0); }
+    true
+}
+
+/// One dismissed (by its number), or the oldest (None). Whether there was one
+fn hl_drop(list: &mut Vec<Value>, n: Option<u64>) -> bool {
+    let at = match n { Some(n) => list.iter().position(|x| x["n"].as_u64() == Some(n)), None => (!list.is_empty()).then_some(0) };
+    at.map(|i| { list.remove(i); }).is_some()
+}
+
+/// A highlighted message dismissed: that one, or the oldest (the Stream Deck key's and the hotkey's)
+pub fn hl_dismiss(n: Option<u64>) -> bool {
+    let done = hl_drop(&mut HL.lock().unwrap(), n);
+    if done { HL_N.fetch_add(1, Ordering::SeqCst); }
+    done
+}
+
+/// Every highlighted message dismissed: how many there were
+pub fn hl_clear() -> usize {
+    let mut l = HL.lock().unwrap();
+    let n = l.len();
+    l.clear();
+    if n > 0 { HL_N.fetch_add(1, Ordering::SeqCst); }
+    n
+}
+
+/// How many messages are highlighted now
+pub fn hl_count() -> usize { HL.lock().unwrap().len() }
+
+/// A chat message (the chatbot's: platform, id, user, login, userId, color, badges, text, emotes, self, and
+/// replyTo, the id of the message it answers), or a notice. What it highlighted, if anything: "priority" (it's
+/// from a priority viewer) or "flag" (it's a moderator's flag, and the message it's for is highlighted)
+pub fn chat_push(mut v: Value) -> Option<&'static str> {
+    let Some(o) = v.as_object_mut() else { return None };
     if let Some(t) = o.get("text").and_then(|t| t.as_str()) { let t: String = t.chars().take(600).collect(); o.insert("text".into(), json!(t)); }
     // (their badges from outside the stream: looked up for them)
     if let (Some(p), Some(id)) = (o.get("platform").and_then(|x| x.as_str()), o.get("userId").and_then(|x| x.as_str())) { crate::badges::seen(p, id); }
+    let opt = chat_opt();
     let mut q = CHAT.lock().unwrap();
+    let what = heard(&opt, q.iter(), &v);
+    if let Heard::Flag(m, by) = &what {
+        if hl_put(&mut HL.lock().unwrap(), m, "flag", by) { HL_N.fetch_add(1, Ordering::SeqCst); }
+        return Some("flag");
+    }
+    v["n"] = json!(CHAT_N.fetch_add(1, Ordering::SeqCst) + 1);
+    v["ts"] = json!(now_ms());
+    if what == Heard::Priority {
+        v["hl"] = json!("priority");
+        if hl_put(&mut HL.lock().unwrap(), &v, "priority", "") { HL_N.fetch_add(1, Ordering::SeqCst); }
+    }
     q.push_back(v);
     while q.len() > CHAT_KEPT { q.pop_front(); }
+    (what == Heard::Priority).then_some("priority")
 }
 
 /// Something the chat dock should say (what a moderation button did, or why it couldn't)
@@ -66,9 +193,14 @@ pub fn chat_gone(platform: &str, msg_id: &str, login: &str) {
         let hit = if !msg_id.is_empty() { m["id"] == msg_id } else if !login.is_empty() { m["login"].as_str().map(|l| l.eq_ignore_ascii_case(login)).unwrap_or(false) } else { true };
         if hit { m["gone"] = json!(true); }
     }
+    // (a message taken down isn't one to answer: no longer highlighted)
+    let gone: Vec<&Value> = q.iter().filter(|m| m["gone"] == true).map(|m| &m["n"]).collect();
+    let mut hl = HL.lock().unwrap();
+    let before = hl.len();
+    hl.retain(|x| !gone.contains(&&x["n"]));
+    if hl.len() != before { HL_N.fetch_add(1, Ordering::SeqCst); }
 }
 
-/// The chat dock's poll: the messages after the last it has, and which of all it has are now gone
 static VIEWERS: Mutex<Option<Value>> = Mutex::new(None);
 
 /// The viewer list, as the chatbot last sent it
@@ -81,11 +213,18 @@ pub fn viewers_json() -> Value {
     VIEWERS.lock().ok().and_then(|x| x.clone()).unwrap_or_else(|| json!({ "rows": [], "platforms": {}, "at": 0 }))
 }
 
-pub fn chat_json(after: u64) -> Value {
+/// The chat dock's poll: the messages after the last it has, and which of all it has are now gone. And the
+/// highlighted messages, when they aren't as the dock last had them (`hl_have`: the count it was given then)
+pub fn chat_json(after: u64, hl_have: Option<u64>) -> Value {
     let q = CHAT.lock().unwrap();
     let items: Vec<&Value> = q.iter().filter(|m| m["n"].as_u64().unwrap_or(0) > after).collect();
     let gone: Vec<&Value> = q.iter().filter(|m| m["gone"] == true).map(|m| &m["n"]).collect();
-    json!({ "items": items, "gone": gone, "last": CHAT_N.load(Ordering::SeqCst) })
+    let mut j = json!({ "items": items, "gone": gone, "last": CHAT_N.load(Ordering::SeqCst) });
+    let hl = HL.lock().unwrap();
+    let n = HL_N.load(Ordering::SeqCst);
+    j["hln"] = json!(n);
+    if hl_have != Some(n) { j["hl"] = json!(*hl); }
+    j
 }
 
 fn activity_file() -> Option<std::path::PathBuf> {
@@ -211,6 +350,9 @@ pub fn dock_do(cmd: Value) -> Result<String, String> {
             with_activity(|list| { list.clear(); activity_save(list); });
             Ok("Cleared.".into())
         }
+        // (a highlighted message dismissed, or all of them: the dock's own, nothing for the chatbot to do)
+        "hldismiss" => { hl_dismiss(cmd["n"].as_u64()); Ok(String::new()) }
+        "hlclear" => { hl_clear(); Ok(String::new()) }
         // (its settings changed on the page itself, its gear in OBS: kept by OmniPulse, as its own page's)
         "delete" | "timeout" | "ban" | "unban" | "say" | "rerun" | "settings" | "autoban" | "chatmode" | "shield" | "clearchat" | "lockdown" | "info" | "catsearch" | "setinfo" | "refund" | "stats" => {
             let mut cmd = cmd;
@@ -240,11 +382,92 @@ mod tests {
         chat_push(json!({ "platform": "kick", "id": "c", "login": "bad", "text": "spam too" }));
         let last = CHAT_N.load(Ordering::SeqCst);
         chat_gone("twitch", "", "BAD");
-        let j = chat_json(last - 3);
+        let j = chat_json(last - 3, None);
         assert_eq!(j["items"].as_array().unwrap().len(), 3);
         let gone: Vec<u64> = j["gone"].as_array().unwrap().iter().filter_map(|x| x.as_u64()).collect();
         assert!(gone.contains(&(last - 2)) && !gone.contains(&(last - 1)) && !gone.contains(&last), "{j}");
-        assert_eq!(chat_json(last)["items"].as_array().unwrap().len(), 0);
+        assert_eq!(chat_json(last, None)["items"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_typed_list_of_names_is_read() {
+        assert_eq!(names_in("Ann, @bob  carol;DAVE\n"), vec!["ann", "bob", "carol", "dave"]);
+        assert!(names_in(" , ").is_empty());
+    }
+
+    #[test]
+    fn a_flag_is_only_the_word_flag() {
+        assert_eq!(flag_ask("!flag"), Some(String::new()));
+        assert_eq!(flag_ask("@Ann !flag"), Some("ann".into()));
+        assert_eq!(flag_ask("!FLAG @Bob please"), Some("bob".into()));
+        assert_eq!(flag_ask("@Ann !flag carol"), Some("carol".into()));
+        assert_eq!(flag_ask("!flagged"), None);
+        assert_eq!(flag_ask("please !flag this"), None);
+        assert_eq!(flag_ask(""), None);
+    }
+
+    #[test]
+    fn a_priority_viewers_message_is_highlighted() {
+        let opt = json!({ "prio": "Ann, @bob", "prioOn": true });
+        let none: Vec<Value> = Vec::new();
+        let m = |login: &str, text: &str| json!({ "platform": "twitch", "id": "1", "user": login, "login": login.to_lowercase(), "text": text, "badges": [] });
+        assert_eq!(heard(&opt, none.iter(), &m("Ann", "hello")), Heard::Priority);
+        assert_eq!(heard(&opt, none.iter(), &m("BOB", "hello")), Heard::Priority);
+        assert_eq!(heard(&opt, none.iter(), &m("Carol", "hello")), Heard::Plain);
+        // (switched off, or no one picked: no one's)
+        assert_eq!(heard(&json!({ "prio": "ann", "prioOn": false }), none.iter(), &m("Ann", "hello")), Heard::Plain);
+        assert_eq!(heard(&json!({}), none.iter(), &m("Ann", "hello")), Heard::Plain);
+        // (your own, and a notice: never)
+        let mut own = m("Ann", "hello"); own["self"] = json!(true);
+        assert_eq!(heard(&opt, none.iter(), &own), Heard::Plain);
+        assert_eq!(heard(&opt, none.iter(), &json!({ "notice": "Banned Ann." })), Heard::Plain);
+        // (a command: highlighted while commands show in chat, not once they're out of it)
+        assert_eq!(heard(&opt, none.iter(), &m("Ann", "!sr a song")), Heard::Priority);
+        assert_eq!(heard(&json!({ "prio": "ann", "cmds": "column" }), none.iter(), &m("Ann", "!sr a song")), Heard::Plain);
+    }
+
+    #[test]
+    fn a_moderators_flag_highlights_the_message_it_answers() {
+        let chat = vec![
+            json!({ "n": 1, "platform": "twitch", "id": "a", "user": "Ann", "login": "ann", "text": "what mic is that?", "badges": [] }),
+            json!({ "n": 2, "platform": "kick", "id": "a", "user": "Ann", "login": "ann", "text": "on Kick", "badges": [] }),
+            json!({ "n": 3, "platform": "twitch", "id": "b", "user": "Ann", "login": "ann", "text": "second one", "badges": [] }),
+            json!({ "n": 4, "platform": "twitch", "id": "c", "user": "Gone", "login": "gone", "text": "taken down", "badges": [], "gone": true }),
+        ];
+        let on = json!({ "flags": true });
+        let flag = |text: &str, reply: &str, badges: Value| json!({ "platform": "twitch", "id": "f", "user": "Mo", "login": "mo", "text": text, "badges": badges, "replyTo": reply });
+        // (a reply: the message it answers, by its id, on the same platform)
+        match heard(&on, chat.iter(), &flag("@Ann !flag", "a", json!(["moderator"]))) { Heard::Flag(m, by) => { assert_eq!((m["n"].as_u64(), by.as_str()), (Some(1), "Mo")); } x => panic!("{x:?}") }
+        // (a name: their latest message there)
+        match heard(&on, chat.iter(), &flag("!flag @ann", "", json!(["broadcaster", "subscriber"]))) { Heard::Flag(m, _) => assert_eq!(m["n"], 3), x => panic!("{x:?}") }
+        // (not a moderator, flagging off, no such message, one taken down, or no one named: chat as any other)
+        assert_eq!(heard(&on, chat.iter(), &flag("!flag ann", "", json!(["subscriber"]))), Heard::Plain);
+        assert_eq!(heard(&json!({}), chat.iter(), &flag("!flag ann", "", json!(["moderator"]))), Heard::Plain);
+        assert_eq!(heard(&on, chat.iter(), &flag("!flag", "zzz", json!(["moderator"]))), Heard::Plain);
+        assert_eq!(heard(&on, chat.iter(), &flag("!flag gone", "", json!(["moderator"]))), Heard::Plain);
+        assert_eq!(heard(&on, chat.iter(), &flag("!flag", "", json!(["moderator"]))), Heard::Plain);
+    }
+
+    #[test]
+    fn highlighted_messages_are_kept_once_and_dismissed() {
+        let mut l = Vec::new();
+        let m = |n: u64| json!({ "n": n, "user": "Ann", "text": "hi" });
+        assert!(hl_put(&mut l, &m(1), "priority", ""));
+        assert!(!hl_put(&mut l, &m(1), "priority", ""));
+        // (flagged after: the flag is what it says, and stays)
+        assert!(hl_put(&mut l, &m(1), "flag", "Mo"));
+        assert!(!hl_put(&mut l, &m(1), "priority", ""));
+        assert_eq!((l.len(), l[0]["hl"].as_str(), l[0]["hlBy"].as_str()), (1, Some("flag"), Some("Mo")));
+        assert!(hl_put(&mut l, &m(2), "priority", ""));
+        assert!(hl_put(&mut l, &m(3), "priority", ""));
+        // (the oldest, then one by its number; none left: nothing)
+        assert!(hl_drop(&mut l, None));
+        assert_eq!(l.iter().map(|x| x["n"].as_u64().unwrap()).collect::<Vec<_>>(), vec![2, 3]);
+        assert!(hl_drop(&mut l, Some(3)) && !hl_drop(&mut l, Some(3)));
+        assert!(hl_drop(&mut l, None) && !hl_drop(&mut l, None));
+        // (no more than are kept: the oldest let go)
+        for n in 0..(HL_KEPT as u64 + 5) { hl_put(&mut l, &m(n), "priority", ""); }
+        assert_eq!((l.len(), l[0]["n"].as_u64()), (HL_KEPT, Some(5)));
     }
 
     #[test]

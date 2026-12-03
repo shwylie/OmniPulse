@@ -7790,6 +7790,8 @@ fn remote_state(a: &App) -> serde_json::Value {
         "favourite": t.is_some_and(|t| marks::favourites(&a.web.favourites).iter().any(|x| x.key == t.key)),
         "setsAllowed": a.web.prefs["queueSets"].as_bool().unwrap_or(false),
         "requests": a.queue.pending_requests().count(),
+        // (the Chat Dock's highlighted messages waiting: the Dismiss keys show how many)
+        "chatHighlights": omnipulse_core::docks::hl_count(),
         // (the chatbot's actions, by name: a Chatbot Action key's settings list them)
         "chatbotActions": a.web.prefs["pluginSettings"][BOT]["actions"].as_array().map(|l| l.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default(),
     })
@@ -7834,6 +7836,8 @@ fn remote_action(shared: &Shared, id: u64, action: &str) {
             if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(if now { "Sets & Podcasts are back in the queue and autoplay." } else { "Sets & Podcasts are out of the queue and autoplay." }.into()); }
         }
         "state" => {}
+        "chat-dismiss" => chat_dismiss(shared, false),
+        "chat-dismiss-all" => chat_dismiss(shared, true),
         "mix-good" | "mix-bad" => if let Err(e) = mix_feedback(shared, action == "mix-good") { note = Some(e) },
         // (the Suite's Raid Shoutout: its latest raider shown, said back on the app's status line)
         "raid-shoutout" => {
@@ -9783,6 +9787,11 @@ fn windows_version() -> String {
 
 fn panel_press(shared: &Shared, key: &str) {
     if key == "reportSend" { return report_send(shared); }
+    // (the Chat Dock's Test the Sound: as the page has it now, saved or not)
+    if key == "hlTest" {
+        let vals = PF_EDIT.with(|e| e.borrow().as_ref().map(|x| x.1.clone())).unwrap_or_default();
+        return cue_play(shared, &vals);
+    }
     // (Play From: a source moved up a place, or the first pressed: the order reset)
     if let Some(id) = key.strip_prefix("playFrom:") {
         let first = playfrom::sources(&shared.borrow().web.prefs).first().map(|x| x.0.clone()).unwrap_or_default();
@@ -11002,6 +11011,8 @@ fn panel_save(shared: &Shared, name: &str, vals: serde_json::Map<String, serde_j
         let all = docksets::saved(&shared.borrow().web.prefs, name, &vals);
         omnipulse_core::docks::page_settings_set(all.clone());
         pref_put(shared, "dockSet", all);
+        // (the Chat Dock's hotkeys may have changed)
+        hotkeys_update(shared);
         PF_EDIT.with(|e| e.borrow_mut().take());
         // (you stay where you were: the page again, as it's saved)
         panel_open(shared, name);
@@ -15427,7 +15438,7 @@ fn plugin_app(shared: &Shared, plugin: &str, ask: serde_json::Value, answer: Box
             let v = args.first().cloned().unwrap_or(serde_json::Value::Null);
             if !v.is_object() { return send(serde_json::json!({ "error": "give it an object" })); }
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-            match ask["op"].as_str().unwrap_or("") { "dockChat" => omnipulse_core::docks::chat_push(v.clone()), "dockGone" => omnipulse_core::docks::chat_gone(&s("platform"), &s("id"), &s("login")), _ => omnipulse_core::docks::activity_push(v.clone()) }
+            match ask["op"].as_str().unwrap_or("") { "dockChat" => { if omnipulse_core::docks::chat_push(v.clone()).is_some() { hl_cue(shared); } } "dockGone" => omnipulse_core::docks::chat_gone(&s("platform"), &s("id"), &s("login")), _ => omnipulse_core::docks::activity_push(v.clone()) }
             send(serde_json::json!({ "ok": true }));
         }
         // (a text file of yours, written: a chatbot's Write to a File, for an OBS Text source)
@@ -15701,15 +15712,59 @@ fn emotes_refresh(shared: &Shared, always: bool) {
     ASKING.call_once(|| { rt.spawn(async move { loop { omnipulse_core::badges::fill().await; tokio::time::sleep(std::time::Duration::from_secs(2)).await; } }); });
 }
 
-/// The chatbot's hotkeys from its actions (on, with it running), to be registered
+/// The Chat Dock's own hotkeys, as they're set on its page: dismiss the oldest highlighted message, dismiss them all
+fn chat_keys(prefs: &serde_json::Value) -> [String; 2] {
+    let set = docksets::kept(prefs, "chat");
+    ["hlKey", "hlKeyAll"].map(|k| set.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string())
+}
+
+/// The Chat Dock's highlighted messages: the oldest dismissed, or all of them (a hotkey's, or a Stream Deck
+/// key's), and what that did said on the status line
+fn chat_dismiss(shared: &Shared, all: bool) {
+    use omnipulse_core::docks;
+    let said = if all {
+        match docks::hl_clear() { 0 => "No messages are highlighted.".to_string(), 1 => "Dismissed the highlighted message.".to_string(), n => format!("Dismissed {n} highlighted messages.") }
+    } else if docks::hl_dismiss(None) {
+        match docks::hl_count() { 0 => "Dismissed the highlighted message. None are left.".to_string(), n => format!("Dismissed the oldest highlighted message. {n} left.") }
+    } else { "No messages are highlighted.".to_string() };
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: chat dismiss: {said}"); }
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(said.into()); }
+}
+
+/// A message was highlighted in the Chat Dock (a priority viewer's, or one a moderator flagged): its sound, if
+/// that's on. At most one every second and a half, so a burst of them is one sound
+fn hl_cue(shared: &Shared) {
+    let set = docksets::kept(&shared.borrow().web.prefs, "chat");
+    if set.get("hlSound").and_then(|v| v.as_bool()) != Some(true) { return; }
+    thread_local! { static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+    if LAST.with(|l| l.get()).is_some_and(|t| t.elapsed().as_millis() < 1500) { return; }
+    LAST.with(|l| l.set(Some(std::time::Instant::now())));
+    cue_play(shared, &set);
+}
+
+/// The highlighted messages' sound, as these settings have it (which, how loud, on which output): played by
+/// OmniPulse itself on that output, so it can be heard in your headphones and not on stream
+fn cue_play(shared: &Shared, set: &serde_json::Map<String, serde_json::Value>) {
+    let s = |k: &str| set.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    // (a test never makes a sound on this PC: said instead)
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: cue {:?} on {:?} at {}", s("hlTone"), s("hlDevice"), docksets::cue_volume(set)); return; }
+    let weak = shared.borrow().ui.clone();
+    omnipulse_audio::cue::play(&s("hlDevice"), &s("hlTone"), docksets::cue_volume(set), move |e| {
+        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(format!("Couldn't play the sound for a highlighted message: {e}").into()));
+    });
+}
+
+/// The chatbot's hotkeys from its actions (on, with it running), and the Chat Dock's own, to be registered
 fn hotkeys_update(shared: &Shared) {
     let prefs = &shared.borrow().web.prefs;
     let on = plugin_runs(prefs, BOT);
-    let list: Vec<String> = if !on { Vec::new() } else {
+    let mut list: Vec<String> = if !on { Vec::new() } else {
         prefs["pluginSettings"][BOT]["actions"].as_array().into_iter().flatten()
             .filter(|a| a["on"].as_bool() != Some(false) && a["trigger"]["type"] == "hotkey")
             .filter_map(|a| a["trigger"]["keys"].as_str().map(|k| k.trim().to_string())).filter(|k| !k.is_empty()).collect()
     };
+    // (the Chat Dock's: there's chat only while the chatbot runs)
+    if on { for k in chat_keys(prefs) { if !k.is_empty() && !list.iter().any(|x| x.eq_ignore_ascii_case(&k)) { list.push(k); } } }
     HOTKEYS_WANTED.with(|h| *h.borrow_mut() = Some(list));
     // (and the programs its actions wait for: told to it as each starts)
     let progs: Vec<String> = if !on { Vec::new() } else {
@@ -15735,6 +15790,10 @@ fn hotkeys_update(shared: &Shared) {
 
 fn desktop_action(shared: &Shared, action: &str) {
     if let Some(keys) = action.strip_prefix("hotkey:") {
+        // (the Chat Dock's own: a highlighted message dismissed, or all of them)
+        let [one, all] = chat_keys(&shared.borrow().web.prefs);
+        if !one.is_empty() && keys.eq_ignore_ascii_case(&one) { return chat_dismiss(shared, false); }
+        if !all.is_empty() && keys.eq_ignore_ascii_case(&all) { return chat_dismiss(shared, true); }
         if let Some(p) = plugrun::get(BOT) {
             let (keys, rt) = (keys.to_string(), shared.borrow().rt.clone());
             rt.spawn(async move { let _ = p.call("appEvent", vec![serde_json::json!("hotkey"), serde_json::json!({ "keys": keys })]).await; });
@@ -18638,6 +18697,34 @@ fn main() -> Result<(), slint::PlatformError> {
                     plugins_start(&s);
                     nav_paint(&s);
                 }
+                // (the Chat Dock's catching up, with made-up chat: a priority viewer, a person's messages in a row,
+                // repeats, commands, and a moderator's flag)
+                "dockfake" => {
+                    let mut chat = docksets::kept(&s.borrow().web.prefs, "chat");
+                    for (k, v) in [("prio", serde_json::json!("ann")), ("flags", serde_json::json!(true)), ("group", serde_json::json!(true)), ("cmds", serde_json::json!("column")), ("hlSound", serde_json::json!(true))] { chat.insert(k.into(), v); }
+                    let mut all = s.borrow().web.prefs["dockSet"].as_object().cloned().unwrap_or_default();
+                    all.insert("chat".into(), serde_json::Value::Object(chat));
+                    let all = serde_json::Value::Object(all);
+                    if let Some(o) = s.borrow_mut().web.prefs.as_object_mut() { o.insert("dockSet".into(), all.clone()); }
+                    omnipulse_core::docks::page_settings_set(all);
+                    let say = |user: &str, id: &str, text: &str, badges: &[&str], reply: &str| {
+                        let m = serde_json::json!({ "platform": "twitch", "id": id, "user": user, "login": user.to_lowercase(), "userId": "9", "text": text, "badges": badges, "replyTo": reply });
+                        if omnipulse_core::docks::chat_push(m).is_some() { hl_cue(&s); }
+                    };
+                    say("Viewer", "m1", "hi everyone", &[], "");
+                    say("Sam", "m2", "what mic is that?", &[], "");
+                    say("Sam", "m3", "it sounds great", &[], "");
+                    say("Sam", "m4", "is it the SM7B?", &[], "");
+                    say("Ann", "m5", "hello! back from holiday", &["subscriber"], "");
+                    for (i, u) in ["Bo", "Cy", "Di", "Ed", "Flo"].iter().enumerate() { say(u, &format!("r{i}"), "LUL", &[], ""); }
+                    say("Gus", "m6", "!sr daft punk one more time", &[], "");
+                    say("Hal", "m7", "!discord", &[], "");
+                    say("Mo", "m8", "@Sam !flag", &["moderator"], "m2");
+                    say("Viewer", "m9", "gg", &[], "");
+                    println!("selftest: dockfake: {} highlighted", omnipulse_core::docks::hl_count());
+                }
+                "dockdismiss" => chat_dismiss(&s, false),
+                "dockdismissall" => chat_dismiss(&s, true),
                 // (made-up: never anyone's real channel; offline names, so no stream plays)
                 "modfake" => {
                     let ch = "zzomnipulsetestzz";
