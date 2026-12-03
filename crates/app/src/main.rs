@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod keysetup;
+mod blend;
 mod slimport;
 mod offset;
 mod playfrom;
@@ -109,6 +110,8 @@ struct App {
     panel_map: Vec<usize>,
     /// the sidebar's playlists: their place in playlists (those of platforms switched off are left out)
     side_map: Vec<usize>,
+    /// the sidebar's rows, as shown: playlists and Blends together, in your order
+    side_rows: Vec<SideRow>,
     /// where you are, and where you've been (the header's back button)
     here: Option<Place>,
     history: Vec<Place>,
@@ -660,6 +663,17 @@ fn paint_plats(a: &App) {
     ui.set_plats(ModelRc::from(Rc::new(VecModel::from(list))));
 }
 
+/// A row of the sidebar: a playlist (its place in playlists) or a Blend (its code)
+#[derive(Clone, PartialEq)]
+enum SideRow { List(usize), Blend(String) }
+
+impl SideRow {
+    /// what the sidebar's order and pins keep it by
+    fn id(&self, a: &App) -> String {
+        match self { SideRow::List(i) => mirror::side_id(a.playlists[*i].plat, &a.playlists[*i].id), SideRow::Blend(c) => format!("blend:{c}") }
+    }
+}
+
 /// The sidebar's playlists: those of platforms switched off are left out
 fn paint_sides(a: &mut App) {
     let Some(ui) = a.ui.upgrade() else { return };
@@ -676,13 +690,20 @@ fn paint_sides(a: &mut App) {
     // (in your order: pinned ones first, as pinned; then as you've arranged them; new ones after, as they come)
     let ids = |k: &str| -> Vec<String> { prefs[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
     let (pinned, order) = (ids("sidePinned"), ids("sideOrder"));
-    let pl = &a.playlists;
-    let sid = |i: usize| mirror::side_id(pl[i].plat, &pl[i].id);
-    let mut map = a.side_map.clone();
-    map.sort_by_key(|&i| { let id = sid(i); (pinned.iter().position(|p| *p == id).unwrap_or(usize::MAX), order.iter().position(|o| *o == id).unwrap_or(usize::MAX)) });
+    // (your Blends among them, as playlists; new ones at the end)
+    let mut rows: Vec<SideRow> = a.side_map.iter().map(|&i| SideRow::List(i)).collect();
+    if !streamsafe::on(&prefs) {
+        rows.extend(prefs["blends"].as_array().into_iter().flatten().filter_map(|b| b["code"].as_str()).map(|c| SideRow::Blend(c.to_string())));
+    }
+    let mut keyed: Vec<(SideRow, String)> = rows.into_iter().map(|r| { let id = r.id(a); (r, id) }).collect();
+    keyed.sort_by_key(|(_, id)| (pinned.iter().position(|p| p == id).unwrap_or(usize::MAX), order.iter().position(|o| o == id).unwrap_or(usize::MAX)));
     let pins: std::collections::HashSet<String> = pinned.into_iter().collect();
-    a.side_map = map;
-    let sides: Vec<Side> = a.side_map.iter().map(|&i| Side { title: a.playlists[i].title.clone().into(), plat: if xpl::is_own(&a.playlists[i].id) { "xpl".into() } else { a.playlists[i].plat.into() }, own: xpl::is_own(&a.playlists[i].id), share: a.playlists[i].plat != "local" || xpl::is_own(&a.playlists[i].id), sc: share::platform_id(&a.playlists[i], &a.xpl, "soundcloud").is_some(), sp: share::platform_id(&a.playlists[i], &a.xpl, "spotify").is_some(), collab: collab_of(&a.xpl, &a.playlists[i].id).is_some(), collab_owner: collab_of(&a.xpl, &a.playlists[i].id).is_some_and(|c| c["owner"].as_bool() == Some(true)), merged: a.xpl.as_array().is_some_and(|l| l.iter().any(|x| x["id"].as_str() == Some(a.playlists[i].id.as_str()) && x["merged"].as_array().is_some_and(|m| !m.is_empty()))), pinned: pins.contains(&mirror::side_id(a.playlists[i].plat, &a.playlists[i].id)) }).collect();
+    a.side_map = keyed.iter().filter_map(|(r, _)| if let SideRow::List(i) = r { Some(*i) } else { None }).collect();
+    a.side_rows = keyed.iter().map(|(r, _)| r.clone()).collect();
+    let blend_name = |c: &str| prefs["blends"].as_array().into_iter().flatten().find(|b| b["code"].as_str() == Some(c)).and_then(|b| b["name"].as_str()).unwrap_or("Mixtape").to_string();
+    let sides: Vec<Side> = keyed.iter().map(|(r, id)| match r {
+        SideRow::Blend(c) => Side { title: blend_name(c).into(), plat: "blend".into(), pinned: pins.contains(id), ..Default::default() },
+        &SideRow::List(i) => Side { title: a.playlists[i].title.clone().into(), plat: if xpl::is_own(&a.playlists[i].id) { "xpl".into() } else { a.playlists[i].plat.into() }, own: xpl::is_own(&a.playlists[i].id), share: a.playlists[i].plat != "local" || xpl::is_own(&a.playlists[i].id), sc: share::platform_id(&a.playlists[i], &a.xpl, "soundcloud").is_some(), sp: share::platform_id(&a.playlists[i], &a.xpl, "spotify").is_some(), collab: collab_of(&a.xpl, &a.playlists[i].id).is_some(), collab_owner: collab_of(&a.xpl, &a.playlists[i].id).is_some_and(|c| c["owner"].as_bool() == Some(true)), merged: a.xpl.as_array().is_some_and(|l| l.iter().any(|x| x["id"].as_str() == Some(a.playlists[i].id.as_str()) && x["merged"].as_array().is_some_and(|m| !m.is_empty()))), pinned: pins.contains(id) } }).collect();
     // (OMNIPULSE_SELFTEST_NOLISTS: a recording with no playlists in the sidebar: their names can be other people's)
     let sides = if std::env::var_os("OMNIPULSE_SELFTEST_NOLISTS").is_some() { Vec::new() } else { sides };
     ui.set_sides(ModelRc::from(Rc::new(VecModel::from(sides))));
@@ -761,7 +782,7 @@ fn open_playlist(shared: &Shared, i: usize) {
     let Some(p) = shared.borrow().playlists.get(i).cloned() else { return };
     let ui = shared.borrow().ui.upgrade().unwrap();
     show_tracks(shared, "playlist", &p.title, "Loading...".into(), Vec::new(), true);
-    ui.set_side_on(shared.borrow().side_map.iter().position(|&k| k == i).map_or(-1, |k| k as i32));
+    ui.set_side_on(shared.borrow().side_rows.iter().position(|r| *r == SideRow::List(i)).map_or(-1, |k| k as i32));
     // (its header: as its sidebar menu has it)
     {
         let a = shared.borrow();
@@ -1687,11 +1708,43 @@ fn discover_flags(prefs: &serde_json::Value) -> (bool, bool, bool) {
 thread_local! {
     /// Discover's feed as last made (for its platforms and language), with its covers: shown again when
     /// you come back, until it's refreshed (as the web app's feedCache)
-    static FEED_CACHE: RefCell<Option<(String, Vec<discover::Shelf>, Vec<Rc<VecModel<Tile>>>)>> = const { RefCell::new(None) };
+    /// (one for each platform picked, and Everything: switching between them doesn't make them again)
+    static FEED_CACHE: RefCell<Vec<(String, Vec<discover::Shelf>, Vec<Rc<VecModel<Tile>>>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn feed_key(prefs: &serde_json::Value) -> String {
-    format!("{}|{}|{}|{}|{}", plat_on(prefs, "soundcloud"), plat_on(prefs, "spotify"), plat_on(prefs, "youtube"), catalog_on(prefs), discover::lang_of(prefs))
+    format!("{}|{}|{}|{}|{}|{}", plat_on(prefs, "soundcloud"), plat_on(prefs, "spotify"), plat_on(prefs, "youtube"), catalog_on(prefs), discover::lang_of(prefs), disc_plat(prefs))
+}
+
+/// The platforms Discover can be made from alone (its cards): each one set up and switched on
+fn disc_plats(prefs: &serde_json::Value) -> Vec<&'static str> {
+    discover::PLATS.iter().map(|p| p.0).filter(|p| match *p {
+        "soundcloud" => omnipulse_core::soundcloud::signed_in() && plat_on(prefs, "soundcloud"),
+        "spotify" => omnipulse_core::spotify::spotify_signed_in() && plat_on(prefs, "spotify"),
+        "youtube" => omnipulse_core::tools::ytdlp_path().is_some() && plat_on(prefs, "youtube"),
+        _ => catalog_on(prefs),
+    }).collect()
+}
+
+/// The platform picked for Discover ("" for all of them; one no longer set up counts as all)
+fn disc_plat(prefs: &serde_json::Value) -> &'static str {
+    let want = prefs["discoverPlat"].as_str().unwrap_or("");
+    disc_plats(prefs).into_iter().find(|p| *p == want).unwrap_or("")
+}
+
+/// Discover's cards and the line under its title, for the platform picked
+fn disc_paint(ui: &AppWindow, prefs: &serde_json::Value) {
+    let on = disc_plat(prefs);
+    let mut list = vec![DiscPlat { id: "".into(), name: "Everything".into(), line: "All your platforms, picked for you.".into(), on: on.is_empty() }];
+    for p in disc_plats(prefs) {
+        let (_, name, line) = discover::PLATS.iter().find(|x| x.0 == p).copied().unwrap_or(("", "", ""));
+        list.push(DiscPlat { id: p.into(), name: name.into(), line: line.into(), on: p == on });
+    }
+    // (only Everything to pick: no cards)
+    if list.len() < 2 { list.clear(); }
+    ui.set_disc_plats(ModelRc::from(Rc::new(VecModel::from(list))));
+    ui.set_disc_plat(on.into());
+    ui.set_page_sub(if on.is_empty() { "Mixes and stations made from what you typically like to listen to.".to_string() } else { format!("Picked for you from {} alone. Click Everything for all your platforms again.", discover::plat_name(on)) }.into());
 }
 
 /// What's typed in the bar, over the page's shelves (as the web app's pageFilterApply): each tile kept
@@ -1725,7 +1778,7 @@ fn page_find_shelves(shared: &Shared, q: &str) -> (usize, usize) {
 /// Discover: the feed made last time, if it's for the same platforms and language; else made afresh
 fn open_discover(shared: &Shared) {
     let key = feed_key(&shared.borrow().web.prefs);
-    let hit = FEED_CACHE.with(|c| c.borrow().as_ref().filter(|x| x.0 == key).map(|x| (x.1.clone(), x.2.clone())));
+    let hit = FEED_CACHE.with(|c| c.borrow().iter().find(|x| x.0 == key).map(|x| (x.1.clone(), x.2.clone())));
     let Some((shelves, models)) = hit else { return open_discover_fresh(shared) };
     let ui = shared.borrow().ui.upgrade().unwrap();
     {
@@ -1737,7 +1790,7 @@ fn open_discover(shared: &Shared) {
     ui.set_page("discover".into());
     ui.set_page_kind("discover".into());
     ui.set_page_title("Discover".into());
-    ui.set_page_sub("Mixes and stations made from what you typically like to listen to.".into());
+    disc_paint(&ui, &shared.borrow().web.prefs);
     ui.set_chips(ModelRc::default());
     let rows: Vec<Shelf> = shelves.iter().zip(&models).map(|(sh, m)| Shelf { title: sh.title.clone().into(), tiles: ModelRc::from(m.clone()), open: false, gone: false, shown: 0 }).collect();
     ui.set_shelves(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -1757,7 +1810,7 @@ fn open_discover_fresh(shared: &Shared) {
     ui.set_page("discover".into());
     ui.set_page_kind("discover".into());
     ui.set_page_title("Discover".into());
-    ui.set_page_sub("Mixes and stations made from what you typically like to listen to.".into());
+    disc_paint(&ui, &shared.borrow().web.prefs);
     ui.set_chips(ModelRc::default());
     ui.set_shelves(ModelRc::default());
     ui.set_status("Finding music for you...".into());
@@ -1774,13 +1827,17 @@ fn open_discover_fresh(shared: &Shared) {
         let a = shared.borrow();
         let (catalog, _, soundcloud) = discover_flags(&a.web.prefs);
         let plays = a.web.plays.iter().map(|p| (p.artist.clone(), p.art.clone(), p.genre.clone())).collect();
-        (discover::Input { library: a.library.clone(), favourites: a.web.favourites.clone(), plays, prefs: a.web.prefs.clone(), catalog, soundcloud }, a.rt.clone(), a.ui.clone(), a.token)
+        (discover::Input { library: a.library.clone(), favourites: a.web.favourites.clone(), plays, prefs: a.web.prefs.clone(), catalog, soundcloud, only: disc_plat(&a.web.prefs) }, a.rt.clone(), a.ui.clone(), a.token)
     };
     {
         let mut steps: Vec<(&'static str, &'static str)> = Vec::new();
-        if omnipulse_core::spotify::spotify_signed_in() { steps.push(("spotify", "Spotify")); }
-        if input.soundcloud { steps.push(("soundcloud", "SoundCloud")); }
-        if input.catalog { steps.push(("deezer", "Deezer")); }
+        if input.only.is_empty() {
+            if omnipulse_core::spotify::spotify_signed_in() { steps.push(("spotify", "Spotify")); }
+            if input.soundcloud { steps.push(("soundcloud", "SoundCloud")); }
+            if input.catalog { steps.push(("deezer", "Deezer")); }
+        } else {
+            steps.push((input.only, discover::plat_name(input.only)));
+        }
         loading::begin(&["discover"], &steps);
     }
     rt.spawn(async move {
@@ -1805,9 +1862,11 @@ fn open_discover_fresh(shared: &Shared) {
                 let models: Vec<Rc<VecModel<Tile>>> = shelves.iter().map(|sh| Rc::new(VecModel::from(sh.items.iter().map(|i| {
                     let (title, sub, _, plat) = i.tile();
                     // (a genre or subgenre: a coloured cover with its name, as the web app's: its colour from its name)
-                    let genre = matches!(i, discover::Item::Mix(m) if matches!(m.how, discover::How::Sub(_) | discover::How::Genre(_)));
+                    let genre = matches!(i, discover::Item::Mix(m) if matches!(m.how, discover::How::Sub(_) | discover::How::Genre(_) | discover::How::Blend(_)));
                     let hue = title.chars().fold(7u32, |h, c| (h * 31 + c as u32) % 360) as f32;
-                    let (c1, c2) = if genre { (look::hsl(hue, 0.7, 45.0).slint(), look::hsl((hue + 40.0) % 360.0, 0.6, 16.0).slint()) } else { Default::default() };
+                    // (a Blend's: two colours far apart, as two tastes)
+                    let (c1, c2) = if plat == "blend" { (look::hsl(hue, 0.75, 55.0).slint(), look::hsl((hue + 140.0) % 360.0, 0.7, 32.0).slint()) }
+                        else if genre { (look::hsl(hue, 0.7, 45.0).slint(), look::hsl((hue + 40.0) % 360.0, 0.6, 16.0).slint()) } else { Default::default() };
                     let (is_track, liked) = match i { discover::Item::Track(t) => (true, shared.borrow().library.iter().any(|x| x.key == t.key)), _ => (false, false) };
                     // (a song's: its menu, the same as anywhere else)
                     let row = match i { discover::Item::Track(t) => { let a = shared.borrow(); let m = marks_of(&a); row_menu(&a, &m, t, t.row(false)) }, _ => Row::default() };
@@ -1819,7 +1878,12 @@ fn open_discover_fresh(shared: &Shared) {
                 loading::end(&["discover"]);
                 shared.borrow_mut().shelves = shelves.iter().map(|sh| sh.items.iter().filter_map(|i| if let discover::Item::Track(t) = i { Some(t.clone()) } else { None }).collect()).collect();
                 let key = feed_key(&shared.borrow().web.prefs);
-                FEED_CACHE.with(|c| *c.borrow_mut() = Some((key, shelves.clone(), models.clone())));
+                FEED_CACHE.with(|c| {
+                    let mut c = c.borrow_mut();
+                    c.retain(|x| x.0 != key);
+                    c.push((key, shelves.clone(), models.clone()));
+                    if c.len() > 6 { c.remove(0); }
+                });
                 DISCOVER.with(|d| *d.borrow_mut() = shelves);
                 SHELF_MODELS.with(|m| *m.borrow_mut() = models);
             });
@@ -1951,6 +2015,7 @@ thread_local! {
 /// A mix's page refreshed: made again (for a subgenre's or a genre's, new music for its title)
 fn mix_refresh(shared: &Shared) {
     let Some(m) = OPEN_MIX.with(|o| o.borrow().clone()) else { return };
+    if let discover::How::Blend(code) = &m.how { return blend_open(shared, code, None); }
     let (liked, flags) = { let a = shared.borrow(); (track::Liked::of(&a.library), discover_flags(&a.web.prefs)) };
     let avoid: std::collections::HashSet<String> = shared.borrow().page_all.iter().map(|t| t.key.clone()).collect();
     let title = shared.borrow().ui.upgrade().map(|ui| ui.get_page_title().to_string()).unwrap_or_else(|| m.title.clone());
@@ -1969,6 +2034,278 @@ fn mix_refresh(shared: &Shared) {
     });
 }
 
+// ---------- Blends (crate::blend): one mix from your taste and your friends' ----------
+const DAY_MS: u64 = 86_400_000;
+
+fn blends_of(a: &App) -> Vec<serde_json::Value> {
+    a.web.prefs["blends"].as_array().cloned().unwrap_or_default()
+}
+
+fn blend_entry(a: &App, code: &str) -> Option<serde_json::Value> {
+    blends_of(a).into_iter().find(|b| b["code"].as_str() == Some(code))
+}
+
+/// Your Blends kept (Discover made again, with them)
+fn blends_keep(shared: &Shared, list: Vec<serde_json::Value>) {
+    pref_set(shared, "blends", serde_json::json!(list));
+    FEED_CACHE.with(|c| c.borrow_mut().clear());
+    paint_sides(&mut shared.borrow_mut());
+}
+
+fn blend_update(shared: &Shared, code: &str, change: impl FnOnce(&mut serde_json::Value)) {
+    let mut list = blends_of(&shared.borrow());
+    if let Some(b) = list.iter_mut().find(|b| b["code"].as_str() == Some(code)) { change(b); }
+    pref_set(shared, "blends", serde_json::json!(list));
+    paint_sides(&mut shared.borrow_mut());
+}
+
+/// Your taste as a Blend has it: your plays of the last year, stars and likes
+fn my_taste(a: &App) -> blend::Taste {
+    let now = now_ms();
+    let from = now.saturating_sub(365 * DAY_MS);
+    let mine: HashMap<&str, &Track> = a.library.iter().map(|t| (t.key.as_str(), t)).collect();
+    let plays: Vec<(Track, u64)> = a.web.plays.iter().filter(|p| p.ts >= from).filter_map(|p| {
+        let t = mine.get(p.id.as_str()).map(|t| (*t).clone()).or_else(|| play_track(a, p))?;
+        Some((t, p.ts))
+    }).collect();
+    let likes: Vec<Track> = a.library.iter().filter(|t| t.plat() != "local").cloned().collect();
+    blend::taste_of(&plays, &a.web.favourites, &likes, now)
+}
+
+fn blend_said(shared: &Shared, msg: String) {
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: blend said {msg:?}"); }
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(msg.into()); }
+}
+
+/// A Blend's link copied for you to send (the self-test only says it: your clipboard's left alone)
+fn blend_copy(link: &str) -> Result<(), String> {
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: blend link {link}"); return Ok(()); }
+    share::copy(link)
+}
+
+/// Start a Blend: named, made on your relay with you in it, its link copied for your friends
+fn blend_new(shared: &Shared) {
+    if blends_of(&shared.borrow()).len() >= 20 { return blend_said(shared, "You're in 20 Mixtapes already. Leave one to start another.".into()); }
+    let me = my_name(&shared.borrow());
+    ask_input(shared, "Start a Mixtape", "Give your Mixtape a name. Next, you'll get a link to send to your friends, and up to nine can join. Friends who don't use OmniPulse can be added from SoundCloud or Last.fm.", "Start", &format!("{me}'s Mixtape"), "Name", Vec::new(), move |s, name| {
+        let name = name.trim().chars().take(40).collect::<String>();
+        if name.is_empty() { return blend_said(s, "Not started: your Mixtape needs a name.".into()); }
+        let (taste, relay, rt, weak, me) = { let a = s.borrow(); (my_taste(&a), relay_of(&a), a.rt.clone(), a.ui.clone(), my_name(&a)) };
+        blend_said(s, "Starting your Mixtape...".into());
+        rt.spawn(async move {
+            let made = blend::create(&relay, &name, &me, &taste).await;
+            let _ = weak.upgrade_in_event_loop(move |_| SHARED.with(|x| {
+                let Some(shared) = x.borrow().clone() else { return };
+                match made {
+                    Ok(entry) => {
+                        let link = blend::link_of(&entry);
+                        let code = entry["code"].as_str().unwrap_or("").to_string();
+                        let mut list = blends_of(&shared.borrow());
+                        list.push(entry);
+                        blends_keep(&shared, list);
+                        let said = match blend_copy(&link) {
+                            Ok(()) => "Your Mixtape is started, and its invite link is copied. Send it to your friends.".to_string(),
+                            Err(_) => format!("Your Mixtape is started. Send your friends this link: {link}"),
+                        };
+                        blend_open(&shared, &code, Some(said));
+                    }
+                    Err(e) => blend_said(&shared, format!("Couldn't start the Mixtape: {e}")),
+                }
+            }));
+        });
+    });
+}
+
+/// A Blend opened: your part sent again (once a day), everyone's taste read, and its songs shown
+fn blend_open(shared: &Shared, code: &str, said: Option<String>) {
+    let Some(entry) = blend_entry(&shared.borrow(), code) else { return };
+    let (taste, me, rt, weak) = { let a = shared.borrow(); (my_taste(&a), my_name(&a), a.rt.clone(), a.ui.clone()) };
+    let name = entry["name"].as_str().unwrap_or("Mixtape").to_string();
+    let token = { let mut a = shared.borrow_mut(); a.token += 1; a.token };
+    OPEN_MIX.with(|o| *o.borrow_mut() = Some(discover::Mix { title: name.clone(), sub: String::new(), art: String::new(), plat: "blend", desc: String::new(), how: discover::How::Blend(code.to_string()) }));
+    blend_said(shared, format!("Putting {name} together..."));
+    let code = code.to_string();
+    rt.spawn(async move {
+        let now = now_ms();
+        let stale = now.saturating_sub(entry["tasteAt"].as_u64().unwrap_or(0)) > DAY_MS;
+        if stale { let _ = blend::change(&entry, "me", serde_json::json!({ "name": me, "taste": blend::taste_json(&taste) })).await; }
+        let got = blend::fetch(&entry).await;
+        let mut people: Vec<blend::Person> = Vec::new();
+        let mut missing: Vec<String> = Vec::new();
+        if let Ok(v) = &got {
+            for m in v["members"].as_array().into_iter().flatten() {
+                let mine = m["id"] == entry["id"];
+                people.push(blend::Person { name: m["name"].as_str().unwrap_or("Someone").to_string(), me: mine, taste: if mine { taste.clone() } else { blend::taste_from_json(&m["taste"]) } });
+            }
+            for o in v["outside"].as_array().into_iter().flatten() {
+                let (kind, r, shown) = (o["kind"].as_str().unwrap_or(""), o["ref"].as_str().unwrap_or(""), o["name"].as_str().unwrap_or("").to_string());
+                match blend::outside_taste(kind, r).await {
+                    Ok((n, t)) => people.push(blend::Person { name: if shown.is_empty() { n } else { shown }, me: false, taste: t }),
+                    Err(_) => missing.push(shown),
+                }
+            }
+        }
+        let pct = blend::match_percent(&people);
+        let list = blend::mix(&people, blend::length_for(people.len()), now / DAY_MS);
+        let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|x| {
+            let Some(shared) = x.borrow().clone() else { return };
+            if shared.borrow().token != token { return; }
+            let v = match got {
+                Ok(v) => v,
+                Err(e) => {
+                    // (gone from the relay: gone from your Blends too)
+                    if e.contains("isn't there") {
+                        let list: Vec<serde_json::Value> = blends_of(&shared.borrow()).into_iter().filter(|b| b["code"].as_str() != Some(code.as_str())).collect();
+                        blends_keep(&shared, list);
+                        return blend_said(&shared, format!("{name} isn't there any more: nobody had opened it for six months, or everyone left."));
+                    }
+                    return blend_said(&shared, format!("Couldn't open {name}: {e}"));
+                }
+            };
+            let name = v["name"].as_str().unwrap_or(&name).to_string();
+            let people_names: Vec<serde_json::Value> = v["people"].as_array().cloned().unwrap_or_default();
+            blend_update(&shared, &code, |b| {
+                b["name"] = serde_json::json!(name);
+                b["people"] = serde_json::json!(people_names);
+                if stale { b["tasteAt"] = serde_json::json!(now); }
+            });
+            let others: Vec<&str> = people.iter().filter(|p| !p.me).map(|p| p.name.as_str()).collect();
+            let sub = if others.is_empty() {
+                "Just you so far. Click Invite Friends to send them the link, or Add a Friend to add someone from SoundCloud or Last.fm.".to_string()
+            } else {
+                let mut names: Vec<&str> = vec!["You"];
+                names.extend(others.iter());
+                let last = names.pop().unwrap_or_default();
+                format!("{} and {last}: a {pct}% taste match. Songs you share come first, then each of you taking turns. It's made again each day.", names.join(", "))
+            };
+            show_tracks(&shared, "mix", &name, sub, list, false);
+            ui.set_blend_code(code.clone().into());
+            // (its row in the sidebar lit, as a playlist's)
+            ui.set_side_on(shared.borrow().side_rows.iter().position(|r| *r == SideRow::Blend(code.clone())).map_or(-1, |k| k as i32));
+            let mut msg = said.clone().unwrap_or_default();
+            if !missing.is_empty() { msg = format!("{}{}Couldn't read the taste of {} just now.", msg, if msg.is_empty() { "" } else { " " }, missing.join(", ")); }
+            blend_said(&shared, msg);
+        }));
+    });
+}
+
+/// A Blend page's buttons: Invite Friends, Add a Friend, Rename, Leave
+fn blend_act(shared: &Shared, act: &str) {
+    // (the title bar's Start a Blend)
+    if act == "new" { return blend_new(shared); }
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let code = ui.get_blend_code().to_string();
+    blend_act_on(shared, code, act);
+}
+
+/// The same, for a Blend by its code (one right-clicked in the sidebar)
+fn blend_act_on(shared: &Shared, code: String, act: &str) {
+    let Some(entry) = blend_entry(&shared.borrow(), &code) else { return };
+    let rt = shared.borrow().rt.clone();
+    match act {
+        "invite" => blend_said(shared, match blend_copy(&blend::link_of(&entry)) {
+            Ok(()) => "The invite link is copied. Send it to your friends: anyone with it can join, up to ten people in all.".into(),
+            Err(e) => e,
+        }),
+        "add" if entry["people"].as_array().map_or(0, |p| p.len()) >= blend::MAX_PEOPLE => blend_said(shared, "This Mixtape is full: it has ten people already.".into()),
+        "add" => ask_input(shared, "Add a Friend", "Paste the address of their SoundCloud profile, or type their Last.fm name. They don't need OmniPulse: their public likes or top songs go into the Mixtape.", "Add", "", "SoundCloud address or Last.fm name", Vec::new(), move |s, typed| {
+            let Some((kind, r)) = blend::friend_ref(&typed) else { return blend_said(s, "Not added: paste their SoundCloud profile's address, or type their Last.fm name.".into()) };
+            blend_said(s, "Looking them up...".into());
+            let weak = s.borrow().ui.clone();
+            rt.spawn(async move {
+                // (a bare name: Last.fm first, then SoundCloud)
+                let found = match kind {
+                    "" => match blend::outside_taste("lastfm", &r).await {
+                        Ok(x) => Ok(("lastfm", x.0)),
+                        // (not on Last.fm, or Last.fm not connected: SoundCloud's, else the reason Last.fm gave)
+                        Err(lf) => blend::outside_taste("soundcloud", &r).await.map(|x| ("soundcloud", x.0))
+                            .map_err(|_| if lf.contains("Connect it") { format!("{r} isn't on SoundCloud. {lf}") } else { format!("Neither Last.fm nor SoundCloud knows {r}.") }),
+                    },
+                    k => blend::outside_taste(k, &r).await.map(|x| (k, x.0)),
+                };
+                let done = match found {
+                    Ok((k, shown)) => blend::change(&entry, "outside", serde_json::json!({ "op": "add", "kind": k, "ref": r, "name": shown })).await.map(|_| shown),
+                    Err(e) => Err(e),
+                };
+                let _ = weak.upgrade_in_event_loop(move |_| SHARED.with(|x| {
+                    let Some(shared) = x.borrow().clone() else { return };
+                    match done {
+                        Ok(shown) => blend_open(&shared, &code, Some(format!("{shown} is in the Mixtape now."))),
+                        Err(e) => blend_said(&shared, format!("Not added: {e}")),
+                    }
+                }));
+            });
+        }),
+        "rename" => {
+            let now = entry["name"].as_str().unwrap_or("").to_string();
+            ask_input(shared, "Rename the Mixtape", "Type its new name. Everyone in it sees the new name.", "Rename", &now, "Name", Vec::new(), move |s, name| {
+                let name = name.trim().chars().take(40).collect::<String>();
+                if name.is_empty() { return; }
+                let weak = s.borrow().ui.clone();
+                rt.spawn(async move {
+                    let done = blend::change(&entry, "rename", serde_json::json!({ "name": name })).await;
+                    let _ = weak.upgrade_in_event_loop(move |_| SHARED.with(|x| {
+                        let Some(shared) = x.borrow().clone() else { return };
+                        match done {
+                            Ok(_) => { blend_update(&shared, &code, |b| b["name"] = serde_json::json!(name)); FEED_CACHE.with(|c| c.borrow_mut().clear()); blend_open(&shared, &code, None); }
+                            Err(e) => blend_said(&shared, format!("Couldn't rename it: {e}")),
+                        }
+                    }));
+                });
+            });
+        }
+        "leave" => ask(shared, "Leave This Mixtape?", "Your taste comes out of it for everyone, and it leaves your Discover. To come back, you'd need its link again.", "Leave", move |s| {
+            let weak = s.borrow().ui.clone();
+            rt.spawn(async move {
+                let done = blend::change(&entry, "leave", serde_json::json!({})).await;
+                let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|x| {
+                    let Some(shared) = x.borrow().clone() else { return };
+                    if let Err(e) = done { if !e.contains("isn't there") { return blend_said(&shared, format!("Couldn't leave it: {e}")); } }
+                    let list: Vec<serde_json::Value> = blends_of(&shared.borrow()).into_iter().filter(|b| b["code"].as_str() != Some(code.as_str())).collect();
+                    blends_keep(&shared, list);
+                    // (its page open: Discover instead)
+                    if ui.get_blend_code() == code.as_str() { ui.set_blend_code("".into()); open_page(&shared, "discover"); }
+                    blend_said(&shared, "You left the Mixtape.".into());
+                }));
+            });
+        }),
+        _ => {}
+    }
+}
+
+/// A Blend's invite (omnipulse://blend/<code>?k=<invite>&relay=<relay>): asked, then joined
+fn blend_join(shared: &Shared, link: &str) {
+    let rest = link.trim_start_matches("omnipulse://blend/");
+    let (code, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let code: String = code.trim_end_matches('/').to_string();
+    let get = |k: &str| query.split('&').find_map(|p| p.strip_prefix(&format!("{k}="))).map(sources::urldecode).unwrap_or_default();
+    let (invite, relay) = (get("k"), get("relay"));
+    let relay = if relay.starts_with("https://") || relay.starts_with("http://127.0.0.1") { relay.trim_end_matches('/').to_string() } else { relay_of(&shared.borrow()) };
+    if code.len() != 8 || invite.is_empty() { return blend_said(shared, "That Mixtape link isn't complete. Ask for it again.".into()); }
+    // (in it already: opened)
+    if blend_entry(&shared.borrow(), &code).is_some() { open_page(shared, "discover"); return blend_open(shared, &code, None); }
+    ask(shared, "Join the Mixtape?", "Your top artists and songs are shared with the people in it, so the Mixtape is made from all your tastes.", "Join", move |s| {
+        let (taste, me, rt, weak) = { let a = s.borrow(); (my_taste(&a), my_name(&a), a.rt.clone(), a.ui.clone()) };
+        blend_said(s, "Joining the Mixtape...".into());
+        rt.spawn(async move {
+            let joined = blend::join(&relay, &code, &invite, &me, &taste).await;
+            let _ = weak.upgrade_in_event_loop(move |_| SHARED.with(|x| {
+                let Some(shared) = x.borrow().clone() else { return };
+                match joined {
+                    Ok(entry) => {
+                        let name = entry["name"].as_str().unwrap_or("the Mixtape").to_string();
+                        let mut list = blends_of(&shared.borrow());
+                        list.push(entry);
+                        blends_keep(&shared, list);
+                        blend_open(&shared, &code, Some(format!("You're in {name}. It's in your Discover too.")));
+                    }
+                    Err(e) => blend_said(&shared, format!("Couldn't join the Mixtape: {e}")),
+                }
+            }));
+        });
+    });
+}
+
 /// A tile on Discover: a song plays (with the shelf's other songs after it); a mix or station opens as
 /// a page of its tracks
 fn discover_tile(shared: &Shared, sh: usize, k: usize) {
@@ -1979,7 +2316,11 @@ fn discover_tile(shared: &Shared, sh: usize, k: usize) {
             let i = list.iter().position(|x| x.key == t.key).unwrap_or(0);
             play_list(shared, list, i);
         }
-        discover::Item::Mix(m) => open_mix(shared, m),
+        discover::Item::Mix(m) => match &m.how {
+            discover::How::Blend(code) if code.is_empty() => blend_new(shared),
+            discover::How::Blend(code) => blend_open(shared, code, None),
+            _ => open_mix(shared, m),
+        },
     }
 }
 
@@ -1989,10 +2330,11 @@ fn open_mix(shared: &Shared, m: discover::Mix) {
         {
             let (liked, flags) = { let a = shared.borrow(); (track::Liked::of(&a.library), discover_flags(&a.web.prefs)) };
             if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Putting {} together...", m.title).into()); }
-            let title = if matches!(m.how, discover::How::Crew(_, true)) { format!("{} station", m.title) } else { m.title.clone() };
+            let title = if matches!(m.how, discover::How::Crew(_, true, _)) { format!("{} station", m.title) } else { m.title.clone() };
             let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
             let token = { let mut a = shared.borrow_mut(); a.token += 1; a.token };
             OPEN_MIX.with(|o| *o.borrow_mut() = Some(m.clone()));
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_blend_code("".into()); }
             rt.spawn(async move {
                 let list = discover::mix_tracks(&m, flags, &liked).await;
                 let sub = if list.is_empty() { "Nothing came back for this one: try again in a moment.".to_string() } else { m.desc.clone() };
@@ -3228,6 +3570,82 @@ fn thousands(n: u64) -> String {
     out
 }
 
+/// The link you gave a song to play from (prefs songLinks: its key → the link, with its title and artist)
+fn song_link_of(prefs: &serde_json::Value, key: &str) -> Option<String> {
+    prefs["songLinks"][key]["link"].as_str().filter(|l| !l.is_empty()).map(String::from)
+}
+
+/// A link you pasted, as the song it's for: SoundCloud (through your sign-in) or YouTube
+async fn link_track(link: &str) -> Result<Track, String> {
+    let link = link.trim();
+    if let Some(id) = yt_link_id(link) {
+        return Ok(Track { src: track::Src::YouTube(id.clone()), key: format!("yt:{id}"), title: "Untitled".into(), ..Default::default() });
+    }
+    if link.contains("soundcloud.com/") {
+        if !omnipulse_core::soundcloud::signed_in() { return Err("Sign in to SoundCloud first (Settings > Integrations). SoundCloud links play through your account.".into()); }
+        let v = omnipulse_core::soundcloud::api_get(format!("/resolve?url={}", sources::urlencode(link.split(['?', '#']).next().unwrap_or(link)))).await
+            .map_err(|_| "SoundCloud couldn't find that link. Check it opens the song in your browser.".to_string())?;
+        return Track::soundcloud(&v).ok_or_else(|| "That SoundCloud link isn't a song. Paste the link to the song itself.".to_string());
+    }
+    Err("Paste a SoundCloud or YouTube link to the song.".into())
+}
+
+/// A song that didn't play because it couldn't be found (not one that failed for a while, as when you're
+/// offline): kept, newest first, for Settings > Library > Missing Songs
+fn missing_note(shared: &Shared, t: &Track, why: &str) {
+    let w = why.to_lowercase();
+    if !["no version", "couldn't be found", "not found", "unavailable", "not available", "removed", "no source"].iter().any(|k| w.contains(k)) { return; }
+    let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
+    list.retain(|x| x["key"].as_str() != Some(t.key.as_str()));
+    list.insert(0, serde_json::json!({ "key": t.key, "title": t.title, "artist": t.artist }));
+    list.truncate(50);
+    pref_put(shared, "missingSongs", serde_json::json!(list));
+    paint_settings(&shared.borrow());
+}
+
+/// Play From a Link: you paste where the song is, and it plays from there from now on
+fn song_link_ask(shared: &Shared, key: String, title: String, artist: String) {
+    let now = song_link_of(&shared.borrow().web.prefs, &key).unwrap_or_default();
+    let text = format!("Paste a link to \"{title}\" on SoundCloud or YouTube, even if it's called something else there. It plays from that link from now on.");
+    ask_input(shared, "Play From a Link", &text, "Use This Link", &now, "Link", Vec::new(), move |s, link| {
+        let link = link.trim().to_string();
+        if link.is_empty() { return; }
+        let (rt, weak) = { let a = s.borrow(); (a.rt.clone(), a.ui.clone()) };
+        if let Some(ui) = weak.upgrade() { ui.set_status("Checking the link...".into()); }
+        rt.spawn(async move {
+            let found = link_track(&link).await;
+            let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|sh| {
+                let Some(shared) = sh.borrow().clone() else { return };
+                match found {
+                    Err(e) => ui.set_status(e.into()),
+                    Ok(_) => {
+                        let mut links = shared.borrow().web.prefs["songLinks"].as_object().cloned().unwrap_or_default();
+                        links.insert(key.clone(), serde_json::json!({ "link": link, "title": title, "artist": artist }));
+                        pref_put(&shared, "songLinks", serde_json::Value::Object(links));
+                        let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
+                        list.retain(|x| x["key"].as_str() != Some(key.as_str()));
+                        pref_put(&shared, "missingSongs", serde_json::json!(list));
+                        FAILED.with(|f| f.borrow_mut().remove(&key));
+                        playfrom::undecide(&key);
+                        paint_settings(&shared.borrow());
+                        ui.set_status(format!("\"{title}\" plays from your link from now on.").into());
+                    }
+                }
+            }));
+        });
+    });
+}
+
+/// A song's link taken away: it's looked for as usual again
+fn song_link_remove(shared: &Shared, key: &str) {
+    let mut links = shared.borrow().web.prefs["songLinks"].as_object().cloned().unwrap_or_default();
+    let Some(was) = links.remove(key) else { return };
+    pref_put(shared, "songLinks", serde_json::Value::Object(links));
+    playfrom::undecide(key);
+    paint_settings(&shared.borrow());
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("\"{}\" is looked for as usual again.", was["title"].as_str().unwrap_or("That song")).into()); }
+}
+
 fn track_act(shared: &Shared, t: &Track, act: &str) -> bool {
     match act {
         // (the player's platform badge: who put it there, or its artist)
@@ -3237,6 +3655,7 @@ fn track_act(shared: &Shared, t: &Track, act: &str) -> bool {
         "uploader" => go(shared, Place::ArtistNamed(t.uploader.clone())),
         "open" => { let _ = omnipulse_core::open_url(t.web_link()); }
         "prefs" => tp_open(shared, t),
+        "playlink" => song_link_ask(shared, t.key.clone(), t.title.clone(), t.artist.clone()),
         "cleared" => {
             let (prefs, note) = { let a = shared.borrow(); match streamsafe::menu_run(&a.web.prefs, t) { Some(x) => x, None => return true } };
             pref_put(shared, "streamCleared", prefs);
@@ -3487,7 +3906,9 @@ fn start(shared: &Shared) {
     rt.spawn(async move {
         // (Play From: a source above its own that has the song: that plays, the song as it is kept)
         let needs_other = plays_elsewhere(&t, mix_on_now);
-        let played_as = if mixed.is_none() { playfrom::find(&t, &pf_prefs, &locals, needs_other).await } else { playfrom::played_as(&t.key) };
+        // (a link you gave for it (Play From a Link): that plays it, ahead of the rest)
+        let linked = match song_link_of(&pf_prefs, &t.key) { Some(l) if mixed.is_none() => link_track(&l).await.ok(), _ => None };
+        let played_as = if linked.is_some() { linked } else if mixed.is_none() { playfrom::find(&t, &pf_prefs, &locals, needs_other).await } else { playfrom::played_as(&t.key) };
         // (its own source switched off in Play From and no source that's on has it: for now it plays from
         // its own anyway, saying so; not skipped)
         let own_off = mixed.is_none() && played_as.is_none() && playfrom::off(&pf_prefs).contains(&playfrom::source_of(&t));
@@ -3660,6 +4081,7 @@ fn start(shared: &Shared) {
                     // listening along: nothing here plays it, so a song of yours stands in for it
                     Err(_) if listening().is_some() && !STAND_IN.with(|x| x.borrow().is_some()) => stand_in(&shared, &t),
                     Err(e) if t.go_plus || matches!(t.src, track::Src::Catalog(_)) => {
+                        missing_note(&shared, &t, &e);
                         let what = if t.go_plus { "Go+ track" } else { "from MusicBrainz" };
                         ui.set_status(format!("Skipped \"{}\" ({what}): {e}.", t.title).into());
                         let s2 = shared.clone();
@@ -3684,6 +4106,7 @@ fn start(shared: &Shared) {
                     Err(e) => {
                         let run = START_FAILS.with(|f| { f.set(f.get() + 1); f.get() });
                         FAILED.with(|f| f.borrow_mut().insert(t.key.clone()));
+                        missing_note(&shared, &t, &e);
                         omnipulse_core::diag::note(&format!("couldn't play \"{}\": {e}", t.title));
                         // (YouTube paused, after it asked for its bot check: the next songs would fail too, so it
                         // stops here, saying when YouTube's back, instead of going through them)
@@ -4705,6 +5128,9 @@ thread_local! {
     static PRELOADED: RefCell<String> = const { RefCell::new(String::new()) };
     /// songs in a row that couldn't be played (skipped past, up to START_FAILS_MAX)
     static START_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    // (a recording's frame clock, in ms, and what moves by it: see OMNIPULSE_SELFTEST_FRAMES)
+    static FRAME_CLOCK: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    static FRAME_HOOKS: RefCell<Vec<Box<dyn FnMut(f32) -> bool>>> = RefCell::new(Vec::new());
     /// songs that didn't start since one last did: never moved up to play in another's place (two that
     /// fail would swap for ever)
     static FAILED: RefCell<std::collections::HashSet<String>> = RefCell::new(std::collections::HashSet::new());
@@ -7408,6 +7834,20 @@ fn paint_settings(a: &App) {
                 let more = on && panels::of_switch(key).is_some() && !(streamer && matches!(*key, "req" | "remoteOn"));
                 SetRow { cost: Default::default(), head: Default::default(), label: (*label).into(), note: (*note).into(), on, key: (*key).into(), sub: matches!(*key, "streamSafe" | "alertsOn"), more, button: Default::default() }
             }).collect();
+        // (Missing Songs: the songs that couldn't be found, and the ones you've given a link; head "missing")
+        if sec == "Library" {
+            let p = &a.web.prefs;
+            for m in p["missingSongs"].as_array().into_iter().flatten() {
+                let key = m["key"].as_str().unwrap_or_default();
+                if key.is_empty() || song_link_of(p, key).is_some() { continue; }
+                let name = format!("{} - {}", m["artist"].as_str().unwrap_or_default(), m["title"].as_str().unwrap_or_default());
+                list.push(SetRow { cost: Default::default(), head: "missing".into(), label: name.trim_start_matches(" - ").into(), note: "Couldn't be found to play. If you know where it is, paste the link.".into(), on: false, key: format!("missing:{key}").into(), sub: false, more: false, button: "Paste a Link".into() });
+            }
+            for (key, l) in p["songLinks"].as_object().into_iter().flatten() {
+                let name = format!("{} - {}", l["artist"].as_str().unwrap_or_default(), l["title"].as_str().unwrap_or_default());
+                list.push(SetRow { cost: Default::default(), head: "missing".into(), label: name.trim_start_matches(" - ").into(), note: format!("Plays from {}", l["link"].as_str().unwrap_or_default()).into(), on: false, key: format!("linked:{key}").into(), sub: false, more: false, button: "Remove Link".into() });
+            }
+        }
         // Lyrics: where they come from, and in which order (its own page, as the web app's)
         if sec == "Integrations" {
             list.push(SetRow { cost: Default::default(), head: Default::default(), label: "Lyrics".into(), note: "Where lyrics come from, and in which order.".into(), on: false, key: "lyricsSources".into(), sub: false, more: false, button: "Sources".into() });
@@ -8554,9 +8994,10 @@ fn settings_close(shared: &Shared) {
 struct SetFound { path: String, label: String, note: String, cat: String, panel: String, key: String, toggle: bool }
 
 /// The settings drawn by hand (not from SET_ROWS): their category, name and description
-const SET_HAND: [(&str, &str, &str); 27] = [
+const SET_HAND: [(&str, &str, &str); 28] = [
     ("About", "Updates", "Checks for a newer version a little after it starts, and installs it."),
     ("About", "Bugs and Ideas", "Report a bug or suggest a feature, to the developer."),
+    ("About", "Send Crash Logs", "Off until you turn it on. After a crash or a freeze, sends the developer what went wrong."),
     ("About", "Run Setup Again", "The steps from when OmniPulse first opened."),
     ("About", "Support OmniPulse", "Say thanks with a coffee on Ko-fi."),
     ("App & Look", "Theme", "Light to dark."),
@@ -10724,7 +11165,7 @@ fn library_load(shared: &Shared) {
                     if let Some(t) = cur { paint_marks(&ui, &t); push_out(&shared, false); }
                     // (Discover made before your likes came in: made from next to nothing, so made again with them,
                     // at once if it's open)
-                    FEED_CACHE.with(|c| *c.borrow_mut() = None);
+                    FEED_CACHE.with(|c| c.borrow_mut().clear());
                     if shared.borrow().page == "discover" { open_discover_fresh(&shared); }
                     // (playlists on this PC stay here: nothing's kept in step by itself; Export puts them on the platforms)
                     // (where you left off last time, once: unless you've gone somewhere since it started)
@@ -11823,7 +12264,8 @@ fn dragged(a: &App, data: &slint::DataTransfer) -> Option<Dragged> {
         return Some(Dragged::Tracks(many));
     }
     let i = text.strip_prefix("p:")?.parse::<usize>().ok()?;
-    a.side_map.get(i).copied().map(Dragged::List)
+    // (a Blend dragged: only to a new place in the order)
+    match a.side_rows.get(i)? { SideRow::List(at) => Some(Dragged::List(*at)), SideRow::Blend(_) => None }
 }
 
 /// The playlist a drop target is (its place in a.playlists)
@@ -11832,7 +12274,7 @@ fn drop_list(a: &App, target: &str) -> Option<usize> {
         return match &a.here { Some(Place::Playlist(id)) => a.playlists.iter().position(|p| &p.id == id), _ => None };
     }
     let i = target.strip_prefix("side:")?.parse::<usize>().ok()?;
-    a.side_map.get(i).copied()
+    match a.side_rows.get(i)? { SideRow::List(at) => Some(*at), SideRow::Blend(_) => None }
 }
 
 fn drop_ok(a: &App, target: &str, what: &Dragged) -> bool {
@@ -12072,7 +12514,7 @@ fn pl_row_action(shared: &Shared, act: &str, t: Track) {
 fn side_move(shared: &Shared, from: usize, to: usize) {
     let (mut ids, pinned) = {
         let a = shared.borrow();
-        let ids: Vec<String> = a.side_map.iter().map(|&i| mirror::side_id(a.playlists[i].plat, &a.playlists[i].id)).collect();
+        let ids: Vec<String> = a.side_rows.iter().map(|r| r.id(&a)).collect();
         let pinned: Vec<String> = a.web.prefs["sidePinned"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         (ids, pinned)
     };
@@ -12087,18 +12529,31 @@ fn side_move(shared: &Shared, from: usize, to: usize) {
     paint_sides(&mut shared.borrow_mut());
 }
 
+/// A sidebar row pinned to the top, or not: the last pinned, below those pinned before it
+fn side_pin(shared: &Shared, id: String, title: &str) {
+    let mut pinned: Vec<String> = shared.borrow().web.prefs["sidePinned"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    let now = if let Some(k) = pinned.iter().position(|x| *x == id) { pinned.remove(k); false } else { pinned.push(id); true };
+    pref_put(shared, "sidePinned", serde_json::json!(pinned));
+    paint_sides(&mut shared.borrow_mut());
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(if now { format!("{title} pinned to the top.") } else { format!("{title} unpinned.") }.into()); }
+}
+
+/// A sidebar row that's a Blend: its code
+fn side_blend(a: &App, i: usize) -> Option<String> {
+    match a.side_rows.get(i)? { SideRow::Blend(c) => Some(c.clone()), SideRow::List(_) => None }
+}
+
 fn side_action(shared: &Shared, i: usize, act: &str) {
-    let Some(p) = shared.borrow().side_map.get(i).and_then(|&at| shared.borrow().playlists.get(at).cloned()) else { return };
-    // (pinned to the top, or not: the last pinned, below those pinned before it)
-    if act == "pin" {
-        let id = mirror::side_id(p.plat, &p.id);
-        let mut pinned: Vec<String> = shared.borrow().web.prefs["sidePinned"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-        let now = if let Some(k) = pinned.iter().position(|x| *x == id) { pinned.remove(k); false } else { pinned.push(id); true };
-        pref_put(shared, "sidePinned", serde_json::json!(pinned));
-        paint_sides(&mut shared.borrow_mut());
-        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(if now { format!("{} pinned to the top.", p.title) } else { format!("{} unpinned.", p.title) }.into()); }
+    let blend = side_blend(&shared.borrow(), i);
+    if let Some(code) = blend {
+        if act == "open" { return blend_open(shared, &code, None); }
+        if act == "pin" { let name = blend_entry(&shared.borrow(), &code).and_then(|b| b["name"].as_str().map(String::from)).unwrap_or_default(); return side_pin(shared, format!("blend:{code}"), &name); }
+        if let Some(a) = act.strip_prefix("blend:") { return blend_act_on(shared, code, a); }
         return;
     }
+    let at = match shared.borrow().side_rows.get(i) { Some(SideRow::List(at)) => *at, _ => return };
+    let Some(p) = shared.borrow().playlists.get(at).cloned() else { return };
+    if act == "pin" { return side_pin(shared, mirror::side_id(p.plat, &p.id), &p.title); }
     if act == "share" {
         return share_playlist(shared, p);
     }
@@ -12182,7 +12637,9 @@ fn pl_delete(shared: &Shared, p: sources::Playlist) {
     if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("Playlist deleted.".into()); }
 }
 
-// ---------- after a crash or a freeze: the log offered to the developer ----------
+// ---------- after a crash or a freeze: the log sent to the developer, only if you've turned that on ----------
+// (Settings > About > Send Crash Logs: the "sendCrashLogs" pref, off unless it's been turned on. Off: nothing
+// is sent and nothing's asked; the status only says it closed badly, and where the switch is)
 
 /// The marker that says OmniPulse is running: made as it starts, taken away as it closes. Still there as it
 /// starts again: last time it crashed, or froze and was ended from Task Manager
@@ -12191,8 +12648,29 @@ fn crash_marker(on: bool) {
     if on { let _ = std::fs::write(f, std::process::id().to_string()); } else { let _ = std::fs::remove_file(f); }
 }
 
-/// Last time ended badly (the marker left behind, or the crash log grown since it was last looked at): asked,
-/// once, whether to send what went wrong. Then the marker's made for this time
+/// What's done about last time's ending
+#[derive(Debug, PartialEq)]
+enum CrashPlan {
+    /// it ended as it should
+    Nothing,
+    /// it ended badly, and Send Crash Logs is on: what went wrong is sent
+    Send,
+    /// it ended badly, and Send Crash Logs is off (as it is until it's turned on): only said, nothing sent
+    Say,
+}
+
+/// (`unclean`: the running marker was left behind; `fresh`: what the crash log has gained since it was last
+/// looked at; `opted_in`: Send Crash Logs)
+fn crash_plan(unclean: bool, fresh: &str, opted_in: bool) -> CrashPlan {
+    if !unclean && fresh.trim().is_empty() { CrashPlan::Nothing } else if opted_in { CrashPlan::Send } else { CrashPlan::Say }
+}
+
+/// Whether Send Crash Logs is on: only when the pref is there and true (nothing saved, or anything else: off)
+fn crash_opted_in(prefs: &serde_json::Value) -> bool { prefs["sendCrashLogs"].as_bool() == Some(true) }
+
+/// Last time ended badly (the marker left behind, or the crash log grown since it was last looked at): what
+/// went wrong is sent, once, if Send Crash Logs is on; if it's off, it's only said. Then the marker's made for
+/// this time. (The crash log's length is noted either way: turning the switch on later sends nothing from before)
 fn crash_check(shared: &Shared) {
     if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { return; }
     let Ok(dir) = omnipulse_core::data_dir() else { return };
@@ -12203,7 +12681,15 @@ fn crash_check(shared: &Shared) {
     let seen: usize = std::fs::read_to_string(&seen_file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let fresh = if log.len() > seen { log.get(seen..).unwrap_or("").to_string() } else { String::new() };
     let _ = std::fs::write(&seen_file, log.len().to_string());
-    if !unclean && fresh.trim().is_empty() { return; }
+    let opted_in = crash_opted_in(&shared.borrow().web.prefs);
+    match crash_plan(unclean, &fresh, opted_in) {
+        CrashPlan::Nothing => return,
+        CrashPlan::Say => {
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("OmniPulse closed unexpectedly last time. Nothing was sent. To send crash logs to the developer, turn on Send Crash Logs in Settings > About.".into()); }
+            return;
+        }
+        CrashPlan::Send => {}
+    }
     // (what's sent: the crash's own entry, or, for a freeze, that it was closed without closing; and the last
     // few lines of the app's own log, anything like a sign-in taken out)
     let diag = std::fs::read_to_string(dir.join("diag.log")).unwrap_or_default();
@@ -12212,16 +12698,16 @@ fn crash_check(shared: &Shared) {
     let tail = secret.replace_all(&tail.join("\n"), "$1<hidden>").to_string();
     let what = if fresh.trim().is_empty() { "It was closed without closing normally (a freeze ended from Task Manager, or a crash with no log).".to_string() } else { fresh.chars().rev().take(4500).collect::<Vec<_>>().into_iter().rev().collect() };
     let text = format!("{what}\n\n---- the last lines of diag.log\n{tail}");
-    ask(shared, "OmniPulse Closed Unexpectedly", "Last time, OmniPulse stopped responding or closed by itself. Would you like to send its crash log to the developer, so it can be fixed? It has what went wrong inside the app, its last log lines, and your OmniPulse and Windows versions. Sign-ins are never in it.", "Send It", move |s| crash_send(s, text));
+    crash_send(shared, text);
 }
 
 fn crash_send(shared: &Shared, text: String) {
     let (dir, rt, weak) = { let a = shared.borrow(); (omnipulse_core::data_dir().ok().map(|d| d.join("state")), a.rt.clone(), a.ui.clone()) };
     let Some(dir) = dir else { return };
-    let body = serde_json::json!({ "install": install_id(&dir), "kind": "bug", "title": "Crash report", "text": text.chars().take(7900).collect::<String>(), "contact": "", "version": env!("CARGO_PKG_VERSION"), "os": windows_version(), "extra": "sent from the crash prompt" });
+    let body = serde_json::json!({ "install": install_id(&dir), "kind": "bug", "title": "Crash report", "text": text.chars().take(7900).collect::<String>(), "contact": "", "version": env!("CARGO_PKG_VERSION"), "os": windows_version(), "extra": "sent by itself: Send Crash Logs is on" });
     rt.spawn(async move {
         let ok = reqwest::Client::new().post(format!("{}/api/reports", share::RELAY_URL)).json(&body).timeout(std::time::Duration::from_secs(20)).send().await.is_ok_and(|r| r.status().is_success());
-        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(if ok { "Crash log sent. Thank you: that helps fix it." } else { "Couldn't send the crash log (are you online?). You can describe it in Settings > About > Report a Bug." }.into()));
+        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(if ok { "OmniPulse closed unexpectedly last time. Its crash log was sent to the developer. You can turn this off in Settings > About." } else { "Couldn't send the crash log (are you online?). You can describe it in Settings > About > Report a Bug." }.into()));
     });
 }
 
@@ -12350,10 +12836,13 @@ fn sl_import_apply(shared: &Shared, list: Vec<slimport::One>, files: Vec<(&'stat
     pf_paint(shared);
 }
 
+thread_local! { /// (the self-test's next typed answer: "answer:<text>")
+    static ST_ANSWER: RefCell<Option<String>> = const { RefCell::new(None) }; }
+
 /// Asks for a name (a box to type it in, filled with `now`, and ones there are to pick from); OK gives `then`
 /// what's typed. The self-test takes what's filled in.
 fn ask_input(shared: &Shared, title: &str, text: &str, ok: &str, now: &str, hint: &str, options: Vec<String>, then: impl FnOnce(&Shared, String) + 'static) {
-    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { return then(shared, now.to_string()); }
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { let typed = ST_ANSWER.with(|a| a.borrow_mut().take()); return then(shared, typed.unwrap_or_else(|| now.to_string())); }
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     ui.set_ask_input(now.into());
     ui.set_ask_input_hint(hint.into());
@@ -13326,6 +13815,7 @@ fn skip_press(shared: &Shared, d: i32) {
 /// An omnipulse:// link (the app started with it, or handed it by a second one): a collaborative
 /// playlist's invite joins it; a Jam's or a Listen Along's joins that
 fn open_link(shared: &Shared, link: &str) {
+    if link.starts_with("omnipulse://blend/") { return blend_join(shared, link); }
     if let Some((code, relay, e)) = together::parse_playlist_link(link, &relay_of(&shared.borrow())) {
         if !e.is_empty() { return collab_join(shared, code, relay, e); }
     }
@@ -15198,6 +15688,7 @@ fn apply_look(shared: &Shared) {
     ui.set_anim_on(anim);
     ui.set_close_to_tray(min_to_tray(prefs));
     ui.set_taskbar_widget(prefs["taskbarWidget"].as_bool() == Some(true));
+    ui.set_send_crash_logs(crash_opted_in(prefs));
     ui.set_widget_progress(prefs["widgetProgress"].as_bool() != Some(false));
     ui.set_widget_viz(prefs["widgetViz"].as_bool() == Some(true));
     ui.set_widget_big_art(prefs["widgetBigArt"].as_bool() != Some(false));
@@ -15391,7 +15882,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let shared: Shared = Rc::new(RefCell::new(App {
         rt: rt.handle().clone(), engine: engine.clone(), ui: ui.as_weak(), rows, qrows, lyric_lines,
         library: Vec::new(), playlists: Vec::new(), web: webstate::load(), page: "library".into(),
-        page_all: Vec::new(), page_tracks: Vec::new(), chip: 0, shelves: Vec::new(), queue: queue::Queue::default(), panel_map: Vec::new(), side_map: Vec::new(),
+        page_all: Vec::new(), page_tracks: Vec::new(), chip: 0, shelves: Vec::new(), queue: queue::Queue::default(), panel_map: Vec::new(), side_map: Vec::new(), side_rows: Vec::new(),
         here: None, history: Vec::new(), artists: None, fav_only: false, page_query: String::new(), picked: Default::default(), pick_anchor: None, shuffle_on: false, shuffle_backup: None, repeat: "off".into(), closest: None,
         autoplay: true, ap_busy: false, ap_then_play: false, ap_failed: None, resume_ms: None, resume_key: String::new(), loaded: false, accent: ("#8e9bff".into(), "#8e9bff".into()), started_secs: 0, token: 0,
         lyrics: Vec::new(), heard: (String::new(), 0.0, false), last_pos: 0, xpl: xpl::load(), naming: None,
@@ -15410,7 +15901,7 @@ fn main() -> Result<(), slint::PlatformError> {
         omnipulse_core::plugins::install_bundled(&dir);
     }
     plugins_start(&shared);
-    // (last time crashed or froze: asked, a few seconds in, whether to send its log)
+    // (last time crashed or froze: a few seconds in, its log is sent if Send Crash Logs is on; if not, only said)
     {
         let s = shared.clone();
         slint::Timer::single_shot(std::time::Duration::from_secs(4), move || crash_check(&s));
@@ -15962,6 +16453,11 @@ fn main() -> Result<(), slint::PlatformError> {
             return pf_open(&s, id);
         }
         if key == "playFromOpen" { return panel_open(&s, "playfrom"); }
+        if let Some(k) = key.strip_prefix("missing:") {
+            let m = s.borrow().web.prefs["missingSongs"].as_array().into_iter().flatten().find(|x| x["key"].as_str() == Some(k)).cloned().unwrap_or_default();
+            return song_link_ask(&s, k.to_string(), m["title"].as_str().unwrap_or_default().to_string(), m["artist"].as_str().unwrap_or_default().to_string());
+        }
+        if let Some(k) = key.strip_prefix("linked:") { return song_link_remove(&s, k); }
         if let Some(name) = panels::of_switch(&key) { panel_open(&s, name); }
     });
     let s = shared.clone();
@@ -16167,6 +16663,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if !r.open_label.is_empty() { items.push((r.open_label.to_string(), "open".into())); }
             for (plat, _) in share::links(&t) { items.push((format!("Copy {} Link", share::name(plat)), format!("link:{plat}"))); }
             items.push(("Track Preferences...".into(), "prefs".into()));
+            items.push(("Play From a Link...".into(), "playlink".into()));
         }
         MORE_ACTS.with(|m| *m.borrow_mut() = items.iter().map(|x| x.1.clone()).collect());
         ui.set_more_items(ModelRc::from(Rc::new(VecModel::from(items.into_iter().map(|x| slint::SharedString::from(x.0)).collect::<Vec<_>>()))));
@@ -16238,7 +16735,9 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     let s = shared.clone();
     ui.on_side(move |i| {
-        let at = s.borrow().side_map.get(i as usize).copied();
+        let blend = side_blend(&s.borrow(), i.max(0) as usize);
+        if let Some(code) = blend { return blend_open(&s, &code, None); }
+        let at = match s.borrow().side_rows.get(i as usize) { Some(SideRow::List(at)) => Some(*at), _ => None };
         let id = at.and_then(|at| s.borrow().playlists.get(at).map(|p| p.id.clone()));
         if let Some(id) = id { go(&s, Place::Playlist(id)); }
     });
@@ -16315,7 +16814,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_title_rename({ let s = shared.clone(); move || name_ask(&s, Naming::AppName) });
     ui.on_title_signin({ let s = shared.clone(); move || { let i = ACCOUNTS.iter().position(|a| a.0 == "soundcloud").unwrap_or(0); account_act(&s, i); } });
     ui.on_page_pl({ let s = shared.clone(); move |act| {
-        let side = { let a = s.borrow(); match &a.here { Some(Place::Playlist(id)) => a.side_map.iter().position(|&k| a.playlists.get(k).is_some_and(|p| &p.id == id)), _ => None } };
+        let side = { let a = s.borrow(); match &a.here { Some(Place::Playlist(id)) => a.side_rows.iter().position(|r| matches!(r, SideRow::List(k) if a.playlists.get(*k).is_some_and(|p| &p.id == id))), _ => None } };
         if let Some(i) = side { side_action(&s, i, &act); }
     } });
     ui.on_artist_act({ let s = shared.clone(); move |i, act| artist_act(&s, i.max(0) as usize, &act) });
@@ -16489,11 +16988,21 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     let s = shared.clone();
     ui.on_taste_pick(move || taste_open(&s, 1));
-    // Discover's language: the next one, and Discover made again in it
-    let s = shared.clone();
     // (the GPU visualiser's scenes, for OBS's /vis: as WebGL2 runs them)
     if let Ok(mut v) = omnipulse_core::widget::VIS.lock() { v.scenes = omnipulse_vis::webgl_json(); }
     ui.set_lang_options(ModelRc::from(Rc::new(VecModel::from(lang::CHOICES.iter().map(|(_, l)| slint::SharedString::from(*l)).collect::<Vec<_>>()))));
+    let s = shared.clone();
+    ui.on_blend_act(move |a| blend_act(&s, &a));
+    let s = shared.clone();
+    // Discover's platform picked (one of its cards): its own feed, kept as Everything's is
+    ui.on_disc_plat_pick(move |id| {
+        let id = id.to_string();
+        if disc_plat(&s.borrow().web.prefs) == id { return; }
+        pref_set(&s, "discoverPlat", serde_json::json!(id));
+        open_discover(&s);
+    });
+    // Discover's language: the next one, and Discover made again in it
+    let s = shared.clone();
     ui.on_lang_pick(move |k| {
         let next = {
             let mut a = s.borrow_mut();
@@ -16867,10 +17376,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 });
             }
+            // (each frame on a steady clock of its own, 1/fps apart, whatever the picture took to make: the steps
+            // that move things (glide) move by that clock, just before the picture, so motion is even frame to
+            // frame. frames/clock.txt pairs each frame's time with the real time it was taken, for cutting)
             let (weak, t0) = (ui.as_weak(), std::time::Instant::now());
+            let clock = std::sync::Arc::new(std::sync::Mutex::new(std::fs::File::create(fdir.join("clock.txt")).ok()));
+            let mut n = 0u64;
+            FRAME_CLOCK.with(|c| c.set(Some(0.0)));
             let ft: &'static slint::Timer = Box::leak(Box::new(slint::Timer::default()));
             ft.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(1000 / fps), move || {
-                if let Some(ui) = weak.upgrade() { if let Ok(shot) = ui.window().take_snapshot() { let _ = tx.send((t0.elapsed().as_millis(), shot.width(), shot.height(), shot.as_bytes().to_vec())); } }
+                n += 1;
+                let vt = n as f32 * 1000.0 / fps as f32;
+                FRAME_CLOCK.with(|c| c.set(Some(vt)));
+                let hooks: Vec<Box<dyn FnMut(f32) -> bool>> = FRAME_HOOKS.with(|h| std::mem::take(&mut *h.borrow_mut()));
+                let kept: Vec<Box<dyn FnMut(f32) -> bool>> = hooks.into_iter().filter_map(|mut f| if f(vt) { Some(f) } else { None }).collect();
+                FRAME_HOOKS.with(|h| { let mut h = h.borrow_mut(); let added = std::mem::take(&mut *h); *h = kept; h.extend(added); });
+                if let Some(ui) = weak.upgrade() { if let Ok(shot) = ui.window().take_snapshot() {
+                    if let Some(f) = clock.lock().unwrap().as_mut() { use std::io::Write; let _ = writeln!(f, "{} {}", vt as u128, t0.elapsed().as_millis()); }
+                    let _ = tx.send((vt as u128, shot.width(), shot.height(), shot.as_bytes().to_vec()));
+                } }
             });
         }
         let t = slint::Timer::default();
@@ -16894,6 +17418,8 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("scpl") { vec![(9, "play"), (14, "scplaylists"), (20, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("np") { vec![(9, "play"), (14, "now"), (18, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("versions") { vec![(9, "play"), (10, "artistnamed"), (30, "vopen"), (31, "listdown"), (32, "artistalbums"), (45, "end")] }
+            // (OMNIPULSE_SELFTEST_PLAN=discplat: Discover's platform cards, each picked in turn)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("discplat") { vec![(9, "nav:discover"), (30, "discshelves"), (31, "discplat:soundcloud"), (55, "discshelves"), (56, "disctile:1:0"), (75, "pagecount"), (76, "nav:discover"), (78, "disctile:5:0"), (95, "pagecount"), (96, "nav:discover"), (97, "discplat:youtube"), (120, "discshelves"), (121, "disctile:0:0"), (140, "pagecount"), (141, "nav:discover"), (143, "disctile:3:0"), (160, "pagecount"), (161, "discplat:"), (164, "discshelves"), (165, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("artistrow") { vec![(9, "play"), (10, "artistnamed"), (20, "list"), (21, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("rhythm") { vec![(9, "play"), (100, "rhythm"), (101, "end")] }
             // (OMNIPULSE_SELFTEST_PLAN=dnd: a Library track dragged onto the queue; what the sidebar would take,
@@ -17075,12 +17601,25 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.invoke_look_changed("tintStrength".into(), 2.0);
                 }
                 // the queue down to what's playing, so autoplay has to add some
+                // (Autoplay switched off, and nothing left after what's playing: a queue running low, for "autoplay")
+                "apoff" => {
+                    {
+                        let mut a = s.borrow_mut();
+                        let keep = a.queue.qi.map_or(0, |i| i + 1);
+                        a.queue.items.truncate(keep);
+                    }
+                    ui.set_autoplay(false);
+                    ui.invoke_autoplay_changed(false);
+                }
                 "autoplay" => {
                     {
                         let mut a = s.borrow_mut();
                         let keep = a.queue.qi.map_or(0, |i| i + 1);
                         a.queue.items.truncate(keep);
                     }
+                    // (its switch on, as a click on it)
+                    ui.set_autoplay(true);
+                    ui.invoke_autoplay_changed(true);
                     autoplay_fill(&s, false);
                     ui.set_queue_open(true);
                 }
@@ -17146,6 +17685,18 @@ fn main() -> Result<(), slint::PlatformError> {
                     let v: Vec<f32> = w[6..].split(':').filter_map(|x| x.parse().ok()).collect();
                     if v.len() == 2 {
                         let (px, ms, weak, t0) = (v[0], v[1].max(16.0), ui.as_weak(), std::time::Instant::now());
+                        // (a recording's frames: moved by their own clock, a step a frame; see OMNIPULSE_SELFTEST_FRAMES)
+                        if let Some(v0) = FRAME_CLOCK.with(|c| c.get()) {
+                            let mut done = 0.0f32;
+                            let weak = weak.clone();
+                            FRAME_HOOKS.with(|h| h.borrow_mut().push(Box::new(move |vt: f32| {
+                                let x = ((vt - v0) / ms).clamp(0.0, 1.0);
+                                let at = px * (x * x * (3.0 - 2.0 * x));
+                                if let Some(ui) = weak.upgrade() { ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(700.0, 450.0), delta_x: 0.0, delta_y: -(at - done) }); }
+                                done = at;
+                                x < 1.0
+                            })));
+                        } else {
                         let gt: &'static slint::Timer = Box::leak(Box::new(slint::Timer::default()));
                         let mut done = 0.0f32;
                         gt.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), move || {
@@ -17156,6 +17707,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             done = at;
                             if x >= 1.0 { gt.stop(); }
                         });
+                        }
                     }
                 }
                 // (type:<words>: typed into the search bar a letter at a time, then searched)
@@ -17215,6 +17767,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 // (a setting, for this run only: prefset:key=value)
                 w if w.starts_with("prefset:") => {
                     if let Some((k, v)) = w[8..].split_once('=') { if let Some(o) = s.borrow_mut().web.prefs.as_object_mut() { o.insert(k.into(), serde_json::from_str(v).unwrap_or_else(|_| serde_json::json!(v))); } }
+                    paint_settings(&s.borrow());
                 }
                 // (the look drawn again, after a prefset: a theme or a player style tried)
                 "look" => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { apply_look(&sh); sound_paint(&sh.borrow()); } }
@@ -17236,6 +17789,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 // (a plugin's own page, like the Suite's)
                 w if w.starts_with("plug:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { pf_open(&sh, &w[5..]); } }
                 w if w.starts_with("botact:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { bot_act(&sh, &w[7..]); } }
+                // (a song request from chat, as a viewer's !sr: "request:<viewer>:<song>")
+                w if w.starts_with("request:") => {
+                    if let (Some(sh), Some((who, q))) = (SHARED.with(|x| x.borrow().clone()), w[8..].split_once(':')) {
+                        song_request(&sh, std::sync::Arc::new(|v: serde_json::Value| eprintln!("selftest: request: {}", v["message"].as_str().unwrap_or_default())), q.to_string(), who.to_string(), false);
+                    }
+                }
                 // (a panel's setting changed by its key, unsaved, as a click there does; "@id" picks that option)
                 w if w.starts_with("pfkey:") => {
                     if let (Some(sh), Some((k, v))) = (SHARED.with(|x| x.borrow().clone()), w[6..].split_once('=')) {
@@ -17247,6 +17806,40 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 w if w.starts_with("cat:") => { ui.set_set_cat(w[4..].into()); }
+                // (Discover's platform card picked: "discplat:soundcloud", "discplat:" for Everything)
+                w if w.starts_with("discplat:") => {
+                    ui.invoke_disc_plat_pick(w[9..].into());
+                    println!("selftest: discover cards {:?}, picked \"{}\"", ui.get_disc_plats().iter().map(|c| (c.id.to_string(), c.on)).collect::<Vec<_>>(), ui.get_disc_plat());
+                }
+                // (a Discover tile opened: "disctile:<shelf>:<tile>"; then what its page has)
+                w if w.starts_with("disctile:") => {
+                    let mut it = w[9..].split(':').filter_map(|x| x.parse::<i32>().ok());
+                    if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                        let name = ui.get_shelves().row_data(a as usize).and_then(|s| s.tiles.row_data(b as usize).map(|t| format!("{}: {}", s.title, t.title))).unwrap_or_default();
+                        println!("selftest: opening {name}");
+                        ui.invoke_tile(a, b);
+                    }
+                }
+                "pagecount" => {
+                    let a = s.borrow();
+                    println!("selftest: page {} \"{}\": {} tracks, first {:?}", a.page, ui.get_page_title(), a.page_all.len(), a.page_all.iter().take(3).map(|t| format!("{} - {} ({})", t.artist, t.title, t.plat())).collect::<Vec<_>>());
+                }
+                // (Blends: one started, the n-th of yours opened, a Blend page's button, the next typed answer)
+                "blendnew" => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { blend_new(&sh); } }
+                // (the sidebar's last rows, and the one lit; "sideact:<row from the end, 1 = last>:<act>")
+                "sides" => { let n = ui.get_sides().row_count(); println!("selftest: sidebar {n} rows, last {:?}, lit {}", ui.get_sides().iter().skip(n.saturating_sub(3)).map(|s| format!("{} ({})", s.title, s.plat)).collect::<Vec<_>>(), ui.get_side_on()); }
+                w if w.starts_with("sideact:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { if let Some((k, act)) = w[8..].split_once(':') {
+                    let n = ui.get_sides().row_count(); let k: usize = k.parse().unwrap_or(1);
+                    if act == "click" { ui.invoke_side((n - k) as i32); } else { side_action(&sh, n - k, act); } } } }
+                w if w.starts_with("blendopen:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
+                    let code = blends_of(&sh.borrow()).get(w[10..].parse::<usize>().unwrap_or(0)).and_then(|b| b["code"].as_str().map(String::from));
+                    if let Some(code) = code { blend_open(&sh, &code, None); } } }
+                w if w.starts_with("blendact:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { blend_act(&sh, &w[9..]); } }
+                w if w.starts_with("blendjoin:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { blend_join(&sh, &w[10..]); } }
+                w if w.starts_with("answer:") => { ST_ANSWER.with(|a| *a.borrow_mut() = Some(w[7..].to_string())); }
+                "discshelves" => {
+                    println!("selftest: discover shelves {:?}", ui.get_shelves().iter().map(|s| format!("{} ({})", s.title, s.tiles.row_count())).collect::<Vec<_>>());
+                }
                 // (Settings' search typed, and its n-th result picked)
                 w if w.starts_with("setsearch:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { settings_search(&sh, &w[10..]); } }
                 w if w.starts_with("sethit:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { set_hit(&sh, w[7..].parse().unwrap_or(0)); } }
@@ -17348,6 +17941,17 @@ fn main() -> Result<(), slint::PlatformError> {
                         println!("selftest: timing {} {k}: set {set_ms:.1} ms, redraw {:.1} ms", BOT_SHEET.with(|b| b.borrow().clone()), t1.elapsed().as_secs_f64() * 1000.0);
                     }
                 }
+                // (a drag let go: "sidedrop:<what>><target>", the last row as "p:last"; whether it was taken first)
+                w if w.starts_with("sidedrop:") => {
+                    let d = ui.global::<Dnd>();
+                    let last = format!("p:{}", ui.get_sides().row_count().saturating_sub(1));
+                    if let Some((what, t)) = w[9..].split_once('>').map(|(a, b)| (a.replace("p:last", &last), b.to_string())) {
+                        let ok = d.invoke_accepts(t.clone().into(), slint::DataTransfer::from(slint::SharedString::from(what.as_str())));
+                        println!("selftest: drop {what} on {t}: taken {ok}");
+                        if ok { d.invoke_dropped(t.into(), slint::DataTransfer::from(slint::SharedString::from(what.as_str()))); }
+                    }
+                }
+                "sidesfirst" => { println!("selftest: sidebar first {:?}", ui.get_sides().iter().take(3).map(|s| format!("{} ({}{})", s.title, s.plat, if s.pinned { ", pinned" } else { "" })).collect::<Vec<_>>()); }
                 "dragasks" => {
                     let d = ui.global::<Dnd>();
                     let ask = |t: &str, what: &str| d.invoke_accepts(t.into(), slint::DataTransfer::from(slint::SharedString::from(what)));
@@ -17414,7 +18018,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(t) = second { pl_add(&s, 0, t); }
                     let n = xpl::playlists(&s.borrow().xpl).first().map(|p| (p.title.clone(), p.tracks.as_ref().map_or(0, Vec::len)));
                     println!("selftest: playlist {:?}, own lists {}, status \"{}\"", n, ui.get_own_lists().row_count(), ui.get_status());
-                    let at = s.borrow().side_map.iter().position(|&i| s.borrow().playlists[i].title == "Self-test list");
+                    let at = { let a = s.borrow(); a.side_rows.iter().position(|r| matches!(r, SideRow::List(i) if a.playlists[*i].title == "Self-test list")) };
                     if let Some(i) = at { side_action(&s, i, "delete"); }
                     println!("selftest: after delete, own lists {}", ui.get_own_lists().row_count());
                 }
@@ -17909,6 +18513,36 @@ mod time_tests {
 }
 
 #[cfg(test)]
+mod song_link_tests {
+    // (Play From a Link: what a pasted link is taken as)
+    #[test]
+    fn links_you_paste() {
+        let p = serde_json::json!({ "songLinks": { "sp:1": { "link": "https://youtu.be/dQw4w9WgXcQ", "title": "A", "artist": "B" }, "sp:2": { "link": "" } } });
+        assert_eq!(super::song_link_of(&p, "sp:1").as_deref(), Some("https://youtu.be/dQw4w9WgXcQ"));
+        assert_eq!(super::song_link_of(&p, "sp:2"), None);
+        assert_eq!(super::song_link_of(&p, "sp:3"), None);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let yt = rt.block_on(super::link_track("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=3")).unwrap();
+        assert_eq!(yt.key, "yt:dQw4w9WgXcQ");
+        assert!(rt.block_on(super::link_track("https://example.com/song")).is_err());
+    }
+
+    // (a SoundCloud link, through your sign-in: needs SoundCloud signed in on this PC)
+    #[test]
+    #[ignore]
+    fn a_soundcloud_link() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let t = rt.block_on(super::link_track("https://soundcloud.com/paulvandykofficial/loudermyonshane54")).unwrap();
+        println!("found: {} - {} ({})", t.artist, t.title, t.key);
+        assert!(t.title.contains("Louder") && matches!(t.src, super::track::Src::SoundCloud(_)));
+        // (and it opens to play: the full song, not a preview)
+        let s = rt.block_on(super::player::open_source(&t, rt.handle().clone())).unwrap();
+        println!("plays: {:?} ms", s.duration_ms());
+        assert!(s.duration_ms().is_none_or(|d| d > 60_000));
+    }
+}
+
+#[cfg(test)]
 mod link_tests {
     #[test]
     fn invite_pages_as_app_links() {
@@ -17925,5 +18559,30 @@ mod speech_tests {
         let p = super::speech_file("Thanks for the follow", "", 1.2).unwrap();
         let b = std::fs::read(&p).unwrap();
         assert!(b.len() > 10_000 && &b[..4] == b"RIFF" && &b[8..12] == b"WAVE", "{} bytes", b.len());
+    }
+}
+
+#[cfg(test)]
+mod crash_log_sending_tests {
+    use super::{crash_opted_in, crash_plan, CrashPlan};
+
+    #[test]
+    fn sending_crash_logs_is_off_until_it_is_turned_on() {
+        assert!(!crash_opted_in(&serde_json::json!({})));
+        assert!(!crash_opted_in(&serde_json::json!({ "sendCrashLogs": false })));
+        assert!(!crash_opted_in(&serde_json::json!({ "sendCrashLogs": "true" })));
+        assert!(crash_opted_in(&serde_json::json!({ "sendCrashLogs": true })));
+    }
+
+    #[test]
+    fn a_crash_log_is_only_sent_when_sending_is_on() {
+        // (a good ending: nothing, either way)
+        assert_eq!(crash_plan(false, "", true), CrashPlan::Nothing);
+        assert_eq!(crash_plan(false, " \n", false), CrashPlan::Nothing);
+        // (a freeze, or a crash: sent only when it's on; said when it's off)
+        assert_eq!(crash_plan(true, "", false), CrashPlan::Say);
+        assert_eq!(crash_plan(false, "panicked at ...", false), CrashPlan::Say);
+        assert_eq!(crash_plan(true, "", true), CrashPlan::Send);
+        assert_eq!(crash_plan(false, "panicked at ...", true), CrashPlan::Send);
     }
 }

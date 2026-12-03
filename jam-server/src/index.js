@@ -359,6 +359,42 @@ export default {
       return json({ error: "not found" }, 404);
     }
 
+    // Blends: a mix made from several people's taste (each member's top artists and songs, sent by their
+    // app). A Blend's link carries its invite key; each member has their own key to change their part.
+    if (url.pathname === "/api/blends" && req.method === "POST") {
+      const r = await readJson(req);
+      if (r.error) return r.error;
+      const code = randomCode(8);
+      const stub = env.BLENDS.get(env.BLENDS.idFromName(code));
+      const made = await stub.fetch("https://blend/make", { method: "POST", body: JSON.stringify({ name: (r.body || {}).name, member: (r.body || {}).member }) });
+      if (!made.ok) return made;
+      const m = await made.json();
+      return json(Object.assign(m, { code, url: url.origin + "/b/" + code + "?k=" + m.invite }));
+    }
+    if (parts[0] === "api" && parts[1] === "blends" && parts.length >= 3) {
+      const code = parts[2];
+      if (!/^[a-z0-9]{8}$/.test(code)) return json({ error: "not found" }, 404);
+      const stub = env.BLENDS.get(env.BLENDS.idFromName(code));
+      const k = url.searchParams.get("k") || url.searchParams.get("key") || "";
+      if (parts.length === 3 && req.method === "GET") return stub.fetch("https://blend/get?k=" + encodeURIComponent(k));
+      const op = parts[3] || "";
+      if (parts.length === 4 && req.method === "POST" && ["join", "me", "leave", "outside", "rename"].includes(op)) {
+        const r = await readJson(req);
+        if (r.error) return r.error;
+        return stub.fetch("https://blend/" + op + "?k=" + encodeURIComponent(k), { method: "POST", body: JSON.stringify(r.body || {}) });
+      }
+      return json({ error: "not found" }, 404);
+    }
+    if (parts[0] === "b" && parts.length === 2) {
+      const code = parts[1];
+      if (!/^[a-z0-9]{8}$/.test(code)) return json({ error: "not found" }, 404);
+      const k = (url.searchParams.get("k") || "").replace(/[^a-z0-9]/g, "").slice(0, 40);
+      const got = await env.BLENDS.get(env.BLENDS.idFromName(code)).fetch("https://blend/get?k=" + encodeURIComponent(k));
+      const info = got.ok ? await got.json().catch(() => null) : null;
+      const appLink = (env.APP_SCHEME || "omnipulse") + "://blend/" + code + "?k=" + k + "&relay=" + encodeURIComponent(url.origin);
+      return new Response(blendPage(env, info, appLink), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    }
+
     // shared playlists
     if (url.pathname === "/api/shares" && req.method === "POST") {
       const r = await readJson(req);
@@ -661,6 +697,137 @@ export class Room {
       return;
     }
     this.ctx.getWebSockets().forEach((w) => { try { w.close(1000, "ended"); } catch (e) {} });
+    await this.ctx.storage.deleteAll();
+  }
+}
+
+// A Blend's join page: who's in it, and Open in OmniPulse
+function blendPage(env, info, appLink) {
+  const names = info && Array.isArray(info.people) ? info.people : [];
+  const who = names.length ? (names.length === 1 ? names[0] : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]) : "";
+  const title = info ? "Join the Mixtape " + (info.name || "") : "This Mixtape isn't there any more";
+  const download = env.DOWNLOAD_URL || "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(title)} · OmniPulse</title>
+<meta property="og:title" content="${esc(title)}"><meta property="og:description" content="One mix made from all your music tastes, on OmniPulse">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, "Segoe UI", sans-serif;
+    background: radial-gradient(circle at 15% 10%, #ff5a7a, transparent 45%), radial-gradient(circle at 85% 90%, #5a7bff, transparent 50%), #12131c; color: #fff; }
+  main { width: min(420px, calc(100% - 32px)); padding: 32px; border-radius: 20px; background: rgba(15, 16, 24, 0.78); box-shadow: 0 20px 60px rgba(0,0,0,.45); text-align: center; }
+  h1 { margin: 0 0 8px; font-size: 26px; overflow-wrap: anywhere; }
+  .who { color: #c8cbe0; margin: 0 0 22px; }
+  a.btn { display: block; margin: 10px 0; padding: 13px; border-radius: 999px; font-weight: 700; text-decoration: none; }
+  .open { background: #ff8aa2; color: #111318; } .get { background: rgba(255,255,255,.1); color: #fff; }
+  .small { color: #9aa0bd; font-size: 13px; margin-top: 18px; }
+</style></head><body><main>
+  <h1>${esc(title)}</h1>
+  ${who ? `<p class="who">With ${esc(who)}</p>` : ""}
+  ${info ? `<a class="btn open" href="${esc(appLink)}">Open in OmniPulse</a>` : ""}
+  ${download ? `<a class="btn get" href="${esc(download)}">Download OmniPulse</a>` : ""}
+  <p class="small">${info ? "Joining shares your top artists and songs with the people in it." : "Ask them to send a new link."}</p>
+</main>
+${info ? `<script>setTimeout(function () { location.href = ${JSON.stringify(appLink)}; }, 400);</script>` : ""}
+</body></html>`;
+}
+
+const BLEND_IDLE_MS = 180 * 86400 * 1000;   // a Blend nobody has opened or changed for this long goes away
+const BLEND_MEMBERS = 10, BLEND_OUTSIDE = 10;
+
+// A member's taste, as kept: their top artists (name, weight) and songs (as a shared playlist's tracks)
+function tasteClean(t) {
+  const s = (v, n) => String(v == null ? "" : v).slice(0, n);
+  const artists = (Array.isArray(t && t.artists) ? t.artists : []).slice(0, 100).map((a) => ({ n: s(a && a.n, 120), w: Math.max(0, Math.min(1e6, Number(a && a.w) || 0)) })).filter((a) => a.n);
+  const tracks = shareClean({ tracks: (Array.isArray(t && t.tracks) ? t.tracks : []).slice(0, 150) }).tracks
+    .map((x, i) => Object.assign(x, { w: Math.max(0, Math.min(1e6, Number(((t.tracks[i] || {}).w)) || 0)) }));
+  return { artists, tracks };
+}
+
+// One Blend: its name, its invite key, its members (with their keys and tastes) and the friends added by a
+// public profile (SoundCloud or Last.fm), whose taste each member's app reads itself
+export class Blend {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    const k = url.searchParams.get("k") || "";
+    const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+    const name = (v) => String(v == null ? "" : v).trim().slice(0, 40);
+    let b = await this.ctx.storage.get("blend");
+    const save = async () => {
+      b.used = Date.now();
+      b.rev = (b.rev || 0) + 1;
+      await this.ctx.storage.put("blend", b);
+      await this.ctx.storage.setAlarm(Date.now() + BLEND_IDLE_MS);
+    };
+    const add = (m) => {
+      const one = { id: randomCode(10), key: randomCode(32), name: name(m && m.name) || "Someone", taste: tasteClean((m && m.taste) || {}), at: Date.now() };
+      b.members.push(one);
+      return one;
+    };
+    if (url.pathname === "/make") {
+      if (b) return json({ error: "taken" }, 409);
+      b = { name: name(body.name) || "Mixtape", invite: randomCode(16), members: [], outside: [] };
+      const me = add(body.member);
+      await save();
+      return json({ invite: b.invite, id: me.id, key: me.key });
+    }
+    if (!b) return json({ error: "this Mixtape isn't there any more" }, 404);
+    const me = b.members.find((m) => m.key === k);
+    const view = (full) => ({
+      name: b.name, rev: b.rev || 0,
+      people: b.members.map((m) => m.name).concat(b.outside.map((o) => o.name)),
+      members: full ? b.members.map((m) => ({ id: m.id, name: m.name, taste: m.taste, at: m.at })) : undefined,
+      outside: full ? b.outside : undefined,
+      invite: full ? b.invite : undefined,
+    });
+    if (url.pathname === "/get") {
+      if (!me && k !== b.invite) return json({ error: "not found" }, 404);
+      b.used = Date.now();
+      await this.ctx.storage.put("blend", b);
+      return json(view(!!me));
+    }
+    if (url.pathname === "/join") {
+      if (k !== b.invite) return json({ error: "That invite has changed: ask for a new link." }, 403);
+      if (b.members.length >= BLEND_MEMBERS) return json({ error: "This Mixtape is full: it has " + BLEND_MEMBERS + " people already." }, 409);
+      const one = add(body.member);
+      await save();
+      return json(Object.assign(view(true), { id: one.id, key: one.key }));
+    }
+    if (!me) return json({ error: "not yours to change" }, 403);
+    if (url.pathname === "/me") {
+      if (body.name != null) me.name = name(body.name) || me.name;
+      if (body.taste) me.taste = tasteClean(body.taste);
+      me.at = Date.now();
+    } else if (url.pathname === "/leave") {
+      b.members = b.members.filter((m) => m !== me);
+      if (!b.members.length) { await this.ctx.storage.deleteAll(); return json({ ok: true }); }
+    } else if (url.pathname === "/rename") {
+      b.name = name(body.name) || b.name;
+    } else if (url.pathname === "/outside") {
+      if (body.op === "add") {
+        const kind = body.kind === "lastfm" ? "lastfm" : body.kind === "soundcloud" ? "soundcloud" : "";
+        const ref = String(body.ref || "").slice(0, 200);
+        if (!kind || !ref) return json({ error: "who?" }, 400);
+        if (b.outside.length >= BLEND_OUTSIDE) return json({ error: "This Mixtape has " + BLEND_OUTSIDE + " friends from outside OmniPulse already." }, 409);
+        if (!b.outside.some((o) => o.kind === kind && o.ref.toLowerCase() === ref.toLowerCase())) b.outside.push({ id: randomCode(10), kind, ref, name: name(body.name) || ref.slice(0, 40), by: me.id });
+      } else if (body.op === "remove") {
+        b.outside = b.outside.filter((o) => o.id !== String(body.id || ""));
+      } else return json({ error: "unknown change" }, 400);
+    } else return json({ error: "not found" }, 404);
+    await save();
+    return json(view(true));
+  }
+
+  async alarm() {
+    const b = await this.ctx.storage.get("blend");
+    if (b && Date.now() - (b.used || 0) < BLEND_IDLE_MS) {
+      await this.ctx.storage.setAlarm((b.used || Date.now()) + BLEND_IDLE_MS);
+      return;
+    }
     await this.ctx.storage.deleteAll();
   }
 }

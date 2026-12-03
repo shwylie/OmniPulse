@@ -39,6 +39,14 @@ pub fn detect(text: &str) -> String {
 
 fn sure(d: &str) -> bool { d != "unknown" && !d.ends_with('?') }
 
+/// A name (a playlist's) in `want`: one of its language, or one too short to tell that isn't written
+/// in another alphabet or with another language's letters (Vietnamese's, say)
+pub fn name_ok(name: &str, want: &str) -> bool {
+    if want == "any" || want.is_empty() { return true; }
+    let d = detect(name);
+    d == want || (!sure(&d) && d != "other" && !name.chars().any(|c| ('\u{1e00}'..='\u{1eff}').contains(&c)))
+}
+
 fn first_artist(t: &Track) -> String {
     omnipulse_core::ranking::artist_key(t.artist.split(',').next().unwrap_or(""))
 }
@@ -71,5 +79,14 @@ mod tests {
         let list = vec![t("Quiero Tu Amor", "Ana"), t("Ella", "Ana"), t("Mi Corazón", "Ana"), t("Ella", "Sam"), t("Love Me Now", "Sam"), t("Never Let You Go", "Sam")];
         let kept: Vec<String> = filter(list, "en").into_iter().map(|x| format!("{} {}", x.title, x.artist)).collect();
         assert_eq!(kept, ["Ella Sam", "Love Me Now Sam", "Never Let You Go Sam"]);
+    }
+
+    #[test]
+    fn playlist_names_in_the_language() {
+        assert!(name_ok("Chill Vibes", "en"));
+        assert!(name_ok("Drum and Bass Mix 2026", "en"));
+        assert!(!name_ok("Nh\u{1ea1}c chill chill d\u{1ec5} ng\u{1ee7}", "en"));
+        assert!(!name_ok("Lo mejor de la m\u{fa}sica para ti", "en"));
+        assert!(name_ok("Lo mejor de la m\u{fa}sica para ti", "any"));
     }
 }

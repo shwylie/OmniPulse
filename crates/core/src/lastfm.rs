@@ -142,7 +142,8 @@ pub async fn lastfm_call(method: String, params: Vec<(String, String)>) -> Resul
             }
             (true, true)
         }
-        "artist.getSimilar" | "artist.getTopTags" | "tag.getTopArtists" => (false, false),
+        // (user.getTop*: a Blend friend's public top artists and songs, read by their Last.fm name)
+        "artist.getSimilar" | "artist.getTopTags" | "tag.getTopArtists" | "user.getTopArtists" | "user.getTopTracks" => (false, false),
         _ => return Err("That Last.fm method is not allowed".to_string()),
     };
     lfm_request(&cfg, &method, params, signed, post).await

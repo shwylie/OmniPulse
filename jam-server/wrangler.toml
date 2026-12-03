@@ -42,6 +42,10 @@ class_name = "Reports"
 name = "HOOKS"
 class_name = "Hooks"
 
+[[durable_objects.bindings]]
+name = "BLENDS"
+class_name = "Blend"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -66,3 +70,8 @@ new_sqlite_classes = ["Reports"]
 [[migrations]]
 tag = "v5"
 new_sqlite_classes = ["Hooks"]
+
+# Blends: one mix from several people's taste: /api/blends, its join page /b/<code>?k=<invite>
+[[migrations]]
+tag = "v6"
+new_sqlite_classes = ["Blend"]

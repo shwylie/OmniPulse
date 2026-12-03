@@ -250,12 +250,26 @@ pub async fn authed_get(path: &str) -> Result<reqwest::Response, String> {
 
 pub async fn api_get(path: String) -> Result<Value, String> {
     let res = authed_get(&path).await?;
-    let status = res.status();
-    let body = res.text().await.map_err(|e| e.to_string())?;
+    let mut status = res.status();
+    let mut body = res.text().await.map_err(|e| e.to_string())?;
+    // (/resolve answers with where the thing is, as a redirect: followed once, on the API only)
+    if status.is_redirection() {
+        let at = res_location(&body);
+        if let Some(next) = at.as_deref().and_then(|l| l.strip_prefix("https://api.soundcloud.com")) {
+            let res = authed_get(next).await?;
+            status = res.status();
+            body = res.text().await.map_err(|e| e.to_string())?;
+        }
+    }
     if !status.is_success() {
         return Err(format!("API error {status}: {body}"));
     }
     serde_json::from_str(&body).map_err(|e| format!("Bad JSON from API: {e}"))
+}
+
+/// A redirect's place, as the API's body gives it ({"location": ...})
+fn res_location(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body).ok()?["location"].as_str().map(String::from)
 }
 
 // Full-length audio is listed by /tracks/{id}/streams, usually in several formats.

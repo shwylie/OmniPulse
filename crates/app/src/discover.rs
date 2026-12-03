@@ -83,8 +83,15 @@ pub struct Seed {
 
 #[derive(Clone, Debug)]
 pub enum How {
-    /// a Your Mix (crew of up to three) or a station (one)
-    Crew(Vec<Seed>, bool),
+    /// a Your Mix (crew of up to three) or a station (one); from one platform only, when Discover's
+    /// platform is picked ("" for all of them)
+    Crew(Vec<Seed>, bool, &'static str),
+    /// songs like this one, from this platform (Because You Liked)
+    Like(Track, &'static str),
+    /// a playlist on a platform, by its id (a YouTube Music one's "VL...")
+    Playlist(&'static str, String),
+    /// one of your Blends (its code), or the tile that starts one (""): opened by the app (crate::blend)
+    Blend(String),
     /// a subgenre: what Deezer's playlists of it agree on
     Sub(String),
     /// a genre of Trending by genre: the same
@@ -138,6 +145,8 @@ pub struct Input {
     pub prefs: Value,
     pub catalog: bool,
     pub soundcloud: bool,
+    /// the platform picked at the top of Discover ("" for all of them)
+    pub only: &'static str,
 }
 
 impl Input {
@@ -150,7 +159,7 @@ impl Input {
     }
 }
 
-const FEED_ORDER: [&str; 12] = ["releases", "mixes", "spmixes", "stations", "taste", "foryou", "subgenres", "genres", "top", "popular", "spotlight", ""];
+const FEED_ORDER: [&str; 13] = ["releases", "mixes", "blends", "spmixes", "stations", "taste", "foryou", "subgenres", "genres", "top", "popular", "spotlight", ""];
 const COLD_ORDER: [&str; 5] = ["genres", "popular", "spotlight", "top", "foryou"];
 
 fn order(shelves: &mut [Shelf], cold: bool) {
@@ -236,6 +245,14 @@ fn your_titles_set(library: &[Track]) {
         if !a.is_empty() && !k.is_empty() { m.entry(a).or_default().insert(k); }
     }
     *YOUR_TITLES.lock().unwrap() = Some(m);
+}
+
+/// A song found in Deezer's catalogue by its artist and title (a Last.fm friend's top song, to play)
+pub async fn dz_find(artist: &str, title: &str) -> Option<Track> {
+    let q = format!("artist:\"{}\" track:\"{}\"", artist.replace('"', ""), title.replace('"', ""));
+    let found = dz(&format!("/search?limit=5&q={}", crate::sources::urlencode(&q))).await;
+    let want = core::ranking::artist_key(artist);
+    dz_tracks(&found, None).into_iter().find(|t| core::ranking::artist_key(t.artist.split([',', '&']).next().unwrap_or("")) == want)
 }
 
 pub async fn dz_artist(name: &str) -> Option<(u64, String)> {
@@ -516,17 +533,24 @@ fn taste_pick(lists: Vec<Vec<Track>>) -> Vec<Track> {
     first
 }
 
-pub async fn fresh_for(crew: &[Seed], sc_seeded: bool, input_flags: (bool, bool, bool), liked: &Liked) -> Vec<Track> {
+pub async fn fresh_for(crew: &[Seed], sc_seeded: bool, input_flags: (bool, bool, bool), liked: &Liked, only: &str) -> Vec<Track> {
+    let on = |p: &str| only.is_empty() || only == p;
     let (catalog, youtube, soundcloud) = input_flags;
+    let (catalog, youtube, soundcloud) = (catalog && on("deezer"), youtube && on("youtube"), soundcloud && on("soundcloud"));
     let sc = async {
         if !soundcloud { return Vec::new(); }
         let mut seeds: Vec<Track> = crew.iter().flat_map(|a| a.sc_likes.iter().cloned()).collect();
         crate::queue::shuffle_in_place(&mut seeds);
         let mut out = Vec::new();
+        // (SoundCloud only, and nothing of theirs liked there: the crew found on SoundCloud first)
+        if seeds.is_empty() && only == "soundcloud" {
+            for a in crew.iter().take(2) { seeds.extend(crate::sources::sc_search(&a.name, 3).await); }
+        }
         for t in seeds.into_iter().take(4) { out.extend(crate::sources::related(&t).await); }
         out
     };
-    let sp_on = spotify_fresh();
+    // (Spotify picked: its songs whether or not you have Premium; they're what you asked for)
+    let sp_on = if only == "spotify" { core::spotify::spotify_signed_in() } else { only.is_empty() && spotify_fresh() };
     let sp = async {
         if !sp_on { return Vec::new(); }
         let Some(first) = crew.first() else { return Vec::new() };
@@ -540,7 +564,7 @@ pub async fn fresh_for(crew: &[Seed], sc_seeded: bool, input_flags: (bool, bool,
     };
     let cat = async {
         // (Deezer's: for mixes not seeded by SoundCloud, or with Spotify on but not searched)
-        if !catalog || (sc_seeded && (sp_on || !SPOTIFY_ON.load(std::sync::atomic::Ordering::Relaxed))) { return Vec::new(); }
+        if !catalog || (only.is_empty() && sc_seeded && (sp_on || !SPOTIFY_ON.load(std::sync::atomic::Ordering::Relaxed))) { return Vec::new(); }
         let mut lists = Vec::new();
         for a in crew.iter().take(3) { lists.push(similar_tracks(&a.name).await); }
         crate::sources::interleave(lists)
@@ -566,14 +590,16 @@ pub async fn fresh_for(crew: &[Seed], sc_seeded: bool, input_flags: (bool, bool,
 
 /// A mix's or a station's tracks: mostly new music, with what you know of theirs woven in (two new
 /// for each one known); a station with nothing of theirs known starts with a few of their best known
-pub async fn crew_tracks(crew: &[Seed], station: bool, sc_seeded: bool, flags: (bool, bool, bool), liked: &Liked) -> Vec<Track> {
+pub async fn crew_tracks(crew: &[Seed], station: bool, sc_seeded: bool, flags: (bool, bool, bool), liked: &Liked, only: &str) -> Vec<Track> {
     let mut familiar: Vec<Track> = crew.iter().flat_map(|a| a.sc_likes.iter().chain(&a.known).cloned()).collect();
+    // (one platform picked: only what you know of theirs on it)
+    if !only.is_empty() { familiar.retain(|t| t.plat() == only); }
     crate::queue::shuffle_in_place(&mut familiar);
     familiar.truncate(if station { 4 } else { 12 });
-    if station && familiar.is_empty() && flags.0 {
+    if station && familiar.is_empty() && flags.0 && (only.is_empty() || only == "deezer") {
         if let Some(a) = crew.first() { familiar = artist_top(&a.name, 4).await; }
     }
-    let fresh = fresh_for(crew, sc_seeded, flags, liked).await;
+    let fresh = fresh_for(crew, sc_seeded, flags, liked, only).await;
     let mut out = Vec::new();
     if station { out.extend(familiar.iter().cloned()); }
     let (mut i, mut k) = (0, 0);
@@ -625,10 +651,25 @@ pub async fn mix_tracks(m: &Mix, flags: (bool, bool, bool), liked: &Liked) -> Ve
 
 async fn mix_tracks_any(m: &Mix, flags: (bool, bool, bool), liked: &Liked) -> Vec<Track> {
     match &m.how {
-        How::Crew(crew, station) => {
+        How::Crew(crew, station, only) => {
             let sc_seeded = crew.iter().any(|a| !a.sc_likes.is_empty());
-            crew_tracks(crew, *station, sc_seeded, flags, liked).await
+            crew_tracks(crew, *station, sc_seeded, flags, liked, only).await
         }
+        How::Like(t, plat) => {
+            let list = match *plat {
+                "soundcloud" => crate::sources::autoplay_soundcloud(t, None).await,
+                "spotify" => crate::sources::autoplay_spotify(t).await,
+                "youtube" => crate::sources::autoplay_youtube(t).await,
+                _ => similar_tracks(&first_artist(t)).await,
+            };
+            let mut seen = std::collections::HashSet::new();
+            list.into_iter().filter(|x| !x.is_mix() && !liked.has(x) && x.key != t.key && seen.insert(x.key.clone())).take(60).collect()
+        }
+        How::Blend(_) => Vec::new(),
+        How::Playlist(plat, id) => match *plat {
+            "youtube" => core::youtube::playlist(id).await.map(|l| l.iter().map(Track::youtube).collect()).unwrap_or_default(),
+            _ => crate::sources::playlist_tracks(&crate::sources::Playlist { plat, id: id.clone(), title: String::new(), tracks: None, own: false }).await.into_iter().take(200).collect(),
+        },
         How::Genre(name) => subgenre_tracks(name).await,
         How::Sub(name) => subgenre_tracks(name).await,
         How::Album(id) => album_tracks(*id).await,
@@ -736,7 +777,7 @@ fn station(s: &Seed, flags_cat: bool, sc_seeded: bool) -> Item {
         art: s.art.clone(),
         plat,
         desc: format!("Music like {}.", s.name),
-        how: How::Crew(vec![s.clone()], true),
+        how: How::Crew(vec![s.clone()], true, ""),
     })
 }
 
@@ -779,7 +820,7 @@ pub async fn build(input: Input) -> Vec<Shelf> {
     *LANG.lock().unwrap() = lang_of(&input.prefs);
     SPOTIFY_ON.store(input.prefs["spOn"].as_bool() != Some(false), std::sync::atomic::Ordering::Relaxed);
     hide_set(&input.prefs);
-    let mut shelves = build_any(input).await;
+    let mut shelves = if input.only.is_empty() { build_any(input).await } else { let p = input.only; build_on(input, p).await };
     // (the shelves of songs in Discover's language; one left empty goes)
     for sh in shelves.iter_mut() {
         if !sh.items.iter().any(|i| matches!(i, Item::Track(_))) { continue; }
@@ -812,13 +853,16 @@ async fn build_any(input: Input) -> Vec<Shelf> {
             art: a.art.clone(),
             plat: if sc_seeded { "soundcloud" } else if input.catalog { "deezer" } else { "youtube" },
             desc: format!("{who}: {}, mixed with new ones.", if sc_seeded { "tracks you like" } else { "songs you play" }),
-            how: How::Crew(crew, false),
+            how: How::Crew(crew, false, ""),
         })
     }).collect();
     let mixes: Vec<Item> = sp_daily.into_iter().chain(mixes).collect();
     if !mixes.is_empty() { shelves.push(Shelf { key: "mixes", title: "Made for you".into(), items: mixes }); }
     // Spotify's other mixes: Discover Weekly, Release Radar, your top mixes...
     if !sp_other.is_empty() { shelves.push(Shelf { key: "spmixes", title: "More mixes from Spotify".into(), items: sp_other }); }
+
+    // Blends: yours, and one to start (with one friend or several)
+    shelves.push(Shelf { key: "blends", title: "Mixtapes".into(), items: blend_tiles(&input.prefs) });
 
     // Artist stations: the next artists you like, a little shuffled each time
     let mut next: Vec<Seed> = artists.iter().skip(6).take(24).cloned().collect();
@@ -886,6 +930,181 @@ async fn build_any(input: Input) -> Vec<Shelf> {
     if !spot.is_empty() { shelves.push(Shelf { key: "spotlight", title: "Pop spotlight".into(), items: spot }); }
 
     order(&mut shelves, cold);
+    shelves
+}
+
+/// Your Blends as tiles (who's in each), then Start a Blend
+pub fn blend_tiles(prefs: &Value) -> Vec<Item> {
+    let mut out: Vec<Item> = prefs["blends"].as_array().into_iter().flatten().filter_map(|b| {
+        let code = b["code"].as_str()?.to_string();
+        let people: Vec<String> = b["people"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(String::from)).collect();
+        Some(Item::Mix(Mix {
+            title: b["name"].as_str().unwrap_or("Mixtape").to_string(),
+            sub: match people.len() { 0 | 1 => "Just you so far".into(), n => format!("{n} people") },
+            art: String::new(), plat: "blend", desc: String::new(), how: How::Blend(code),
+        }))
+    }).collect();
+    out.push(Item::Mix(Mix { title: "Start a Mixtape".into(), sub: "With one friend or several".into(), art: String::new(), plat: "blend", desc: String::new(), how: How::Blend(String::new()) }));
+    out
+}
+
+// ---------- one platform's Discover (its card picked at the top) ----------
+/// The platforms Discover can be made from alone, as (id, name, what you find there)
+pub const PLATS: [(&str, &str, &str); 4] = [
+    ("soundcloud", "SoundCloud", "New uploads and tracks like yours."),
+    ("spotify", "Spotify", "Daily Mixes, Discover Weekly, songs like yours."),
+    ("youtube", "YouTube Music", "Radios from your songs and genre playlists."),
+    ("deezer", "Deezer", "New releases, charts and trending genres."),
+];
+
+/// A platform's own name
+pub fn plat_name(p: &str) -> &'static str {
+    PLATS.iter().find(|x| x.0 == p).map(|x| x.1).unwrap_or("")
+}
+
+/// The genres to look for playlists of: the ones you picked, else the ones your likes there have most
+fn genres_for(input: &Input, plat: &str) -> Vec<String> {
+    let picked = taste_genres(&input.prefs);
+    if !picked.is_empty() { return picked.into_iter().take(4).collect(); }
+    let mut n: HashMap<String, usize> = HashMap::new();
+    for t in input.library.iter().filter(|t| t.plat() == plat || plat == "youtube" || plat == "spotify") {
+        let g = t.genre.trim().to_lowercase();
+        if g.len() >= 3 && g.len() <= 24 { *n.entry(g).or_default() += 1; }
+    }
+    let mut list: Vec<(String, usize)> = n.into_iter().filter(|x| x.1 >= 3).collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    list.into_iter().take(4).map(|x| crate::sources::title_case(&x.0)).collect()
+}
+
+/// Playlists for these genres on a platform, a few of each taking turns, as tiles
+async fn genre_playlists_on(plat: &'static str, genres: Vec<String>) -> Vec<Item> {
+    let mut lists: Vec<Vec<Item>> = Vec::new();
+    for g in &genres {
+        let found: Vec<Item> = match plat {
+            "soundcloud" => crate::sources::sc_playlists(g, 6).await.into_iter().map(|(id, title, by, art)| playlist_tile(plat, id, title, by, art, g)).collect(),
+            "youtube" => core::youtube::search_playlists(g).await.unwrap_or_default().into_iter().take(6).map(|p| playlist_tile(plat, p.id, p.title, p.author, p.thumb, g)).collect(),
+            "spotify" if core::spotify_engine::spe_signed_in() => {
+                let v = core::spotify_engine::spe_web_get(format!("/search?type=playlist&limit=8&q={}", crate::sources::urlencode(g))).await.unwrap_or_default();
+                v["playlists"]["items"].as_array().cloned().unwrap_or_default().into_iter().filter(|p| p["id"].is_string()).take(6).map(|p| {
+                    playlist_tile(plat, p["id"].as_str().unwrap_or("").into(), p["name"].as_str().unwrap_or("").into(), p["owner"]["display_name"].as_str().unwrap_or("").into(), p["images"][0]["url"].as_str().unwrap_or("").into(), g)
+                }).collect()
+            }
+            _ => Vec::new(),
+        };
+        lists.push(found);
+    }
+    // (in Discover's language, and the ones named for their genre first)
+    let want = LANG.lock().unwrap().clone();
+    for (l, g) in lists.iter_mut().zip(&genres) {
+        l.retain(|i| matches!(i, Item::Mix(m) if crate::lang::name_ok(&m.title, if want.is_empty() { "en" } else { &want })));
+        let g = g.to_lowercase();
+        l.sort_by_key(|i| !matches!(i, Item::Mix(m) if m.title.to_lowercase().contains(&g)));
+    }
+    let mut out = Vec::new();
+    let most = lists.iter().map(|l| l.len()).max().unwrap_or(0);
+    for i in 0..most { for l in &lists { if let Some(x) = l.get(i) { out.push(x.clone()); } } }
+    out.truncate(16);
+    out
+}
+
+fn playlist_tile(plat: &'static str, id: String, title: String, by: String, art: String, genre: &str) -> Item {
+    Item::Mix(Mix {
+        sub: if by.is_empty() { genre.to_string() } else { format!("{genre} \u{b7} {by}") },
+        desc: if by.is_empty() { format!("A {genre} playlist on {}.", plat_name(plat)) } else { format!("A {genre} playlist on {}, made by {by}.", plat_name(plat)) },
+        title, art, plat, how: How::Playlist(plat, id),
+    })
+}
+
+/// Discover from one platform: Because You Liked (from your likes there), Your Mixes and stations
+/// (their new songs from it alone), what only it has, and playlists for your genres there
+async fn build_on(input: Input, plat: &'static str) -> Vec<Shelf> {
+    let liked = Liked::of(&input.library);
+    let name = plat_name(plat);
+    let (artists, sc_seeded) = your_artists(&input);
+    let mut shelves: Vec<Shelf> = Vec::new();
+
+    // Because You Liked: ten of your likes there (else anywhere), one each artist
+    let mut seeds: Vec<Track> = input.library.iter().filter(|t| t.plat() == plat && !t.is_mix()).take(60).cloned().collect();
+    if seeds.len() < 5 { seeds.extend(input.library.iter().filter(|t| t.plat() != plat && t.plat() != "local" && !t.is_mix()).take(60).cloned()); }
+    crate::queue::shuffle_in_place(&mut seeds);
+    let mut who = std::collections::HashSet::new();
+    seeds.retain(|t| who.insert(first_artist(t).to_lowercase()));
+    let because: Vec<Item> = seeds.iter().take(10).map(|t| Item::Mix(Mix {
+        title: t.title.clone(), sub: t.artist.clone(), art: t.art.clone(), plat,
+        desc: format!("Songs like {} by {}, from {name}.", t.title, first_artist(t)),
+        how: How::Like(t.clone(), plat),
+    })).collect();
+
+    // Your Mixes and stations, from this platform alone
+    let mains: Vec<Seed> = artists.iter().take(6).cloned().collect();
+    let rest: Vec<Seed> = artists.iter().skip(6).cloned().collect();
+    let mixes: Vec<Item> = mains.iter().enumerate().map(|(i, a)| {
+        let mut crew = vec![a.clone()];
+        crew.extend(rest.iter().skip(i * 2).take(2).cloned());
+        let who = format!("{} and more", crew.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "));
+        Item::Mix(Mix { title: format!("Your {name} Mix {:02}", i + 1), sub: who.clone(), art: a.art.clone(), plat, desc: format!("{who}: new songs from {name}, with ones you know."), how: How::Crew(crew, false, plat) })
+    }).collect();
+    let mut next: Vec<Seed> = artists.iter().skip(6).take(24).cloned().collect();
+    crate::queue::shuffle_in_place(&mut next);
+    let stations: Vec<Item> = next.iter().take(10).map(|s| Item::Mix(Mix {
+        title: s.name.clone(), sub: "Artist station".into(), art: s.art.clone(), plat,
+        desc: format!("Music like {}, from {name}.", s.name), how: How::Crew(vec![s.clone()], true, plat),
+    })).collect();
+
+    let playlists = genre_playlists_on(plat, genres_for(&input, plat));
+    let fresh = |list: Vec<Track>, n: usize| -> Vec<Item> {
+        let mut seen = std::collections::HashSet::new();
+        list.into_iter().filter(|t| !t.is_mix() && !liked.has(t) && seen.insert(t.key.clone())).take(n).map(Item::Track).collect()
+    };
+    let mut add = |key: &'static str, title: &str, items: Vec<Item>| if !items.is_empty() { shelves.push(Shelf { key, title: title.into(), items }); };
+    match plat {
+        "soundcloud" => {
+            let (followed, theirs, playlists) = tokio::join!(crate::sources::following_tracks(80), crate::sources::followings_likes(40), playlists);
+            crate::loading::done("soundcloud");
+            add("releases", "New From Who You Follow", fresh(followed, 30));
+            add("because", "Because You Liked", because);
+            add("theirs", "Liked by Who You Follow", fresh(theirs, 30));
+            if sc_seeded { add("mixes", "Your SoundCloud Mixes", mixes); }
+            add("stations", "Artist Stations", stations);
+            add("playlists", "Playlists for Your Genres", playlists);
+        }
+        "spotify" => {
+            let ((daily, other), playlists) = tokio::join!(spotify_made_for_you(), playlists);
+            crate::loading::done("spotify");
+            add("mixes", "Made for You", daily);
+            add("spmixes", "More Mixes From Spotify", other);
+            add("because", "Because You Liked", because);
+            add("yourmixes", "Your Spotify Mixes", mixes);
+            add("stations", "Artist Stations", stations);
+            add("playlists", "Playlists for Your Genres", playlists);
+        }
+        "youtube" => {
+            let playlists = playlists.await;
+            crate::loading::done("youtube");
+            add("because", "Radios From Songs You Like", because);
+            add("mixes", "Your YouTube Music Mixes", mixes);
+            add("stations", "Artist Stations", stations);
+            add("playlists", "Playlists for Your Genres", playlists);
+        }
+        _ => {
+            // (Deezer: the feed's own Deezer shelves, without the other platforms')
+            drop(playlists);
+            SPOTIFY_ON.store(false, std::sync::atomic::Ordering::Relaxed);
+            let any = build_any(Input { soundcloud: false, ..input }).await;
+            let mut any: Vec<Shelf> = any.into_iter().filter(|s| !matches!(s.key, "mixes" | "spmixes" | "stations")).collect();
+            for sh in any.iter_mut() {
+                sh.items.retain(|i| match i { Item::Track(t) => t.plat() == "deezer", Item::Mix(m) => m.plat == "deezer" });
+            }
+            any.retain(|s| !s.items.is_empty());
+            // (New releases first, then yours, then the rest)
+            let first = any.iter().position(|s| s.key == "releases").map(|i| any.remove(i));
+            if let Some(s) = first { add(s.key, &s.title, s.items); }
+            add("because", "Because You Liked", because);
+            add("yourmixes", "Your Deezer Mixes", mixes);
+            add("stations", "Artist Stations", stations);
+            for s in any { add(s.key, &s.title, s.items); }
+        }
+    }
     shelves
 }
 

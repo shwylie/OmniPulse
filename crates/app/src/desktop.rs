@@ -225,7 +225,7 @@ pub mod taskbar {
         }
         // (Windows is shutting down, restarting or signing you out (WM_ENDSESSION, really ending): the app is
         // ended without closing, so its running marker is taken away here, or the next start would take a
-        // shutdown for a crash and ask to send a crash log, every sign-in)
+        // shutdown for a crash (and say so, or send a crash log), every sign-in)
         if msg == 0x0016 && wparam.0 != 0 {
             if let Ok(d) = omnipulse_core::data_dir() { let _ = std::fs::remove_file(d.join("state").join("running.flag")); }
         }

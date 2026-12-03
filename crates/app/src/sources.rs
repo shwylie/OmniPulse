@@ -1006,6 +1006,53 @@ pub async fn following_tracks(max: usize) -> Vec<Track> {
     sc_pages("/me/followings/tracks?access=playable&limit=100&linked_partitioning=true".into(), max).await
 }
 
+/// What the people you follow on SoundCloud like: from a dozen of them at a time (a different dozen
+/// each time), the tracks more than one of them likes first, then theirs taking turns
+pub async fn followings_likes(max: usize) -> Vec<Track> {
+    if !core::soundcloud::signed_in() {
+        return Vec::new();
+    }
+    let Ok(v) = core::soundcloud::api_get("/me/followings?limit=200".into()).await else { return Vec::new() };
+    let mut ids: Vec<u64> = items(&v).iter().filter_map(|u| u["id"].as_u64()).collect();
+    crate::queue::shuffle_in_place(&mut ids);
+    ids.truncate(12);
+    let lists = futures_join_all(ids.into_iter().map(|id| async move {
+        core::soundcloud::api_get(sc_path(format!("/users/{id}/likes/tracks?limit=25&access=playable&linked_partitioning=true"))).await.map(|v| items(&v).iter().filter_map(Track::soundcloud).collect::<Vec<_>>()).unwrap_or_default()
+    })).await;
+    most_shared(lists, max)
+}
+
+/// Lists merged: what's in more of them first, then the lists taking turns; once each
+pub fn most_shared(lists: Vec<Vec<Track>>, max: usize) -> Vec<Track> {
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for l in &lists {
+        let mut once = std::collections::HashSet::new();
+        for t in l { if once.insert(t.key.clone()) { *count.entry(t.key.clone()).or_default() += 1; } }
+    }
+    let mut out = interleave(lists);
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|t| seen.insert(t.key.clone()));
+    out.sort_by_key(|t| std::cmp::Reverse(count.get(&t.key).copied().unwrap_or(0)));
+    out.truncate(max);
+    out
+}
+
+/// SoundCloud playlists for a search (a genre's name): (id, title, who made it, its picture)
+pub async fn sc_playlists(q: &str, n: usize) -> Vec<(String, String, String, String)> {
+    if !core::soundcloud::signed_in() {
+        return Vec::new();
+    }
+    let v = core::soundcloud::api_get(format!("/playlists?q={}&limit={}&access=playable&show_tracks=false", urlencode(q), n * 4)).await.unwrap_or_default();
+    // (the most liked first)
+    let mut found: Vec<Value> = items(&v).into_iter().filter(|p| p["track_count"].as_u64().unwrap_or(0) >= 8).collect();
+    found.sort_by_key(|p| std::cmp::Reverse(p["likes_count"].as_u64().unwrap_or(0)));
+    found.iter().take(n * 2).filter_map(|p| {
+        let id = p["id"].as_u64()?.to_string();
+        let art = p["artwork_url"].as_str().unwrap_or("").replace("-large", "-t500x500");
+        Some((id, p["title"].as_str()?.to_string(), p["user"]["username"].as_str().unwrap_or("").to_string(), art))
+    }).collect()
+}
+
 /// Tracks like this one: SoundCloud's related tracks, or YouTube Music's radio
 pub async fn related(t: &Track) -> Vec<Track> {
     match &t.src {

@@ -95,6 +95,8 @@ export struct Tile { miss: bool, title: string, sub: string, art: image, plat: s
 export struct TasteChip { label: string, on: bool }
 export struct TasteRow { head: string, chips: [TasteChip] }
 export struct Shelf { title: string, tiles: [Tile], open: bool, gone: bool, shown: int }
+/// Discover's platform cards: a platform to make Discover from alone ("" for Everything), what's there
+export struct DiscPlat { id: string, name: string, line: string, on: bool }
 export struct Line { text: string }
 /// A switch in Settings: under its section's heading (head, on the first of a section)
 /// An account in Settings: its name, what's known (who's signed in, or what it needs), and its button
@@ -394,6 +396,8 @@ global Icons {
     // a playlist on this PC (the web app's xpl icon, drawn in its rainbow)
     // Seamless Mix (an equaliser's bars)
     out property <string> mix: "M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z";
+    // (a Blend: two rings linked; each ring's inside drawn the other way round, so it stays open)
+    out property <string> blend: "M2.5 12a6 6 0 1 0 12 0a6 6 0 1 0 -12 0zM4.3 12a4.2 4.2 0 1 1 8.4 0a4.2 4.2 0 1 1 -8.4 0zM9.5 12a6 6 0 1 0 12 0a6 6 0 1 0 -12 0zM11.3 12a4.2 4.2 0 1 1 8.4 0a4.2 4.2 0 1 1 -8.4 0z";
     out property <string> xpl: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z";
     out property <string> local: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
 }
@@ -1222,6 +1226,7 @@ component TrackMenu inherits CtxMenu {
         { label: "Copy YouTube Music Link", show: root.item.yt-link },
         { sep: true, show: true },
         { label: "Track Preferences...", show: true },
+        { label: "Play From a Link...", show: true },
         { sep: true, show: root.item.versions != "" || root.item.version },
         { label: "More Versions", show: root.item.versions != "" || root.item.version }
     ];
@@ -1250,7 +1255,8 @@ component TrackMenu inherits CtxMenu {
         if (n == 21) { root.act("link:spotify"); }
         if (n == 22) { root.act("link:youtube"); }
         if (n == 24) { root.act("prefs"); }
-        if (n == 26) { root.act("moreversions"); }
+        if (n == 25) { root.act("playlink"); }
+        if (n == 27) { root.act("moreversions"); }
     }
 }
 
@@ -1286,8 +1292,8 @@ component CenterToggle inherits VerticalLayout {
 component PlatIcon inherits Rectangle {
     in property <string> plat;
     in property <bool> title-bar;   // (YouTube Music's own mark there)
-    in property <brush> fill: root.plat == "xpl" ? transparent : root.plat == "spotify" ? #1ed760 : root.plat == "youtube" ? #ff0033 : root.plat == "local" ? #f2b544 : root.plat == "musicbrainz" ? #ba478f : root.plat == "plugin" ? #38bdf8 : root.plat == "deezer" ? #a238ff : root.plat == "itunes" ? #fa2d48 : #ff5500;
-    if root.plat != "xpl": Glyph { d: root.plat == "xpl" ? Icons.xpl : root.plat == "spotify" ? Icons.spotify : root.plat == "youtube" ? (root.title-bar ? Icons.youtube-mark : Icons.youtube) : root.plat == "local" ? Icons.local : root.plat == "musicbrainz" ? Icons.musicbrainz : root.plat == "plugin" ? Icons.plugin : root.plat == "deezer" ? Icons.deezer : root.plat == "itunes" ? Icons.itunes : Icons.soundcloud; fill: root.fill; width: parent.width; height: parent.height; }
+    in property <brush> fill: root.plat == "xpl" ? transparent : root.plat == "spotify" ? #1ed760 : root.plat == "youtube" ? #ff0033 : root.plat == "local" ? #f2b544 : root.plat == "musicbrainz" ? #ba478f : root.plat == "plugin" ? #38bdf8 : root.plat == "deezer" ? #a238ff : root.plat == "itunes" ? #fa2d48 : root.plat == "blend" ? #ff7aa0 : #ff5500;
+    if root.plat != "xpl": Glyph { d: root.plat == "blend" ? Icons.blend : root.plat == "xpl" ? Icons.xpl : root.plat == "spotify" ? Icons.spotify : root.plat == "youtube" ? (root.title-bar ? Icons.youtube-mark : Icons.youtube) : root.plat == "local" ? Icons.local : root.plat == "musicbrainz" ? Icons.musicbrainz : root.plat == "plugin" ? Icons.plugin : root.plat == "deezer" ? Icons.deezer : root.plat == "itunes" ? Icons.itunes : Icons.soundcloud; fill: root.fill; width: parent.width; height: parent.height; }
     // (a playlist on this PC: the web app's rainbow, as a picture: a gradient on a shape is drawn against the
     // window here, not the icon, and slides as the list does)
     if root.plat == "xpl": Image { source: @image-url("xpl.svg"); width: parent.width; height: parent.height; }
@@ -2195,15 +2201,28 @@ component TileView inherits Rectangle {
         Rectangle {
             height: 170px;
             if !root.tile.genre: Cover { art: root.tile.art; initial: root.tile.title; width: 100%; height: 100%; }
-            if root.tile.genre: Rectangle {
+            if root.tile.genre && root.tile.plat != "blend": Rectangle {
                 border-radius: 8px;
                 clip: true;
                 background: @radial-gradient(circle, root.tile.c1 0%, root.tile.c2 100%);
                 Text { x: 12px; y: parent.height - self.height - 14px; width: parent.width - 24px; text: root.tile.title; color: #ffffff; font-size: 22px; font-weight: 800; wrap: word-wrap; }
             }
-            if hover: Rectangle { x: parent.width - 52px; y: parent.height - 52px; width: 42px; height: 42px; border-radius: 21px; background: Theme.accent;
+            // (a Blend: two colours running together, and overlapping circles for the people in it)
+            if root.tile.plat == "blend": Rectangle {
+                border-radius: 8px;
+                clip: true;
+                background: @linear-gradient(140deg, root.tile.c1 0%, root.tile.c2 100%);
+                Rectangle { x: 26px; y: 22px; width: 78px; height: 78px; border-radius: 39px; background: #ffffff38; border-width: 2px; border-color: #ffffff70; }
+                Rectangle { x: 70px; y: 22px; width: 78px; height: 78px; border-radius: 39px; background: #ffffff26; border-width: 2px; border-color: #ffffff60; }
+                Rectangle { x: 48px; y: 56px; width: 78px; height: 78px; border-radius: 39px; background: #00000022; border-width: 2px; border-color: #ffffff50; }
+                if root.tile.sub == "With one friend or several": Glyph { x: 70px; y: 52px; width: 30px; height: 30px; d: Icons.add; fill: #ffffff; }
+                Rectangle { background: @linear-gradient(180deg, #00000000 50%, #00000066 100%); }
+                Text { x: 12px; y: parent.height - self.height - 12px; width: parent.width - 24px; text: root.tile.title; color: #ffffff; font-size: 19px; font-weight: 800; wrap: word-wrap; overflow: elide; max-height: 52px; }
+            }
+            // (Start a Blend has nothing to play: no Play button)
+            if hover && !(root.tile.plat == "blend" && root.tile.sub == "With one friend or several"): Rectangle { x: parent.width - 52px; y: parent.height - 52px; width: 42px; height: 42px; border-radius: 21px; background: Theme.accent;
                 Glyph { d: Icons.play; width: 22px; height: 22px; fill: Theme.on-accent; } }
-            if hover: PlatIcon { plat: root.tile.plat; title-bar: true; x: 8px; y: 8px; width: 18px; height: 18px; }
+            if hover && root.tile.plat != "blend": PlatIcon { plat: root.tile.plat; title-bar: true; x: 8px; y: 8px; width: 18px; height: 18px; }
         }
         Text { text: root.tile.title; color: Theme.text; font-weight: 700; font-size: 13px; overflow: elide; }
         Text { text: root.tile.sub; color: Theme.muted; font-size: 12px; overflow: elide; }
@@ -6638,6 +6657,42 @@ component CustomThemeControls inherits VerticalLayout {
 /// window (a widget's live preview, the panel words editor) leaves its spot unpainted when it goes
 export global Repaint { in-out property <bool> flip; }
 
+// One of Discover's platform cards: the platform's colours running across it, its mark large and faint
+// in the corner, soft light over it; the one picked lit and rimmed, the others dimmed until hovered
+component PlatCard inherits Rectangle {
+    in property <DiscPlat> p;
+    callback picked();
+    property <color> c1: p.id == "soundcloud" ? #ff5a0a : p.id == "spotify" ? #1db954 : p.id == "youtube" ? #ff1f45 : p.id == "deezer" ? #a238ff : #ff5500;
+    property <color> c2: p.id == "soundcloud" ? #8f1d00 : p.id == "spotify" ? #06301a : p.id == "youtube" ? #4a0012 : p.id == "deezer" ? #1d0b52 : #a238ff;
+    property <string> mark: p.id == "soundcloud" ? Icons.soundcloud : p.id == "spotify" ? Icons.spotify : p.id == "youtube" ? Icons.youtube-mark : p.id == "deezer" ? Icons.deezer : Icons.discover;
+    // (all the same width, sharing the row)
+    min-width: 120px;
+    preferred-width: 120px;
+    horizontal-stretch: 1;
+    height: 112px;
+    border-radius: 18px;
+    clip: true;
+    background: p.id == "" ? @linear-gradient(115deg, #ff5500 0%, #ff1f45 28%, #a238ff 62%, #1db954 100%) : @linear-gradient(135deg, c1 0%, c2 100%);
+    opacity: p.on ? 1 : ta.has-hover ? 0.92 : 0.62;
+    animate opacity { duration: 180ms; }
+    // (soft light up top, shade under the words)
+    Rectangle { x: parent.width - 120px; y: -70px; width: 200px; height: 200px; border-radius: 100px; background: @radial-gradient(circle, #ffffff55 0%, #ffffff00 70%); }
+    Rectangle { background: @linear-gradient(180deg, #00000000 35%, #00000070 100%); }
+    Glyph { x: parent.width - 74px; y: 10px; width: 84px; height: 84px; d: root.mark; fill: #ffffff; opacity: p.on ? 0.34 : 0.2; animate opacity { duration: 180ms; } }
+    VerticalLayout {
+        padding: 14px;
+        padding-right: 22px;
+        spacing: 3px;
+        alignment: end;
+        Text { text: p.name; color: #ffffff; font-size: 17px; font-weight: 800; overflow: elide; }
+        Text { text: p.line; color: #ffffffe0; font-size: 11px; wrap: word-wrap; height: 30px; }
+    }
+    // (the one picked: a bright rim and a dot)
+    Rectangle { border-radius: 18px; border-width: p.on ? 2px : 0px; border-color: #ffffffd0; }
+    if p.on: Rectangle { x: 14px; y: 14px; width: 8px; height: 8px; border-radius: 4px; background: #ffffff; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
+}
+
 export component AppWindow inherits Window {
     // (under everything, the window's size: changed by Repaint.flip, so all of it's drawn again)
     Rectangle { x: 0; y: 0; width: root.width; height: root.height; background: Repaint.flip ? #00000001 : #00000000; }
@@ -7107,6 +7162,13 @@ export component AppWindow inherits Window {
     in property <int> taste-step: 1;
     in property <[TasteRow]> taste-rows;
     in property <bool> likes-prompt;
+    // Discover's platform cards, and the one picked ("" for Everything)
+    in property <[DiscPlat]> disc-plats;
+    // the Blend whose page is open ("" for none), and its buttons
+    in property <string> blend-code;
+    callback blend-act(string);
+    in property <string> disc-plat;
+    callback disc-plat-pick(string);
     in property <string> taste-label: "Get Better Recommendations";
     // Discover's language: shown, and clicked through (Any, English, Spanish...)
     in property <string> lang-label: "English";
@@ -7307,6 +7369,8 @@ export component AppWindow inherits Window {
     callback close-to-tray-changed(bool);
     // Settings > App: Taskbar Widget, Hardware Acceleration
     in-out property <bool> taskbar-widget;
+    // (Settings > About: crash logs sent to the developer by themselves; off until it's turned on)
+    in-out property <bool> send-crash-logs;
     in-out property <bool> widget-progress: true;
     in-out property <bool> widget-big-art: true;
     in-out property <bool> widget-viz;
@@ -7724,6 +7788,19 @@ export component AppWindow inherits Window {
                         }
                         }
                     }
+                    // (Start a Blend: a mix with friends, made as a playlist; beside the Jam's, as it)
+                    if root.jam-ask == "" && root.jam-label != "" && !root.jam-hidden: Rectangle {
+                        width: bl-t.preferred-width + 28px;
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: bl-ta.has-hover ? Theme.elevated : Theme.elevated.with-alpha(0.55);
+                            bl-t := Text { text: "Start a Mixtape"; color: bl-ta.has-hover ? Theme.text : Theme.muted; font-size: 12px; font-weight: 600; }
+                            bl-ta := TouchArea { clicked => { root.blend-act("new"); } }
+                        }
+                    }
+                    if root.jam-ask == "" && root.jam-label != "" && !root.jam-hidden: Rectangle { width: 6px; }
                     // (round-ended, as the platforms' and Seamless Mix's pills beside it)
                     if root.jam-ask == "" && root.jam-label != "" && !root.jam-hidden: Rectangle {
                         width: jam-t.preferred-width + 28px;
@@ -7869,11 +7946,16 @@ export component AppWindow inherits Window {
                                         { label: "Unmerge Playlists", show: s.merged },
                                         { label: "Rename...", show: s.own },
                                         { label: "Delete", show: s.own },
-                                        { label: "Hide playlist", show: true },
+                                        { label: "Hide playlist", show: s.plat != "blend" },
                                         { label: "Switch to a Playlist on This PC", show: !s.own && s.share },
-                                        { label: "Export as M3U...", show: true },
-                                        { label: "Export as CSV...", show: true },
-                                        { label: s.pinned ? "Unpin" : "Pin to Top", show: true }
+                                        { label: "Export as M3U...", show: s.plat != "blend" },
+                                        { label: "Export as CSV...", show: s.plat != "blend" },
+                                        { label: s.pinned ? "Unpin" : "Pin to Top", show: true },
+                                        // (a Blend's)
+                                        { label: "Invite Friends", show: s.plat == "blend" },
+                                        { label: "Add a Friend...", show: s.plat == "blend" },
+                                        { label: "Rename...", show: s.plat == "blend" },
+                                        { label: "Leave Mixtape", show: s.plat == "blend" }
                                     ];
                                     picked(n, k) => {
                                         if (n == 0) { root.side(i); }
@@ -7891,6 +7973,10 @@ export component AppWindow inherits Window {
                                         if (n == 12) { root.side-action(i, "export:m3u"); }
                                         if (n == 13) { root.side-action(i, "export:csv"); }
                                         if (n == 14) { root.side-action(i, "pin"); }
+                                        if (n == 15) { root.side-action(i, "blend:invite"); }
+                                        if (n == 16) { root.side-action(i, "blend:add"); }
+                                        if (n == 17) { root.side-action(i, "blend:rename"); }
+                                        if (n == 18) { root.side-action(i, "blend:leave"); }
                                     }
                                 }
                             }
@@ -8107,6 +8193,15 @@ export component AppWindow inherits Window {
                         Rectangle { horizontal-stretch: 1; }
                     }
                     if root.page-kind != "now" && root.page-kind != "mod" && !root.album-head && root.page-sub != "": Text { text: root.page-sub; color: Theme.muted; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 60px; }
+                    // a Blend's page: inviting friends, adding one from outside OmniPulse, its name, leaving it
+                    if root.page == "mix" && root.blend-code != "": HorizontalLayout {
+                        alignment: start;
+                        spacing: 8px;
+                        Pill { label: "Invite Friends"; on: true; clicked => { root.blend-act("invite"); } }
+                        Pill { label: "Add a Friend"; clicked => { root.blend-act("add"); } }
+                        Pill { label: "Rename"; clicked => { root.blend-act("rename"); } }
+                        Pill { label: "Leave"; clicked => { root.blend-act("leave"); } }
+                    }
                     // an artist's page: where they are, with how many follow them there
                     if root.page == "artist" && root.artist-on.length > 0: HorizontalLayout {
                         alignment: start;
@@ -8404,6 +8499,21 @@ export component AppWindow inherits Window {
                         vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 22px;
+                            // which platform Discover is made from: a card each, Everything first
+                            if root.page != "streamer" && root.disc-plats.length > 0: Rectangle {
+                                height: 116px;
+                                // (the picked platform's colour, glowing behind the cards)
+                                Rectangle {
+                                    x: -40px; y: -60px; width: parent.width + 80px; height: 240px;
+                                    background: @radial-gradient(circle, (root.disc-plat == "soundcloud" ? #ff5500 : root.disc-plat == "spotify" ? #1db954 : root.disc-plat == "youtube" ? #ff1f45 : root.disc-plat == "deezer" ? #a238ff : Theme.accent).with-alpha(0.16) 0%, transparent 70%);
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    padding-top: 4px;
+                                    padding-bottom: 4px;
+                                    for c in root.disc-plats: PlatCard { p: c; picked => { root.disc-plat-pick(c.id); } }
+                                }
+                            }
                             // (Discover's own: not on the Streamer Mode page, as the web app's)
                             if root.page != "streamer": HorizontalLayout {
                                 alignment: start;
@@ -8776,22 +8886,27 @@ export component AppWindow inherits Window {
                                         CenterToggle { checked: root.beta-updates; toggled => { root.beta-updates-set(self.checked); } }
                                     }
                                 }
-                                // (something wrong, or an idea: to the developer)
+                                // (something wrong, or an idea: to the developer; and whether a crash's log goes by itself, off until it's turned on)
                                 Card {
-                                    HorizontalLayout {
+                                    VerticalLayout {
                                         padding: 16px;
                                         padding-top: 12px;
                                         padding-bottom: 12px;
                                         spacing: 10px;
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 2px;
-                                            HiTitle { text: "Bugs and Ideas"; }
-                                            Text { text: "Found something wrong, or have an idea? Tell the developer here. For anything you'd need to show a picture of, message @shwylie on Discord."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                alignment: center;
+                                                spacing: 2px;
+                                                HiTitle { text: "Bugs and Ideas"; }
+                                                Text { text: "Found something wrong, or have an idea? Tell the developer here. For anything you'd need to show a picture of, message @shwylie on Discord."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                            }
+                                            VerticalLayout { alignment: center; Pill { label: "Report a Bug"; clicked => { root.account-settings("report:bug"); } } }
+                                            VerticalLayout { alignment: center; Pill { label: "Suggest a Feature"; clicked => { root.account-settings("report:feature"); } } }
                                         }
-                                        VerticalLayout { alignment: center; Pill { label: "Report a Bug"; clicked => { root.account-settings("report:bug"); } } }
-                                        VerticalLayout { alignment: center; Pill { label: "Suggest a Feature"; clicked => { root.account-settings("report:feature"); } } }
+                                        GroupLine { }
+                                        GroupSwitch { name: "Send Crash Logs"; note: "Off: nothing is sent. Turn it on and, after OmniPulse crashes or freezes, it sends the developer what went wrong the next time it starts: the crash log, the app's last log lines, and your OmniPulse and Windows versions. Sign-ins are never in it."; checked <=> root.send-crash-logs; toggled(v) => { root.app-pref("sendCrashLogs", v); } }
                                     }
                                 }
                                 // ---- backups ----
@@ -9387,6 +9502,14 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                                // ---- songs that couldn't be found, and the links you've given them ----
+                                SectionHead { text: "Missing Songs"; }
+                                Text { text: "A song that couldn't be found to play shows up here. If it's on SoundCloud or YouTube, even under another name, paste its link and it plays from there. You can also right-click any song and choose Play From a Link."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                VerticalLayout {
+                                    for r in root.set-rows-library: VerticalLayout {
+                                        if r.head == "missing": VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
                                     }
                                 }
                             }
@@ -10705,11 +10828,15 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 6px;
                         Text { text: "Queue"; color: Theme.text; font-size: 18px; font-weight: 800; font-family: Theme.head-font; vertical-alignment: center; horizontal-stretch: 1; }
-                        // (as the web app's: waiting chat requests out; everything but what's playing out)
-                        if root.queue-requests > 0: VerticalLayout { alignment: center; Pill { label: "Clear requests"; clicked => { root.queue-clear(true); } } }
+                        // (as the web app's: everything but what's playing out)
                         if root.queue-room == "" || root.queue-room-host: VerticalLayout { alignment: center; Pill { label: "Clear"; clicked => { root.queue-clear(false); } } }
                         Text { text: "Autoplay"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
                         CenterToggle { checked <=> root.autoplay; toggled => { root.autoplay-changed(self.checked); } }
+                    }
+                    // (waiting chat requests out: a row of its own, so the header still fits the panel)
+                    if root.queue-requests > 0: HorizontalLayout {
+                        alignment: end;
+                        Pill { label: "Clear Requests"; clicked => { root.queue-clear(true); } }
                     }
                     if root.queue-room != "": Rectangle {
                         height: 40px;
