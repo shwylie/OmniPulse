@@ -6679,12 +6679,13 @@ component CustomThemeControls inherits VerticalLayout {
 export global Repaint { in-out property <bool> flip; }
 
 // One of Discover's platform cards: the platform's colours running across it, its mark large and faint
-// in the corner, soft light over it; the one picked lit and rimmed, the others dimmed until hovered
+// in the corner, soft light over it; the one picked lit and rimmed, the others dimmed until hovered.
+// Its background is a picture (ui/plat, drawn by scripts/platcards.ps1: the colours, the light up top and
+// the shade under the words, the corners rounded): the software renderer draws a gradient square-cornered,
+// and can't round off what's over one. The picture's middle stretches to the card; its corners stay as drawn.
 component PlatCard inherits Rectangle {
     in property <DiscPlat> p;
     callback picked();
-    property <color> c1: p.id == "soundcloud" ? #ff5a0a : p.id == "spotify" ? #1db954 : p.id == "youtube" ? #ff1f45 : p.id == "deezer" ? #a238ff : #ff5500;
-    property <color> c2: p.id == "soundcloud" ? #8f1d00 : p.id == "spotify" ? #06301a : p.id == "youtube" ? #4a0012 : p.id == "deezer" ? #1d0b52 : #a238ff;
     property <string> mark: p.id == "soundcloud" ? Icons.soundcloud : p.id == "spotify" ? Icons.spotify : p.id == "youtube" ? Icons.youtube-mark : p.id == "deezer" ? Icons.deezer : Icons.discover;
     // (all the same width, sharing the row)
     min-width: 120px;
@@ -6693,12 +6694,13 @@ component PlatCard inherits Rectangle {
     height: 112px;
     border-radius: 18px;
     clip: true;
-    background: p.id == "" ? @linear-gradient(115deg, #ff5500 0%, #ff1f45 28%, #a238ff 62%, #1db954 100%) : @linear-gradient(135deg, c1 0%, c2 100%);
     opacity: p.on ? 1 : ta.has-hover ? 0.92 : 0.62;
     animate opacity { duration: 180ms; }
-    // (soft light up top, shade under the words)
-    Rectangle { x: parent.width - 120px; y: -70px; width: 200px; height: 200px; border-radius: 100px; background: @radial-gradient(circle, #ffffff55 0%, #ffffff00 70%); }
-    Rectangle { background: @linear-gradient(180deg, #00000000 35%, #00000070 100%); }
+    Image {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        source: p.id == "soundcloud" ? @image-url("plat/plat-soundcloud.png", nine-slice(18)) : p.id == "spotify" ? @image-url("plat/plat-spotify.png", nine-slice(18))
+            : p.id == "youtube" ? @image-url("plat/plat-youtube.png", nine-slice(18)) : p.id == "deezer" ? @image-url("plat/plat-deezer.png", nine-slice(18)) : @image-url("plat/plat-everything.png", nine-slice(18));
+    }
     Glyph { x: parent.width - 74px; y: 10px; width: 84px; height: 84px; d: root.mark; fill: #ffffff; opacity: p.on ? 0.34 : 0.2; animate opacity { duration: 180ms; } }
     VerticalLayout {
         padding: 14px;
