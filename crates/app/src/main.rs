@@ -68,6 +68,7 @@ mod sound;
 mod share;
 mod sources;
 mod streamsafe;
+mod tiktok;
 mod track;
 mod webfonts;
 mod webstate;
@@ -5538,6 +5539,17 @@ fn flows_load(shared: &Shared) -> Vec<serde_json::Value> {
     flows::from_commands(&commands)
 }
 
+/// The chatbot's own actions changed from outside the Actions page (the Games page's points games): read as
+/// kept, changed, and kept again as Actions keeps them (and given to the chatbot as it runs)
+fn actions_change(shared: &Shared, change: impl FnOnce(&mut Vec<serde_json::Value>)) {
+    FLOW_REMOTE.with(|r| r.borrow_mut().take());
+    let mut list = flows_load(shared);
+    change(&mut list);
+    let sel = if list.is_empty() { -1 } else { 0 };
+    FLOW.with(|f| *f.borrow_mut() = (list, sel));
+    flows_save(shared);
+}
+
 fn flows_open(shared: &Shared) {
     FLOW_REMOTE.with(|r| r.borrow_mut().take());
     let list = flows_load(shared);
@@ -5619,10 +5631,11 @@ fn flow_node(list: &'static [flows::Kind], v: &serde_json::Value) -> FlowNode {
         let value = match now { serde_json::Value::String(s) => s.clone(), serde_json::Value::Bool(b) => b.to_string(), serde_json::Value::Null => fl.default.to_string(), serde_json::Value::Number(n) => n.as_f64().map(|x| if x.fract() == 0.0 { format!("{}", x as i64) } else { x.to_string() }).unwrap_or_default(), x => x.to_string() };
         // (a program's: the ones open now, as the card's painted)
         let options: Vec<slint::SharedString> = if fl.kind == "program" { procwatch::programs().into_iter().map(Into::into).collect() }
-            else if matches!(fl.kind, "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource") { pick_options(fl.kind).into_iter().map(Into::into).collect() }
+            else if matches!(fl.kind, "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light") { pick_options(fl.kind).into_iter().map(Into::into).collect() }
             else { fl.options.iter().map(|o| o.1.into()).collect() };
         let at = fl.options.iter().position(|o| o.0 == value).map(|i| i as i32).unwrap_or(0);
-        FlowField { key: fl.key.into(), label: fl.label.into(), note: fl.note.into(), kind: fl.kind.into(), value: value.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), at }
+        let tint = if fl.kind == "colour" { colour_tint(&value) } else { Default::default() };
+        FlowField { key: fl.key.into(), label: fl.label.into(), note: fl.note.into(), kind: fl.kind.into(), value: value.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), at, tint }
     }).collect();
     FlowNode { kind_at: at, note: k.note.into(), fields: ModelRc::from(Rc::new(VecModel::from(fields))), depth: 0, label }
 }
@@ -5913,6 +5926,47 @@ fn flow_name_free(list: &[serde_json::Value], want: &str) -> String {
 }
 
 const PICK_AGAIN: &str = "\u{21bb} Look Again";
+
+/// A colour field's square: the colour typed, or see-through while it isn't one (a %variable%, half typed)
+fn colour_tint(text: &str) -> slint::Color {
+    omnipulse_core::lights::colour(text).map(|(r, g, b)| slint::Color::from_rgb_u8(r, g, b)).unwrap_or(slint::Color::from_argb_u8(0, 0, 0, 0))
+}
+
+/// Look Again in a light's picker: the bridge's lights and rooms read again, and Govee lights looked for;
+/// what's there now said, and the page drawn again
+fn lights_look(shared: &Shared) {
+    let weak = shared.borrow().ui.clone();
+    std::thread::spawn(move || {
+        use omnipulse_core::lights;
+        let hue = lights::hue_refresh();
+        let govee = lights::govee_find();
+        let ha = lights::ha_refresh();
+        // (Smart Life lights that have moved on the home network, or been switched on since)
+        let _ = lights::tuya_refresh();
+        let (h, g, n, a, t) = lights::counts(&lights::store());
+        let note = match (hue, govee, ha) {
+            (Err(e), _, _) => format!("Couldn't reach your Hue Bridge: {e}"),
+            (_, Err(e), _) | (_, _, Err(e)) => e,
+            _ if h + g + n + a + t == 0 => "No lights are linked yet. Link them in Settings > Streaming > Suite > Lights (WIP).".to_string(),
+            _ => format!("Found {}.", lights_count_line(h, g, n, a, t)),
+        };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_status(note.into());
+            SHARED.with(|s| if let Some(sh) = s.borrow().clone() { if ui.get_flow_open() { flows_paint(&sh); } });
+        });
+    });
+}
+
+/// "6 Hue lights, 2 Govee lights and 1 Nanoleaf"
+fn lights_count_line(h: usize, g: usize, n: usize, a: usize, t: usize) -> String {
+    let mut parts = Vec::new();
+    if h > 0 { parts.push(plural(h, "Hue light", "Hue lights")); }
+    if g > 0 { parts.push(plural(g, "Govee light", "Govee lights")); }
+    if n > 0 { parts.push(format!("{n} Nanoleaf")); }
+    if t > 0 { parts.push(plural(t, "Smart Life light", "Smart Life lights")); }
+    if a > 0 { parts.push(plural(a, "Home Assistant light", "Home Assistant lights")); }
+    match parts.len() { 0 => "no lights".into(), 1 => parts.remove(0), _ => { let last = parts.pop().unwrap_or_default(); format!("{} and {last}", parts.join(", ")) } }
+}
 const PICK_NEW_REWARD: &str = "+ Make a New Reward\u{2026}";
 
 /// A reward picker's rewards: each name once, with where it's from and its ids
@@ -5938,6 +5992,8 @@ fn pick_options(kind: &str) -> Vec<String> {
             let key = match k { "scene" => "scenes", "source" => "sources", "mscene" => "meldScenes", "mlayer" => "meldLayers", "meffect" => "meldEffects", "mtrack" => "meldTracks", "sscene" => "slobsScenes", _ => "slobsSources" };
             PICKS.with(|p| p.borrow()[key].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect())
         }
+        // (the lights linked in the Suite's Lights: all of them, the bridge's rooms, each light)
+        "light" => omnipulse_core::lights::names(&omnipulse_core::lights::store()),
         _ => Vec::new(),
     };
     if kind == "reward" { o.push(PICK_NEW_REWARD.into()); }
@@ -6464,10 +6520,11 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
         let value = match fl.kind {
             "select" => { let k = v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()).unwrap_or(0); serde_json::json!(fl.options.get(k).map(|o| o.0).unwrap_or(fl.default)) }
             // (a scene, a source or a reward picked; or Look Again, or Make a New Reward)
-            "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" => match v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()) {
+            "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light" => match v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()) {
                 Some(k) => {
                     let opts = pick_options(fl.kind);
                     let Some(o) = opts.get(k) else { return };
+                    if o == PICK_AGAIN && fl.kind == "light" { if let Some(ui) = s.borrow().ui.upgrade() { ui.set_status("Looking for your lights...".into()); } lights_look(&s); return; }
                     if o == PICK_AGAIN { if let Some(ui) = s.borrow().ui.upgrade() { ui.set_status("Looking again...".into()); } picks_refresh(&s, true); return; }
                     if o == PICK_NEW_REWARD { if let Some(ui) = s.borrow().ui.upgrade() { ui.set_reward_make_open(true); } return; }
                     if fl.kind == "reward" {
@@ -6484,13 +6541,30 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
                 Some(k) => match procwatch::programs_listed().get(k) { Some(n) => serde_json::json!(n), None => return },
                 None => serde_json::json!(v.as_str()),
             },
+            // (a colour's square clicked: Windows' colour picker, from the one typed)
+            "colour" if v.starts_with('\u{2}') => {
+                let (key, now) = (fl.key, at[fl.key].as_str().unwrap_or(fl.default).to_string());
+                desktop::pick_color_then(&now, move |c| SHARED.with(|sh| if let Some(sh) = sh.borrow().clone() {
+                    flow_change(&sh, |a| { let t = if node < 0 { &mut a["trigger"] } else { &mut a["steps"][node as usize] }; t[key] = serde_json::json!(c.to_lowercase()); });
+                    flows_paint(&sh);
+                }));
+                return;
+            }
             "toggle" => serde_json::json!(v == "true"),
             "number" => v.trim().parse::<f64>().map(|n| serde_json::json!(n)).unwrap_or_else(|_| serde_json::json!(v.as_str())),
             _ => serde_json::json!(v.as_str()),
         };
         let key = fl.key;
         flow_change(&s, |a| { let t = if node < 0 { &mut a["trigger"] } else { &mut a["steps"][node as usize] }; t[key] = value; });
-        if matches!(fl.kind, "select" | "toggle") || (matches!(fl.kind, "program" | "scene" | "source" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource") && v.starts_with('\u{2}')) { flows_paint(&s); } else { flows_item_paint(&s); }
+        // (a colour typed: its square follows, the box left as it's being typed in)
+        if fl.kind == "colour" && node >= 0 {
+            if let Some(ui) = s.borrow().ui.upgrade() {
+                if let Some(n) = ui.get_flow_steps().row_data(node as usize) {
+                    if let Some(mut row) = n.fields.row_data(i.max(0) as usize) { row.tint = colour_tint(&v); row.value = v.clone(); n.fields.set_row_data(i.max(0) as usize, row); }
+                }
+            }
+        }
+        if matches!(fl.kind, "select" | "toggle") || (matches!(fl.kind, "program" | "scene" | "source" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light") && v.starts_with('\u{2}')) { flows_paint(&s); } else { flows_item_paint(&s); }
     });
 }
 
@@ -8035,11 +8109,11 @@ const SET_ROWS: [(&str, &str, &str, &str, bool); 30] = [
     ("Streaming", "Streamer Mode", "Hides account names, keys, addresses and plugin settings. The title bar's button does this too.", "streamerMode", false),
     ("Streaming", "Extended (WIP)", "Also leaves out music that isn't safe on stream. Only openly licensed music, and artists and labels cleared for streaming, play. The list of safe music is still being built (WIP).", "streamSafe", false),
     ("Integrations", "Discord Status", "Shows what you're playing on your Discord profile.", "presence", false),
-    ("Streaming", "Stream Widget", "A now-playing card for OBS, with alerts.", "widget", false),
-    ("Streaming", "Lyrics Widget", "Shows the playing song's lyrics in OBS, karaoke style. The line being sung lights up, with the next lines below it.", "lyricsWidget", false),
+    ("Streaming", "Stream Widget", "A now-playing card for your stream.", "widget", false),
+    ("Streaming", "Lyrics Widget", "Shows the playing song's lyrics on stream, karaoke style. The line being sung lights up, with the next lines below it.", "lyricsWidget", false),
     ("Streaming", "Mod View in Its Own Window", "Click the sword in the title bar and Mod View opens as a window of its own, to keep on another screen. Off: it opens as a page in OmniPulse, and you can click Open in Its Own Window there.", "modWindow", false),
-    ("Streaming", "Social Plug", "Your handles on other platforms, in turn, for OBS.", "socials", false),
-    ("Streaming", "Alerts", "Shows follows, subs, bits, raids and more from your bot, on the widget.", "alertsOn", false),
+    ("Streaming", "Social Plug", "Your handles on other platforms, in turn, on stream.", "socials", false),
+    ("Streaming", "Alerts", "Follows, subs, bits, raids and more, on stream.", "alertsOn", false),
     ("Streaming", "Song Requests", "Chat asks for songs through your bot.", "req", false),
     ("Streaming", "OmniPulse Offset", "Your music a second time, as its own app (\"OmniPulse Offset\"), to send to a stream mix only, with an offset and a volume of its own. Use this to sync up with mic delay.", "out2On", false),
     ("Streaming", "Stream Deck & Remote", "Control the app from a Stream Deck or another device.", "remoteOn", false),
@@ -8059,13 +8133,12 @@ fn paint_settings(a: &App) {
             .filter(|(_, _, _, key, _)| *key != "streamSafe" || streamer)
             // (the platforms' own switches are with their accounts)
             .filter(|(_, _, _, key, _)| !matches!(*key, "scOn" | "spOn" | "ytOn" | "scrobble" | "ytMirror"))
-            // (Alerts: inside the Stream Widget's page, as its path says, not a row of its own here)
-            .filter(|(_, _, _, key, _)| *key != "alertsOn")
             .map(|(_, label, note, key, dflt)| {
                 let on = if *key == "autoplay" { a.autoplay } else { set_row_on(&a.web.prefs, key, *dflt) };
-                // (its settings: in a panel, with it on; Streamer Mode leaves the addresses and keys out)
-                let more = on && panels::of_switch(key).is_some() && !(streamer && matches!(*key, "req" | "remoteOn"));
-                SetRow { cost: Default::default(), head: Default::default(), label: (*label).into(), note: (*note).into(), on, key: (*key).into(), sub: matches!(*key, "streamSafe" | "alertsOn"), more, button: Default::default() }
+                // (its settings: in a panel, with it on; a widget's and the alerts' while it's off too, to set it
+                // up before it goes on stream. Streamer Mode leaves the addresses and keys out)
+                let more = (on || matches!(*key, "widget" | "lyricsWidget" | "socials" | "alertsOn")) && panels::of_switch(key).is_some() && !(streamer && matches!(*key, "req" | "remoteOn"));
+                SetRow { cost: Default::default(), head: Default::default(), label: (*label).into(), note: (*note).into(), on, key: (*key).into(), sub: *key == "streamSafe", more, button: Default::default() }
             }).collect();
         // Lyrics: where they come from, and in which order (its own page, as the web app's)
         if sec == "Integrations" {
@@ -8357,6 +8430,25 @@ fn req_pref_set(shared: &Shared, key: &str, v: &str) -> bool {
     true
 }
 
+/// A QR code as a picture, for a phone to scan: dark squares on white, with the light border a scanner needs
+fn qr_image(text: &str) -> slint::Image {
+    let Some(m) = omnipulse_core::qr::encode(text.as_bytes()) else { return Default::default() };
+    let (scale, edge) = (8usize, 4usize);
+    let side = (m.len() + edge * 2) * scale;
+    let mut px = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(side as u32, side as u32);
+    let buf = px.make_mut_bytes();
+    buf.fill(255);
+    for (y, row) in m.iter().enumerate() {
+        for (x, _) in row.iter().enumerate().filter(|c| *c.1) {
+            for py in 0..scale {
+                let at = ((y + edge) * scale + py) * side + (x + edge) * scale;
+                for p in buf[at * 4..(at + scale) * 4].chunks_mut(4) { p[..3].fill(0); }
+            }
+        }
+    }
+    slint::Image::from_rgba8(px)
+}
+
 fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (the app theme's two colours: a palette's "Your Theme's", and where it's left to them)
     let accents = SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().map(|a| theme_accents(&a.web.prefs)))).unwrap_or_else(|| ("#8e9bff".to_string(), "#b48eff".to_string()));
@@ -8373,18 +8465,26 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (a row of choices: its extra, as "id=Name|id=Name", for the page to draw)
     let strs = |v: Vec<String>| ModelRc::from(Rc::new(VecModel::from(v.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     let rows = list.into_iter().map(|x| {
-        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "wiznav") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
+        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "wiznav" | "colourpair" | "toggle") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
             // (a list: its items, from what's kept, or the default in extra)
             // (the goals' preview: each goal shown, its name, and its target as its id)
             // (Emote Rain's: its size and spin, after its way in the label)
             else if x.kind == "suiteprev" && x.value == "timer" { (Vec::new(), x.key.split('|').map(String::from).collect()) }
             else if x.kind == "suiteprev" && x.value == "emoterain" { (Vec::new(), x.label.split('|').skip(1).map(String::from).collect()) }
+            // (the Hype Train's: a special train being tried: its kind, "shared", "record")
+            // (Quick Answers': the first answer, as it'd read)
+            else if x.kind == "suiteprev" && x.value == "answers" { (Vec::new(), vec![x.key.clone()]) }
+            else if x.kind == "suiteprev" && x.value == "hype" { (Vec::new(), if x.key.is_empty() { Vec::new() } else { x.key.split('|').map(String::from).collect() }) }
             else if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel") { x.key.split('|').filter_map(|o| o.split_once('=')).map(|(n, t)| (t.to_string(), n.to_string())).unzip() }
             // (a panel's card: its icon chosen ("" the title's) and its picture made into an icon, as ids; the icon shown's shape)
             // (a setup's steps: their names)
             else if x.kind == "wizard" { (Vec::new(), x.extra.split('|').map(String::from).collect()) }
             // (a webcam overlay's part: where it is, and its size)
             else if x.kind == "campart" { (Vec::new(), x.extra.split('|').map(String::from).collect()) }
+            // (Auto-Ban's terms: each one, and its own reason ("" for none) as its id)
+            // (Quick Answers: what each listens for as its id, its answer as its name)
+            else if x.kind == "answers" { let l = botpage::qa_list(&x.value); (l.iter().map(|a| a.0.clone()).collect(), l.iter().map(|a| a.1.clone()).collect()) }
+            else if x.kind == "terms" { (serde_json::from_str::<Vec<String>>(&x.extra).unwrap_or_default(), botpage::ab_terms(&x.value)) }
             else if x.kind == "panelcard" { let (k, m) = x.note.split_once('|').unwrap_or(("", "")); (vec![k.to_string(), m.to_string()], vec![panelicon::shape(panelicon::of(k, &x.label)).to_string()]) }
             else if x.kind == "list" || x.kind == "piclist" { (Vec::new(), botpage::list_items(if x.value.is_empty() { &x.extra } else { &x.value })) }
             else { (Vec::new(), Vec::new()) };
@@ -8403,14 +8503,19 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
             // (a link row: 1 when it opens a web page, so it shows as one; an action here shows as done here)
             else if x.kind == "link" { (x.kind, i32::from(x.extra.starts_with("url:") || x.extra.starts_with("http"))) }
             else { (x.kind, x.n) };
-        let key = if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel" || x.value == "timer") { String::new() } else { x.key };
+        let key = if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel" || x.value == "timer" || x.value == "hype" || x.value == "answers") { String::new() } else { x.key };
         // (a palette's swatches, two to a choice ("" the app theme's own two); your own colour's, its swatch)
         let cols: Vec<slint::Color> = x.cols.iter().enumerate().map(|(i, h)| look::Rgb::parse(h).map(|c| c.slint()).unwrap_or_else(|| look::Rgb::parse(if i % 2 == 0 { &accents.0 } else { &accents.1 }).map(|c| c.slint()).unwrap_or_default())).collect();
         let (c1, c2) = if x.kind == "colour" { (look::Rgb::parse(&x.value).map(|c| c.slint()).unwrap_or_default(), c2) } else { (c1, c2) };
+        // (your own two: each as it is, or as the widgets take it while it's empty)
+        let (c1, c2) = if x.kind == "colourpair" {
+            let of = |h: &str, d: &str| look::Rgb::parse(h).or_else(|| look::Rgb::parse(d)).map(|c| c.slint()).unwrap_or_default();
+            (of(&x.value, "#8e9bff"), of(names.first().map(String::as_str).unwrap_or(""), "#ff7ac8"))
+        } else { (c1, c2) };
         // (a panel's words, shown formatted: as plain words, if they don't read as formatting)
         let words = if x.kind == "panelcard" { slint::StyledText::from_markdown(&botpage::rich_md(&x.value)).unwrap_or_else(|_| slint::StyledText::from_plain_text(&botpage::rich_plain(&x.value))) } else { Default::default() };
         // (a panel's own picture, or that made into an icon)
-        let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else { Default::default() };
+        let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else if x.kind == "qr" { qr_image(&x.value) } else { Default::default() };
         BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), words, pic }
     }).collect();
     (rows, sig)
@@ -8686,6 +8791,35 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
     }
     // (a HUD frame picked from its list, as a click on it is)
     if key == "hudPick" { bot_set(shared, "hudSel", v); bot_paint(shared); return; }
+    // (who Auto-Ban leaves alone: VIPs and subscribers, a switch each, kept together)
+    if let Some(who) = key.strip_prefix("abSpare_") {
+        let kept = bot_current(shared).get("abSpare").and_then(|v| v.as_str()).unwrap_or("mods").to_string();
+        bot_set(shared, "abSpare", &botpage::ab_spare_set(&kept, who, v == "true"));
+        bot_paint(shared);
+        return;
+    }
+    // (the Games page's points games: one switched on or off (its own action made, or switched with it), or its
+    // command or a number typed: into its action, kept at once as actions are)
+    if let Some(kind) = key.strip_prefix("pg_") {
+        let on = v == "true";
+        actions_change(shared, |list| botpage::pgame_switch(list, kind, on));
+        return bot_paint(shared);
+    }
+    if let Some(kind) = key.strip_prefix("pgc_") { return actions_change(shared, |list| botpage::pgame_set(list, kind, "command", v)); }
+    if let Some((kind, field)) = key.strip_prefix("pgf_").and_then(|r| r.split_once('_')) { return actions_change(shared, |list| botpage::pgame_set(list, kind, field, v)); }
+    // (a Quick Answer's words or its answer, as it's typed)
+    if let Some((part, i)) = key.strip_prefix("qaAsk_").map(|i| ("ask", i)).or_else(|| key.strip_prefix("qaSay_").map(|i| ("say", i))).and_then(|(p, i)| i.parse::<usize>().ok().map(|i| (p, i))) {
+        let kept = bot_current(shared).get("qaList").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        bot_set(shared, "qaList", &botpage::qa_set(&kept, i, part, v));
+        return;
+    }
+    // (an Auto-Ban term's own reason, as it's typed: kept by its term)
+    if let Some(i) = key.strip_prefix("abR_").and_then(|i| i.parse::<usize>().ok()) {
+        let cur = bot_current(shared);
+        let get = |k: &str| cur.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        bot_set(shared, "abReasons", &botpage::ab_reason_set(&get("abTerms"), &get("abReasons"), i, v));
+        return;
+    }
     // (a HUD frame's own (the picked one's), or a nudge: in hudFrames, not settings of their own)
     if key.starts_with("hudF_") || key == "hudNudge" {
         let cur = bot_current(shared);
@@ -8772,10 +8906,149 @@ fn hook_id() -> String {
     (0..24u64).map(|k| { use std::hash::{BuildHasher, Hasher}; let mut h = std::collections::hash_map::RandomState::new().build_hasher(); h.write_u64(k); h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)); char::from_digit((h.finish() % 36) as u32, 36).unwrap_or('0') }).collect()
 }
 
+/// The Suite's Lights: a bridge or panels found ("hue:find", "nano:find") or linked ("hue:link", "nano:link"),
+/// Govee lights looked for, a make's unlinked, or a light tried ("try:<its place in the list>"). Finding and
+/// linking take a while (the home network asked; a button waited for): said when they're done, and the page
+/// drawn again
+/// What a look for Smart Life lights came to, said: how many are linked, and what to do about the rest
+fn tuya_look_line(l: omnipulse_core::lights::TuyaLook) -> String {
+    let mut parts = vec![if l.lights == 0 { "No Smart Life lights were found on your home network.".to_string() } else { format!("{} linked.", plural(l.lights, "Smart Life light", "Smart Life lights")) }];
+    if l.away > 0 { parts.push(format!("{} heard on your home network: switch {} on at the wall, then click Look for Them Again.", if l.away == 1 { "1 wasn't".to_string() } else { format!("{} weren't", l.away) }, if l.away == 1 { "it" } else { "them" })); }
+    if l.silent > 0 { parts.push(format!("{} answer: close the Smart Life app on your phone, then click Look for Them Again.", if l.silent == 1 { "1 didn't".to_string() } else { format!("{} didn't", l.silent) })); }
+    if l.newer > 0 { parts.push(format!("{} in a newer way that OmniPulse can't do yet.", if l.newer == 1 { "1 talks".to_string() } else { format!("{} talk", l.newer) })); }
+    if l.others > 0 { parts.push(format!("{} (a plug, a switch).", if l.others == 1 { "1 isn't a light".to_string() } else { format!("{} aren't lights", l.others) })); }
+    parts.join(" ")
+}
+
+fn lights_act(shared: &Shared, what: &str) {
+    use omnipulse_core::lights;
+    let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
+    let weak = shared.borrow().ui.clone();
+    // (said, the page drawn again; an address found is filled in, and one that's now linked is emptied
+    // again, as it's kept with the lights: nothing's left on the page to save)
+    let done = move |note: String, set: Option<(&'static str, String)>| {
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_status(note.into());
+            SHARED.with(|s| if let Some(sh) = s.borrow().clone() {
+                if let Some((k, v)) = &set { bot_set(&sh, k, v); if *k == "haToken" { bot_set(&sh, "haAddress", ""); } if *k == "tuyaSecret" { bot_set(&sh, "tuyaId", ""); } }
+                bot_paint(&sh);
+            });
+        });
+    };
+    let cur = bot_current(shared);
+    let typed = |k: &str| cur.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let wait = std::time::Duration::from_secs(30);
+    match what {
+        "hue:find" => {
+            say("Looking for your Hue Bridge...");
+            std::thread::spawn(move || { let found = lights::hue_find(); match found.first() {
+                Some(a) => done(if found.len() > 1 { format!("Found {} bridges. The first one's address is filled in.", found.len()) } else { "Found your bridge. Press its round button, then click Link.".into() }, Some(("hueAddress", a.clone()))),
+                None => done("No Hue Bridge answered on your home network. If you have one, type its address.".into(), None),
+            } });
+        }
+        "hue:link" => {
+            let addr = typed("hueAddress");
+            say("Asking your bridge. Press its round button now...");
+            std::thread::spawn(move || match lights::hue_link(&addr, wait) { Ok(h) => done(format!("Linked. Your bridge has {}.", plural(h.lights.len(), "light", "lights")), Some(("hueAddress", String::new()))), Err(e) => done(e, None) });
+        }
+        "hue:refresh" => {
+            say("Asking your bridge...");
+            std::thread::spawn(move || match lights::hue_refresh() { Ok(n) => done(format!("Your bridge has {}.", plural(n, "light", "lights")), None), Err(e) => done(format!("Couldn't reach your Hue Bridge: {e}"), None) });
+        }
+        "govee:find" => {
+            say("Looking for Govee lights...");
+            std::thread::spawn(move || match lights::govee_find() {
+                Ok(0) => done("No Govee lights answered. Switch on LAN Control for each light in the Govee Home app, then look again.".into(), None),
+                Ok(n) => done(format!("{} found.", plural(n, "Govee light", "Govee lights")), None),
+                Err(e) => done(e, None),
+            });
+        }
+        "nano:find" => {
+            say("Looking for Nanoleaf panels...");
+            std::thread::spawn(move || { let found = lights::nano_find(); match found.first() {
+                Some((a, name)) => done(format!("Found {name}. Hold its power button until its light flashes, then click Link."), Some(("nanoAddress", a.clone()))),
+                None => done("No Nanoleaf panels answered on your home network. If you have some, type their address.".into(), None),
+            } });
+        }
+        "nano:link" => {
+            let addr = typed("nanoAddress");
+            say("Asking your panels. Hold their power button until its light flashes...");
+            std::thread::spawn(move || match lights::nano_link(&addr, wait) { Ok(n) => done(format!("Linked: {}.", n.name), Some(("nanoAddress", String::new()))), Err(e) => done(e, None) });
+        }
+        // (Home Assistant: its address and a token made in it. Once it's linked the token's kept with the
+        // lights, and its box here is emptied)
+        "ha:link" => {
+            let (addr, token) = (typed("haAddress"), typed("haToken"));
+            say("Asking Home Assistant...");
+            std::thread::spawn(move || match lights::ha_link(&addr, &token) { Ok(a) => done(format!("Linked. Home Assistant has {}.", plural(a.lights.len(), "light", "lights")), Some(("haToken", String::new()))), Err(e) => done(e, None) });
+        }
+        "ha:refresh" => {
+            say("Asking Home Assistant...");
+            std::thread::spawn(move || match lights::ha_refresh() { Ok(n) => done(format!("Home Assistant has {}.", plural(n, "light", "lights")), None), Err(e) => done(e, None) });
+        }
+        // (Smart Life and Tuya: a sign-in with the phone app, by its User Code and a QR code; once the code's
+        // scanned, the lights' keys are read, the sign-in's ended, and the lights are listened for)
+        "tuya:qr" => {
+            let code = typed("tuyaCode");
+            say("Asking Tuya for a QR code...");
+            std::thread::spawn(move || match omnipulse_core::lights_tuya::qr_start(&code) {
+                Ok(()) => done("Scan the QR code with the Smart Life app and tap Confirm on your phone. Then click I've Scanned It.".into(), None),
+                Err(e) => done(e, None),
+            });
+        }
+        "tuya:done" => {
+            say("Checking with Tuya, then listening for your lights. This takes about 10 seconds...");
+            std::thread::spawn(move || match omnipulse_core::lights_tuya::qr_finish().and_then(lights::tuya_keep) {
+                Ok(l) => done(tuya_look_line(l), Some(("tuyaCode", String::new()))),
+                Err(e) => done(e, None),
+            });
+        }
+        "tuya:cancel" => {
+            omnipulse_core::lights_tuya::qr_cancel();
+            say("Cancelled.");
+            bot_paint(shared);
+        }
+        // (the other way: a Tuya developer project's Access ID and Access Secret, used once and emptied)
+        "tuya:dev" => {
+            let (id, secret) = (typed("tuyaId"), typed("tuyaSecret"));
+            say("Asking Tuya, then listening for your lights. This takes about 10 seconds...");
+            std::thread::spawn(move || match omnipulse_core::lights_tuya::cloud_devices(&id, &secret, omnipulse_core::lights_tuya::HOSTS).and_then(lights::tuya_keep) {
+                Ok(l) => done(tuya_look_line(l), Some(("tuyaSecret", String::new()))),
+                Err(e) => done(e, None),
+            });
+        }
+        "tuya:refresh" => {
+            say("Listening for your lights. This takes about 10 seconds...");
+            std::thread::spawn(move || match lights::tuya_refresh() { Ok(l) => done(tuya_look_line(l), None), Err(e) => done(e, None) });
+        }
+        "hue:forget" | "govee:forget" | "nano:forget" | "ha:forget" | "tuya:forget" => {
+            lights::forget(match what { "hue:forget" => "hue", "govee:forget" => "govee", "ha:forget" => "ha", "tuya:forget" => "tuya", _ => "nanoleaf" });
+            say("Unlinked.");
+            bot_paint(shared);
+        }
+        _ => {
+            let Some(i) = what.strip_prefix("try:").and_then(|i| i.parse::<usize>().ok()) else { return };
+            let Some(name) = lights::names(&lights::store()).get(i).cloned() else { return };
+            let cmd = lights::Cmd { lights: if i == 0 { String::new() } else { name.clone() }, what: "flash".into(), colour: (0, 255, 90), brightness: 100, seconds: 3.0 };
+            match lights::run(cmd) { Ok(_) => say(&format!("Flashing {name} for 3 seconds.")), Err(e) => say(&e) }
+        }
+    }
+}
+
 fn bot_act(shared: &Shared, act: &str) {
     let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
     // (a list's row typed into, taken out, or one added: kept as "a | b | c"; the page drawn again unless it's typing)
     // (your own colour: "colour:<key>" Windows' colour picker, from the one set; ":clear" back to the theme's own)
+    // (your own two colours swapped: "colourswap:<first's key>:<second's key>")
+    if let Some((a, b)) = act.strip_prefix("colourswap:").and_then(|r| r.split_once(':')) {
+        let cur = bot_current(shared);
+        let hex = |k: &str, d: &str| botpage::hex_of(&cur, k).unwrap_or_else(|| d.to_string());
+        let (x, y) = (hex(a, "#8e9bff"), hex(b, "#ff7ac8"));
+        bot_set(shared, a, &y);
+        bot_set(shared, b, &x);
+        bot_paint(shared);
+        return;
+    }
     if let Some(rest) = act.strip_prefix("colour:") {
         if let Some(key) = rest.strip_suffix(":clear") { bot_set(shared, key, ""); bot_paint(shared); return; }
         let key = rest.to_string();
@@ -8868,6 +9141,38 @@ fn bot_act(shared: &Shared, act: &str) {
         HUD_STEP.with(|s| s.set(was));
         return;
     }
+    // (Quick Answers: an empty one added to fill in, or one taken away (its ×))
+    if let Some(rest) = act.strip_prefix("qa:") {
+        let kept = bot_current(shared).get("qaList").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if rest == "add" {
+            match botpage::qa_add(&kept) { Ok(list) => bot_set(shared, "qaList", &list), Err(why) => say(&why) }
+        } else if let Some(i) = rest.strip_prefix("del:").and_then(|i| i.parse::<usize>().ok()) {
+            bot_set(shared, "qaList", &botpage::qa_del(&kept, i));
+        }
+        return bot_paint(shared);
+    }
+    // (Auto-Ban's terms: one added (typed, Enter), one taken away (its ×), or one's own reason opened (its cog))
+    if let Some(rest) = act.strip_prefix("term:") {
+        let cur = bot_current(shared);
+        let get = |k: &str| cur.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let open = botpage::AB_OPEN.with(|c| c.get());
+        if let Some(typed) = rest.strip_prefix("add:") {
+            match botpage::ab_term_add(&get("abTerms"), typed) {
+                Ok(terms) => { bot_set(shared, "abTerms", &terms); botpage::AB_OPEN.with(|c| c.set(-1)); }
+                Err(why) => say(&why),
+            }
+        } else if let Some(i) = rest.strip_prefix("del:").and_then(|i| i.parse::<usize>().ok()) {
+            let (terms, reasons) = botpage::ab_term_del(&get("abTerms"), &get("abReasons"), i);
+            bot_set(shared, "abTerms", &terms);
+            bot_set(shared, "abReasons", &reasons);
+            // (the one open, if it's after this one: still the same term)
+            botpage::AB_OPEN.with(|c| c.set(if open == i as i32 { -1 } else if open > i as i32 { open - 1 } else { open }));
+        } else if let Some(i) = rest.strip_prefix("cog:").and_then(|i| i.parse::<i32>().ok()) {
+            botpage::AB_OPEN.with(|c| c.set(if open == i { -1 } else { i }));
+        }
+        bot_paint(shared);
+        return;
+    }
     if let Some(rest) = act.strip_prefix("hud:") {
         let cur = bot_current(shared);
         let mut frames = hud::frames(cur.get("hudFrames").and_then(|v| v.as_str()).unwrap_or("[]"));
@@ -8935,9 +9240,7 @@ fn bot_act(shared: &Shared, act: &str) {
         } else if let Some(r) = rest.strip_prefix("pick:") {
             let n = nums(r);
             if n.len() == 2 {
-                let (px, py) = (n[0] * iw, n[1] * ih);
-                let hit = frames.iter().rposition(|f| { let a = |k: &str| f[k].as_f64().unwrap_or(0.0) as f32; px >= a("x") && px <= a("x") + a("w") && py >= a("y") && py <= a("y") + a("h") });
-                bot_set(shared, "hudSel", &hit.map(|i| i as i64).unwrap_or(-1).to_string());
+                bot_set(shared, "hudSel", &hud::pick(&frames, n[0] * iw, n[1] * ih, sel as i64).to_string());
             }
         } else if let Some(r) = rest.strip_prefix("set:") {
             // (the picked frame moved or sized by dragging it: its new box, as fractions of the screenshot, as is)
@@ -8987,6 +9290,8 @@ fn bot_act(shared: &Shared, act: &str) {
         return;
     }
     if let Some(id) = act.strip_prefix("sheet:") {
+        botpage::AB_OPEN.with(|c| c.set(-1));
+        botpage::hype_try("");
         // (Ko-fi's: a webhook address of your own on the relay, made the first time)
         // (and Throne's and Fourthwall's, each its own, the same way)
         for (kind, key) in [("throne", "throneUrl"), ("fourthwall", "fourthwallUrl")] {
@@ -9027,7 +9332,7 @@ fn bot_act(shared: &Shared, act: &str) {
             rt.spawn(async move { let _ = p.call("applySettings", vec![vals]).await; });
         }
         if let Some(ui) = shared.borrow().ui.upgrade() { let w = ui.global::<Wid>(); w.set_rev(w.get_rev() + 1); }
-        say(if now_on { "Switched on." } else { "Switched off: its page in OBS shows nothing, and costs nothing." });
+        say(if now_on { "Switched on." } else { "Switched off: its page on stream shows nothing, and costs nothing." });
         return;
     }
     // (the webcam overlay's setup: to another step)
@@ -9044,7 +9349,7 @@ fn bot_act(shared: &Shared, act: &str) {
     // (a dock, as it'll be in OBS: the real one, in a window of its own, the size of a dock)
     if let Some(path) = act.strip_prefix("dockprev:") {
         let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
-        let title = match path { "/dock/chat" => "Chat Dock", "/dock/activity" => "Activity Feed", "/dock/mod" => "Moderation Dock", "/dock/info" => "Stream Info", "/dock/stats" => "Session Stats", _ => "Viewer List" };
+        let title = match path { "/dock/chat" => "Chat Dock", "/dock/activity" => "Activity Feed", "/dock/mod" => "Moderation Dock", "/dock/info" => "Stream Info", "/dock/stats" => "Session Stats", "/dock/combined" => "Combined Dock 1", "/dock/combined2" => "Combined Dock 2", _ => "Viewer List" };
         if path.starts_with("/dock/") { if let Err(e) = web_preview(&format!("dock{}", path.replace('/', "-")), &format!("{title} Preview"), &format!("http://127.0.0.1:{port}{path}"), 440, 720) { say(&e); } }
         return;
     }
@@ -9065,9 +9370,12 @@ fn bot_act(shared: &Shared, act: &str) {
         if let Some(ui) = ui { ui.invoke_flow_act(if how == "paste" { "paste".into() } else { "restore".into() }); }
         return;
     }
+    if let Some(rest) = act.strip_prefix("lights:") { return lights_act(shared, rest); }
     if let Some(rest) = act.strip_prefix("call:") {
         let (method, arg) = rest.split_once(':').unwrap_or((rest, ""));
         let (method, arg) = (method.to_string(), arg.to_string());
+        // (a hype train tried: its preview shows the kind tried, whether or not the Suite's running)
+        if method == "suiteTest" && arg.starts_with("hype") { botpage::hype_try(&arg); bot_paint(shared); }
         let Some(p) = plugrun::get(botpage::BOT) else { return say("Turn the Suite on first.") };
         let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
         rt.spawn(async move {
@@ -9271,11 +9579,6 @@ fn settings_index(a: &App) -> Vec<SetFound> {
     }
     for (cat, label, note, key, _) in SET_ROWS.iter().copied() {
         let cat = if matches!(key, "scOn" | "spOn" | "ytOn" | "scrobble") { "Integrations" } else { cat };
-        // (Alerts: found in the Stream Widget's page)
-        if key == "alertsOn" {
-            out.push(SetFound { path: format!("{} \u{203a} {}", path(cat), panels::title("widget")), label: label.into(), note: note.into(), cat: cat.into(), panel: "widget".into(), key: key.into(), toggle: true });
-            continue;
-        }
         out.push(SetFound { path: path(cat), label: label.into(), note: note.into(), cat: cat.into(), panel: String::new(), key: key.into(), toggle: true });
     }
     let ip = omnipulse_core::lan_ip().unwrap_or_else(|| "THIS-PC".into());
@@ -9349,7 +9652,7 @@ fn panel_open(shared: &Shared, name: &str) {
         let output = panels::output_of(name).map(|(k, _)| k.to_string());
         let name = output.as_deref().unwrap_or(name);
         let cat = match name {
-            "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "multichat" => "Streaming",
+            "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" => "Streaming",
             n if n.starts_with("social:") => "Streaming",
             "youtube" => "Integrations",
             n if n.starts_with("alert:") => "Streaming",
@@ -9359,19 +9662,18 @@ fn panel_open(shared: &Shared, name: &str) {
             _ => "Library",
         };
         let mut path = vec![("Settings".to_string(), "root".to_string()), (cat.to_string(), format!("cat:{cat}"))];
-        let widgety = matches!(name, "widget" | "lyricsw" | "alerts" | "alertlist" | "requests" | "replies" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "multichat") || name.starts_with("alert:") || name.starts_with("social:");
+        let widgety = matches!(name, "widget" | "lyricsw" | "alerts" | "alertlist" | "requests" | "replies" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat") || name.starts_with("alert:") || name.starts_with("social:");
         if widgety && plugin_on(&shared.borrow().web.prefs, botpage::BOT) {
             if let Some(m) = bot_manifest() { path.push((place_label(&m), format!("plugin:{}", botpage::BOT))); }
             let which = BOT_WIDGETS.with(|w| w.borrow().clone());
             if !which.is_empty() && name != "requests" && name != "replies" { path.push((widgets_title(&which).into(), format!("bot{which}"))); }
         }
         match name {
-            "alerts" => path.push((panels::title("widget"), "panel:widget".into())),
-            "alertlist" => { path.push((panels::title("widget"), "panel:widget".into())); path.push((panels::title("alerts"), "panel:alerts".into())); }
+            // (Alerts is a page of its own, beside Now Playing, not under it)
+            "alertlist" => path.push((panels::title("alerts"), "panel:alerts".into())),
             "replies" => path.push((panels::title("requests"), "panel:requests".into())),
             n if n.starts_with("social:") => path.push((panels::title("socials"), "panel:socials".into())),
             n if n.starts_with("alert:") => {
-                path.push((panels::title("widget"), "panel:widget".into()));
                 path.push((panels::title("alerts"), "panel:alerts".into()));
                 path.push((panels::title("alertlist"), "panel:alertlist".into()));
             }
@@ -9541,6 +9843,7 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
     }
     let fields = panels::fields(name, vals, &shared.borrow().web.prefs, &omnipulse_core::lan_ip().unwrap_or_else(|| "THIS-PC".into()));
     let text = |v: &serde_json::Value| match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Null => String::new(), x => x.to_string() };
+    let accents = theme_accents(&shared.borrow().web.prefs);
     let rows: Vec<PlugField> = fields.iter().map(|f| {
         let key = f["key"].as_str().unwrap_or("").to_string();
         let kind = f["type"].as_str().unwrap_or("text").to_string();
@@ -9549,26 +9852,38 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
         let now = if kind == "togglecfg" { serde_json::json!(set_row_on(&shared.borrow().web.prefs, &key, false)) } else { vals.get(&key).cloned().unwrap_or_default() };
         let labels = || -> Vec<slint::SharedString> { f["labels"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(slint::SharedString::from)).collect() };
         let options: Vec<slint::SharedString> = match kind.as_str() {
-            "row" | "select" | "designpick" | "themepick" | "stepper" | "wave" => labels(),
+            "row" | "select" | "designpick" | "themepick" | "alertpick" | "stepper" | "wave" => labels(),
             "range" | "rangenum" => vec![f["min"].to_string().into(), f["max"].to_string().into(), f["step"].to_string().into(), f["unit"].as_str().unwrap_or("").into()],
             "togglecfg" => vec!["Configure".into()],
+            // (colours picked by eye: the automatic one, the ready-made pairs, your own)
+            "palette" => std::iter::once(f["auto"].as_str().unwrap_or("Your App Theme's").into()).chain(panels::PALETTES.iter().map(|p| p.0.into())).chain(std::iter::once("Your Own".into())).collect(),
             _ => Vec::new(),
         };
+        // (a palette's swatches, two to a choice: the app theme's, each pair's, and your own (the theme's until set))
+        let cols: Vec<slint::Color> = if kind == "palette" {
+            let own = |k: &str, d: &str| vals.get(f[k].as_str().unwrap_or("")).and_then(|v| v.as_str()).filter(|c| look::Rgb::parse(c).is_some()).unwrap_or(d).to_string();
+            let mut all = vec![accents.0.clone(), accents.1.clone()];
+            for p in panels::PALETTES { all.push(p.1.to_string()); all.push(p.2.to_string()); }
+            all.push(own("c1", &accents.0));
+            all.push(own("c2", &accents.1));
+            all.iter().map(|h| look::Rgb::parse(h).map(|c| c.slint()).unwrap_or_default()).collect()
+        } else { Vec::new() };
         // (where it is among its options; a colour: its value as 0xRRGGBB, -1 if it isn't one)
         let at: i32 = match kind.as_str() {
-            "select" | "designpick" | "themepick" | "stepper" => f["options"].as_array().and_then(|o| o.iter().position(|o| panels::same(o, &now))).unwrap_or(0) as i32,
+            "select" | "designpick" | "themepick" | "alertpick" | "stepper" => f["options"].as_array().and_then(|o| o.iter().position(|o| panels::same(o, &now))).unwrap_or(0) as i32,
             "color" => now.as_str().and_then(|c| c.strip_prefix('#')).filter(|c| c.len() == 6).and_then(|c| i32::from_str_radix(c, 16).ok()).unwrap_or(-1),
+            "palette" => panels::palette_at(vals, f) as i32,
             _ => 0,
         };
         let value = match kind.as_str() {
             "row" | "togglecfg" => if now.as_bool() == Some(true) { "true".into() } else { "false".into() },
-            "select" | "designpick" | "themepick" | "stepper" => f["labels"][at.max(0) as usize].as_str().unwrap_or("").to_string(),
+            "select" | "designpick" | "themepick" | "alertpick" | "stepper" => f["labels"][at.max(0) as usize].as_str().unwrap_or("").to_string(),
             "range" | "rangenum" => now.as_f64().unwrap_or(f["min"].as_f64().unwrap_or(0.0)).to_string(),
             "toggle" => if now.as_bool() == Some(true) { "true".into() } else { "false".into() },
             "info" | "output" | "button" => f["value"].as_str().unwrap_or("").to_string(),
             _ => text(&now),
         };
-        PlugField { changed: kind != "togglecfg" && pf_changed(&key), label: f["label"].as_str().unwrap_or("").into(), note: f["note"].as_str().unwrap_or("").into(), value: value.into(), kind: kind.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), key: key.into(), at }
+        PlugField { changed: kind != "togglecfg" && pf_changed(&key), label: f["label"].as_str().unwrap_or("").into(), note: f["note"].as_str().unwrap_or("").into(), value: value.into(), kind: kind.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), key: key.into(), at, cols: ModelRc::from(Rc::new(VecModel::from(cols))) }
     }).collect();
     PANEL_FIELDS.with(|p| *p.borrow_mut() = fields);
     if let Some(ui) = shared.borrow().ui.upgrade() {
@@ -9619,7 +9934,7 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
     let changed = key.clone();
     let redraw = match f["type"].as_str().unwrap_or("") {
         "toggle" => { vals.insert(key, serde_json::json!(v == "true")); true }
-        "select" | "designpick" | "themepick" | "stepper" => {
+        "select" | "designpick" | "themepick" | "alertpick" | "stepper" => {
             let opts = f["options"].as_array().cloned().unwrap_or_default();
             let now = vals.get(&key).cloned().unwrap_or_default();
             // (picked from its list, or − / +: by its place; else on to the next)
@@ -9638,6 +9953,13 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             vals.insert(key, serde_json::json!((x * 1000.0).round() / 1000.0));
             // (slid: not drawn again under the pointer; typed in: drawn again, the slider where it is)
             typed
+        }
+        // (colours picked by eye: the automatic one, a ready-made pair, or your own (from what's showing now))
+        "palette" => {
+            let at = v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()).unwrap_or(0);
+            let accents = theme_accents(&shared.borrow().web.prefs);
+            panels::palette_pick(&mut vals, &f, at, (&accents.0, &accents.1));
+            true
         }
         "color" => {
             if v == "\u{3}pick" {
@@ -9792,6 +10114,11 @@ fn panel_press(shared: &Shared, key: &str) {
         let vals = PF_EDIT.with(|e| e.borrow().as_ref().map(|x| x.1.clone())).unwrap_or_default();
         return cue_play(shared, &vals);
     }
+    // (the Combined Dock's ready-made arrangements: put on the page, yours to save)
+    if key == "comboOne" || key == "comboTwo" {
+        PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { for (k, p) in docksets::combined_preset(key == "comboTwo") { v.insert(k.into(), serde_json::json!(p)); } });
+        return pf_paint(shared);
+    }
     // (Play From: a source moved up a place, or the first pressed: the order reset)
     if let Some(id) = key.strip_prefix("playFrom:") {
         let first = playfrom::sources(&shared.borrow().web.prefs).first().map(|x| x.0.clone()).unwrap_or_default();
@@ -9855,7 +10182,7 @@ fn panel_press(shared: &Shared, key: &str) {
         outs.push(serde_json::Map::new());
         let n = outs.len() + 1;
         outputs_put(shared, kind, outs);
-        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Output {n} added. Copy its address into OBS.").into()); }
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Output {n} added. Copy its address into your streaming software.").into()); }
         return pf_paint(shared);
     }
     if let Some((kind, n)) = key.strip_prefix("outDel:").and_then(|r| r.split_once(':')).and_then(|(k, n)| n.parse::<usize>().ok().map(|n| (k.to_string(), n))) {
@@ -10356,6 +10683,7 @@ fn live_path(ui: &AppWindow) -> Option<String> {
         "dockviewers" => "/dock/viewers?preview=1".to_string(),
         "dockinfo" => "/dock/info?preview=1".to_string(),
         "dockstats" => "/dock/stats?preview=1".to_string(),
+        "dockcombined" => "/dock/combined?preview=1".to_string(),
         // (with no platforms added, the drawing's sample ones: the real one would be empty)
         "socials" if !ui.get_pf_social().sample => format!("/socials?{q}"),
         // (its look is in its address, as an OBS source's is: the page's settings put there)
@@ -10410,7 +10738,10 @@ fn live_widget(shared: &Shared) {
     // and resizes with the page, under menus and dialogs like anything else)
     let (w, h) = (g.get_w(), g.get_h());
     if w < 2.0 || h < 2.0 { return; }
-    let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(-(w as f64) - 400.0, 0.0).into(), size: wry::dpi::LogicalSize::new(w as f64, h as f64).into() };
+    // (the Lyrics Widget's: the size its source has on stream, 1280 by 400, so its lines are as big and as many
+    // as they'll be there; its picture is shrunk to the spot, which has that shape)
+    let (vw, vh) = if ui.get_pf_preview() == "lyrics" { (1280.0, 400.0) } else { (w as f64, h as f64) };
+    let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(-vw - 400.0, 0.0).into(), size: wry::dpi::LogicalSize::new(vw, vh).into() };
     let at = (0.0, 0.0, w, h, true);
     let made = LIVE.with(|l| l.borrow().is_some());
     if !made {
@@ -10548,6 +10879,9 @@ thread_local! {
     static BLIVE_FILM: RefCell<Option<Film>> = const { RefCell::new(None) };
 }
 
+/// The least time between two pictures of a filmed page: about 30 a second
+const FILM_GAP: std::time::Duration = std::time::Duration::from_millis(33);
+
 /// A web view's page filmed from now: each picture ({"data": "<a PNG, base64>", ...}) given to `frame` as it
 /// comes, and acknowledged, which is what lets the next one be sent. None if it can't be filmed
 fn film_start(view: &wry::WebView, mut frame: impl FnMut(&serde_json::Value) + 'static) -> Option<Film> {
@@ -10556,15 +10890,26 @@ fn film_start(view: &wry::WebView, mut frame: impl FnMut(&serde_json::Value) + '
     let rx = unsafe { view.webview().GetDevToolsProtocolEventReceiver(windows::core::PCWSTR(name.as_ptr())) }.ok()?;
     let last = Rc::new(std::cell::Cell::new(None));
     let l2 = last.clone();
+    // (when the last picture was acknowledged, or is going to be)
+    let acked = std::cell::Cell::new(None);
     let handler = webview2_com::DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else { return Ok(()) };
         let mut json = windows::core::PWSTR::null();
         unsafe { args.ParameterObjectAsJson(&mut json)? };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&webview2_com::take_pwstr(json)) else { return Ok(()) };
         if let (Some(wv), Some(id)) = (sender, v["sessionId"].as_i64()) {
-            let (m, p) = (windows::core::HSTRING::from("Page.screencastFrameAck"), windows::core::HSTRING::from(format!("{{\"sessionId\":{id}}}")));
-            let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _: String| Ok(())));
-            let _ = unsafe { wv.CallDevToolsProtocolMethod(windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(p.as_ptr()), &done) };
+            // (acknowledged no sooner than FILM_GAP after the last one was: the page sends its next picture only
+            // once this one is, so a page that never stops moving is filmed at about 30 a second. As fast as it could
+            // draw (75 a second and more), reading the pictures left the window no time for anything else)
+            let ack = move || {
+                let (m, p) = (windows::core::HSTRING::from("Page.screencastFrameAck"), windows::core::HSTRING::from(format!("{{\"sessionId\":{id}}}")));
+                let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _: String| Ok(())));
+                let _ = unsafe { wv.CallDevToolsProtocolMethod(windows::core::PCWSTR(m.as_ptr()), windows::core::PCWSTR(p.as_ptr()), &done) };
+            };
+            let now = std::time::Instant::now();
+            let at = acked.get().map(|t: std::time::Instant| t + FILM_GAP).filter(|t| *t > now);
+            acked.set(Some(at.unwrap_or(now)));
+            match at { Some(t) => slint::Timer::single_shot(t - now, ack), None => ack() }
         }
         l2.set(Some(std::time::Instant::now()));
         if std::env::var_os("OMNIPULSE_SELFTEST").is_some() {
@@ -10625,12 +10970,13 @@ fn accounts_shared(shared: &Shared, from: &str, acct: serde_json::Map<String, se
 fn mod_do(shared: &Shared, mut cmd: serde_json::Value) {
     if cmd["do"] == "jam" { return jam_mod(shared, &cmd); }
     // (the stream's player signed in: Twitch's or Kick's own sign-in page, in a window of OmniPulse's built-in
-    // browser, which the player on Mod View's page shares; nothing of it is seen or kept by OmniPulse)
+    // browser, which the player on Mod View's page shares; nothing of it is seen or kept by OmniPulse. The window
+    // is silent, and Twitch's closes itself once the sign-in's done: see web_preview)
     if cmd["do"] == "playersignin" {
         let kick = cmd["platform"] == "kick";
         let (url, title) = if kick { ("https://kick.com/", "Sign In to Kick for the Player") } else { ("https://www.twitch.tv/login", "Sign In to Twitch for the Player") };
         match web_preview(if kick { "player-kick" } else { "player-twitch" }, title, url, 560, 780) {
-            Ok(()) => omnipulse_core::modsuite::notice(if kick { "Kick is open in a window. Sign in there (Log In, top right), close the window, then click Reload the Stream." } else { "Twitch's sign-in is open in a window. Sign in there, close the window, then click Reload the Stream." }),
+            Ok(()) => omnipulse_core::modsuite::notice(if kick { "Kick is open in a window. Sign in there (Log In, top right), then close the window. The stream reloads when you do." } else { "Twitch's sign-in is open in a window. Sign in there. The window closes itself when you're done, and the stream reloads." }),
             Err(e) => omnipulse_core::modsuite::notice(&format!("Couldn't open the sign-in window: {e}")),
         }
         return;
@@ -11016,7 +11362,7 @@ fn panel_save(shared: &Shared, name: &str, vals: serde_json::Map<String, serde_j
         PF_EDIT.with(|e| e.borrow_mut().take());
         // (you stay where you were: the page again, as it's saved)
         panel_open(shared, name);
-        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("{} saved. OBS shows it within a few seconds.", docksets::title(name)).into()); }
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("{} saved. Your streaming software shows it within a few seconds.", docksets::title(name)).into()); }
         return;
     }
     // (an output's look: kept as what differs from the first's, then back to the widget's page)
@@ -11184,7 +11530,7 @@ fn pf_paint(shared: &Shared) {
         let at = f["options"].as_array().and_then(|o| o.iter().position(|o| Some(o) == vals.get(&key))).unwrap_or(0) as i32;
         // (the chatbot's Actions: a button that opens their page)
         let (kind, press) = if kind == "actions" { ("button".to_string(), "Open Actions") } else { let p = f["press"].as_str().unwrap_or("Go"); (kind, p) };
-        Some(PlugField { changed: pf_changed(&key), label: botpage::title_case(f["label"].as_str().unwrap_or(&key)).into(), note: f["note"].as_str().unwrap_or("").into(), value: if kind == "button" { press.into() } else { vals.get(&key).map(text).unwrap_or_default().into() }, kind: kind.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), key: key.into(), at })
+        Some(PlugField { changed: pf_changed(&key), label: botpage::title_case(f["label"].as_str().unwrap_or(&key)).into(), note: f["note"].as_str().unwrap_or("").into(), value: if kind == "button" { press.into() } else { vals.get(&key).map(text).unwrap_or_default().into() }, kind: kind.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), key: key.into(), at, cols: Default::default() })
     }).collect();
     if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_pf_fields(ModelRc::from(Rc::new(VecModel::from(rows)))); }
 }
@@ -14633,12 +14979,21 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
     let timer = slint::Timer::default();
     let (key2, url2) = (key.to_string(), url.to_string());
     let coloured = std::cell::Cell::new(None);
+    // (a sign-in window for the stream's player: nothing in it is for hearing, and where a sign-in lands plays a
+    // stream (Twitch's front page, Kick's), which was heard with the window out of sight behind the app)
+    let signin = key.starts_with("player-");
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
         PREVIEWS.with(|p| {
             let mut p = p.borrow_mut();
             let Some(at) = p.iter().position(|x| x.0 == key2) else { return };
             // (closed: its web view and window let go)
-            if !p[at].1.window().is_visible() { p[at].2.take(); p[at].3.stop(); return; }
+            if !p[at].1.window().is_visible() {
+                p[at].2.take();
+                p[at].3.stop();
+                // (a sign-in's: the stream on Mod View's page loaded again, signed in now)
+                if signin { omnipulse_core::modsuite::player_reload(); }
+                return;
+            }
             let (win, view) = (&p[at].1, &p[at].2);
             // (its frame in the app's colours, as the main window's is, and again when the theme changes)
             if let Some((bg, text)) = theme_now() {
@@ -14646,16 +15001,50 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
             }
             let size = win.window().size();
             let rect = wry::Rect { position: wry::dpi::PhysicalPosition::new(0, 0).into(), size: wry::dpi::PhysicalSize::new(size.width, size.height).into() };
-            if let Some(v) = view { let _ = v.set_bounds(rect); return; }
+            if let Some(v) = view {
+                let _ = v.set_bounds(rect);
+                // (Twitch's sign-in done: it lands on Twitch's front page. The window closes itself)
+                if key2 == "player-twitch" && v.url().is_ok_and(|u| twitch_front(&u)) {
+                    let _ = p[at].1.hide();
+                    p[at].2.take();
+                    p[at].3.stop();
+                    omnipulse_core::modsuite::player_reload();
+                    omnipulse_core::modsuite::notice("You're signed in to Twitch. The stream is reloading.");
+                    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: sign-in window {key2}: closed itself"); }
+                }
+                return;
+            }
             use slint::winit_030::WinitWindowAccessor;
             // (Mod View's: the theme's background under its page while it loads, not white)
             let back = theme_now().filter(|_| themed).map(|(bg, _)| (bg.red(), bg.green(), bg.blue(), 255));
-            let made = win.window().with_winit_window(|w| { let mut b = wry::WebViewBuilder::new().with_url(&url2).with_autoplay(true).with_bounds(rect); if let Some(c) = back { b = b.with_background_color(c); } b.build_as_child(w).ok() }).flatten();
+            let made = win.window().with_winit_window(|w| { let mut b = wry::WebViewBuilder::new().with_url(&url2).with_autoplay(!signin).with_bounds(rect); if let Some(c) = back { b = b.with_background_color(c); } b.build_as_child(w).ok() }).flatten();
+            if let (true, Some(v)) = (signin, made.as_ref()) {
+                let silent = view_mute(v);
+                if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: sign-in window {key2}: silent {silent}"); }
+            }
             p[at].2 = made;
         });
     });
     PREVIEWS.with(|p| p.borrow_mut().push((key.to_string(), win, None, timer)));
     Ok(())
+}
+
+/// Twitch's front page (where its sign-in lands once it's done), whatever follows the address
+fn twitch_front(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://www.twitch.tv") else { return false };
+    rest.is_empty() || rest == "/" || rest.starts_with("/?") || rest.starts_with("/#") || rest.starts_with('?')
+}
+
+/// A web view made silent, whatever its pages play (a sign-in window's); whether it is now
+fn view_mute(view: &wry::WebView) -> bool {
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+    let Ok(w) = view.webview().cast::<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8>() else { return false };
+    unsafe {
+        let _ = w.SetIsMuted(true);
+        let mut is = windows::core::BOOL(0);
+        w.IsMuted(&mut is).is_ok() && is.as_bool()
+    }
 }
 
 /// The theme's background and its text's colour, as the main window has them now
@@ -15440,6 +15829,30 @@ fn plugin_app(shared: &Shared, plugin: &str, ask: serde_json::Value, answer: Box
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
             match ask["op"].as_str().unwrap_or("") { "dockChat" => { if omnipulse_core::docks::chat_push(v.clone()).is_some() { hl_cue(shared); } } "dockGone" => omnipulse_core::docks::chat_gone(&s("platform"), &s("id"), &s("login")), _ => omnipulse_core::docks::activity_push(v.clone()) }
             send(serde_json::json!({ "ok": true }));
+        }
+        // (the chatbot's TikTok: your LIVE's chat listened to by your name, what's heard handed back to it an event at
+        // a time; an empty name stops it)
+        "tiktok" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            let user = args.first().and_then(|v| v["user"].as_str()).unwrap_or("").to_string();
+            let rt = shared.borrow().rt.clone();
+            let rt2 = rt.clone();
+            tiktok::start(&rt, &user, std::sync::Arc::new(move |ev: serde_json::Value| {
+                if let Some(p) = plugrun::get(botpage::BOT) { rt2.spawn(async move { let _ = p.call("tiktok", vec![ev]).await; }); }
+            }));
+            send(serde_json::json!({ "ok": true }));
+        }
+        // (a Set the Lights step: the lights linked in the Suite's Lights, on the home network)
+        "lights" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            let a = args.first().cloned().unwrap_or(serde_json::Value::Null);
+            let text = |k: &str| a[k].as_str().unwrap_or("").trim().to_string();
+            let what = text("what");
+            let Some(colour) = omnipulse_core::lights::colour(&text("colour")).or((what == "on" || what == "off").then_some((255, 255, 255))) else {
+                return send(serde_json::json!({ "error": format!("\"{}\" isn't a colour (try #ff0000, or red)", text("colour")) }));
+            };
+            let cmd = omnipulse_core::lights::Cmd { lights: text("lights"), what, colour, brightness: a["brightness"].as_f64().unwrap_or(100.0).clamp(1.0, 100.0) as u8, seconds: a["seconds"].as_f64().unwrap_or(0.0) };
+            send(match omnipulse_core::lights::run(cmd) { Ok(n) => serde_json::json!({ "ok": true, "lights": n }), Err(e) => serde_json::json!({ "error": e }) });
         }
         // (a text file of yours, written: a chatbot's Write to a File, for an OBS Text source)
         "writeFile" => {
@@ -18230,6 +18643,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 w if w.starts_with("songfind:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { pref_put(&sh, "missingSongs", serde_json::json!([{ "key": "sp:test1", "title": &w[9..], "artist": "" }, { "key": "sp:test2", "title": "Another Song", "artist": "Someone" }])); paint_settings(&sh.borrow()); song_find_open(&sh, "sp:test1", &w[9..], ""); } }
                 w if w.starts_with("songfindpick:") => { ui.global::<SongFind>().invoke_pick(w[13..].parse().unwrap_or(0)); if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { let a = sh.borrow(); println!("selftest: song find picked: links {}, still missing {}", a.web.prefs["songLinks"], a.web.prefs["missingSongs"].as_array().map_or(0, |l| l.len())); } }
                 // (Mod View's page: Open in Its Own Window clicked; its window's there, and the page left)
+                // (the player's sign-in window, as if Twitch's sign-in had just finished: its front page)
+                "signinfront" => PREVIEWS.with(|p| for x in p.borrow().iter().filter(|x| x.0 == "player-twitch") { if let Some(v) = &x.2 { println!("selftest: sign-in window to the front page: {:?}", v.load_url("https://www.twitch.tv/").is_ok()); } }),
                 "modpop" => { ui.invoke_mod_pop(); println!("selftest: mod pop: {} window(s), page {}", PREVIEWS.with(|p| p.borrow().iter().filter(|x| x.0 == "modview").count()), ui.get_page()); }
                 // (the name typed in the title bar and Enter pressed: what its box calls)
                 w if w.starts_with("titlename:") => { ui.set_title_editing(false); ui.invoke_app_name_changed(w[10..].into()); println!("selftest: app name \"{}\", sign-in invitation {}", ui.get_app_name(), ui.get_title_prompt()); }
@@ -18238,6 +18653,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 "unround" => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { pref_put(&sh, "appRounded", serde_json::json!(false)); apply_look(&sh); } }
                 // (the chatbot's Actions page, and a new action on it from a template)
                 "flows" => flows_open(&s),
+                // (an action started by its web address's name, as a call to that address does: "webaction:<name>")
+                w if w.starts_with("webaction:") => {
+                    let name = w[10..].to_string();
+                    match plugrun::get(BOT) {
+                        Some(p) => { let rt = s.borrow().rt.clone(); rt.spawn(async move { println!("selftest: web action {name}: {:?}", p.call("appEvent", vec![serde_json::json!("web"), serde_json::json!({ "name": name })]).await); }); }
+                        None => println!("selftest: web action {name}: the Suite isn't running"),
+                    }
+                }
                 w if w.starts_with("flownew:") => ui.invoke_flow_new(w[8..].parse().unwrap_or(0)),
                 // (a backup restored, as Restore would: restore:<its path>; a run like this keeps nothing)
                 // ("botimp:nightbot:somechannel": Import From Another Bot (WIP) opened, and that channel's list asked for;
@@ -19158,5 +19581,14 @@ mod missing_song_tests {
         // (a private SoundCloud song has no link to give; a Spotify one doesn't play from a link)
         assert_eq!(find_link(&Track { src: crate::track::Src::SoundCloud(5), ..Default::default() }), None);
         assert_eq!(find_link(&Track { src: crate::track::Src::Spotify("x".into()), ..Default::default() }), None);
+    }
+}
+
+#[cfg(test)]
+mod signin_tests {
+    #[test]
+    fn twitchs_sign_in_is_done_only_on_its_front_page() {
+        for done in ["https://www.twitch.tv/", "https://www.twitch.tv", "https://www.twitch.tv/?no-reload=true", "https://www.twitch.tv/#x"] { assert!(super::twitch_front(done), "{done}"); }
+        for not in ["https://www.twitch.tv/login", "https://www.twitch.tv/login?x=1", "https://www.twitch.tv/somechannel", "https://passport.twitch.tv/", "https://www.twitch.tv.example.com/", "https://kick.com/", "about:blank", ""] { assert!(!super::twitch_front(not), "{not}"); }
     }
 }

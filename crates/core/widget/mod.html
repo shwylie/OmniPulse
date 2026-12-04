@@ -23,7 +23,7 @@
   body.win #grid { padding: 10px; }
   /* behind it all: the two accents as soft light, drifting slowly */
   /* (see-through: the app's own page behind it, so it sits in the app, not in a box of its own; no edge round it) */
-  #grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; height: 100vh; gap: 10px; padding: 0; }
+  #grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); height: 100vh; gap: 10px; padding: 0; }
   /* each quarter: glass over the light, its edge the gradient */
   .q { background: color-mix(in srgb, var(--panel) 78%, transparent); border: 1px solid transparent; border-radius: var(--r); overflow: hidden; min-width: 0; min-height: 0; position: relative;
     background-image: linear-gradient(color-mix(in srgb, var(--panel) 82%, transparent), color-mix(in srgb, var(--panel) 82%, transparent)), var(--grad); background-origin: border-box; background-clip: padding-box, border-box;
@@ -31,6 +31,22 @@
   #stream { grid-column: 1; grid-row: 1; background: #000; }
   #controls { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; }
   #chat { grid-column: 2; grid-row: 1 / span 2; }
+  /* the layouts (the Layout button, by the tabs): Quarters is the grid above; a tall window stacks by itself */
+  body[data-lay="flip"] #stream, body[data-lay="flip"] #controls { grid-column: 2; }
+  body[data-lay="flip"] #chat { grid-column: 1; }
+  body[data-lay="theatre"] #grid { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1.9fr) minmax(0, 1fr); }
+  body[data-lay="chat"] #stream, body[data-lay="chatstack"] #stream { display: none; }
+  body[data-lay="chat"] #chat { grid-column: 1; grid-row: 1 / span 2; }
+  body[data-lay="chat"] #controls { grid-column: 2; grid-row: 1 / span 2; }
+  body[data-lay="stack"] #grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1.3fr) minmax(0, 1fr); }
+  body[data-lay="stack"] #stream { grid-column: 1; grid-row: 1; aspect-ratio: 16 / 9; max-height: 42vh; width: 100%; }
+  body[data-lay="stack"] #chat { grid-column: 1; grid-row: 2; }
+  body[data-lay="stack"] #controls { grid-column: 1; grid-row: 3; }
+  body[data-lay="chatstack"] #grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.4fr) minmax(0, 1fr); }
+  body[data-lay="chatstack"] #chat { grid-column: 1; grid-row: 1; }
+  body[data-lay="chatstack"] #controls { grid-column: 1; grid-row: 2; }
+  /* a small window: less room round things */
+  @media (max-width: 700px), (max-height: 520px) { #grid { gap: 6px; } body.win #grid { padding: 6px; } }
   iframe { border: 0; width: 100%; height: 100%; display: block; background: transparent; }
   /* nothing watched yet: the sword in its rings, over the gradient (as its card in Settings) */
   #stream .none { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 18px; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #ffffffd8; background: var(--grad); overflow: hidden; }
@@ -50,6 +66,7 @@
   .warn { border: 1px solid var(--red); color: var(--text); background: color-mix(in srgb, var(--red) 12%, transparent); border-radius: var(--r); padding: 8px 10px; margin-bottom: 8px; }
   .live { background: var(--red); color: #fff; border-radius: 4px; padding: 0 6px; font-weight: 700; font-size: 11px; }
   /* the controls' tabs */
+  #controls { container-type: inline-size; }
   #tabs { display: flex; gap: 6px; padding: 10px 10px 8px; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); flex: none; align-items: center; }
   #tabs .brand { display: flex; align-items: center; gap: 6px; margin-right: 6px; font-weight: 800; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
   #tabs .brand svg { width: 16px; height: 16px; fill: var(--accent2); }
@@ -57,6 +74,41 @@
   body.sq #tabs button { border-radius: 0; }
   #tabs button:hover { color: var(--text); background: #ffffff10; }
   #tabs button.on { color: #fff; background: var(--grad); box-shadow: 0 4px 14px color-mix(in srgb, var(--accent2) 45%, transparent); }
+  /* the tabs themselves: they scroll sideways when there's no room for all four, so none is ever out of reach */
+  #tabList { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #tabList::-webkit-scrollbar { display: none; }
+  #tabList button { flex: none; white-space: nowrap; }
+  #tabs button.lay { flex: none; padding: 6px 8px; display: flex; align-items: center; }
+  #tabs button.lay svg { width: 16px; height: 16px; fill: currentColor; display: block; }
+  #tabs button.lay.open { color: var(--text); background: #ffffff18; }
+  @container (max-width: 440px) {
+    #tabs { padding: 8px 6px 6px; gap: 2px; }
+    #tabs .brand { display: none; }
+    #tabList { gap: 2px; }
+    #tabList button { padding: 6px 9px; }
+    .pane { padding: 8px; }
+  }
+  /* the layouts to pick from: each a small drawing (the stream in the gradient, chat light, your controls dim) */
+  #layPop { position: fixed; z-index: 20; width: min(330px, calc(100vw - 16px)); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 10px; box-shadow: 0 10px 30px #0009; }
+  #layPop[hidden] { display: none; }
+  #layPop .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+  #layPop button.lt { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 4px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: var(--r); font: inherit; font-weight: 600; font-size: 12px; cursor: pointer; }
+  #layPop button.lt:hover { border-color: var(--accent); }
+  #layPop button.lt.on { border-color: transparent; background-image: linear-gradient(var(--bg), var(--bg)), var(--grad); background-origin: border-box; background-clip: padding-box, border-box; }
+  #layPop .key { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 8px 2px 0; color: var(--dim); font-size: 12px; }
+  #layPop .key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  #layPop p { margin: 6px 2px 0; color: var(--dim); font-size: 12px; }
+  .mini { width: 54px; height: 38px; display: grid; gap: 2px; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+  .mini i { border-radius: 2px; min-width: 0; min-height: 0; }
+  .mini .s, #layPop .key .s { background: var(--grad); }
+  .mini .c, #layPop .key .c { background: color-mix(in srgb, var(--text) 62%, transparent); }
+  .mini .k, #layPop .key .k { background: color-mix(in srgb, var(--text) 28%, transparent); }
+  .mini .s { grid-column: 1; grid-row: 1; } .mini .k { grid-column: 1; grid-row: 2; } .mini .c { grid-column: 2; grid-row: 1 / span 2; }
+  .mini[data-l="flip"] .s, .mini[data-l="flip"] .k { grid-column: 2; } .mini[data-l="flip"] .c { grid-column: 1; }
+  .mini[data-l="theatre"] { grid-template-columns: 2.2fr 1fr; grid-template-rows: 1.9fr 1fr; }
+  .mini[data-l="chat"] .s { display: none; } .mini[data-l="chat"] .c { grid-column: 1; } .mini[data-l="chat"] .k { grid-column: 2; grid-row: 1 / span 2; }
+  .mini[data-l="stack"] { width: 30px; grid-template-columns: 1fr; grid-template-rows: 1fr 1.3fr 1fr; }
+  .mini[data-l="stack"] .s { grid-row: 1; } .mini[data-l="stack"] .c { grid-column: 1; grid-row: 2; } .mini[data-l="stack"] .k { grid-row: 3; }
   #tabs button .n { background: var(--red); color: #fff; border-radius: 9px; padding: 0 6px; margin-left: 6px; font-size: 11px; }
   .pane { flex: 1; min-height: 0; overflow: auto; padding: 12px; display: none; }
   .pane.on { display: block; }
@@ -111,10 +163,13 @@
   <div class="q" id="controls">
     <div id="tabs" role="tablist">
       <span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 2l2.4.1.1 2.4-11.4 11.4 2.1 2.1-1.4 1.4-2.4-2.4-2.5 2.5.6.6-1.4 1.4-3.1-3.1 1.4-1.4.6.6 2.5-2.5-2.4-2.4 1.4-1.4 2.1 2.1z"/></svg></span>
-      <button data-tab="pChannel" class="on" role="tab">Channel</button>
-      <button data-tab="pMod" role="tab">Moderation</button>
-      <button data-tab="pAuto" role="tab">AutoMod<span class="n" id="autoN" hidden></span></button>
-      <button data-tab="pMusic" role="tab">Music</button>
+      <div id="tabList">
+        <button data-tab="pChannel" class="on" role="tab">Channel</button>
+        <button data-tab="pMod" role="tab">Moderation</button>
+        <button data-tab="pAuto" role="tab">AutoMod<span class="n" id="autoN" hidden></span></button>
+        <button data-tab="pMusic" role="tab">Music</button>
+      </div>
+      <button class="lay" id="layBtn" title="Layout: where the stream, the chat and your controls sit" aria-label="Layout"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h8v8H3zm10 0h8v18h-8zM3 13h8v8H3z"/></svg></button>
     </div>
     <div class="pane on" id="pChannel"></div>
     <div class="pane" id="pMod"><iframe id="modFrame" title="Moderation"></iframe></div>
@@ -123,6 +178,7 @@
   </div>
   <div class="q" id="chat"><iframe src="/dock/chat?suite=mod" title="Chat"></iframe></div>
 </div>
+<div id="layPop" hidden></div>
 <script>
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -137,12 +193,12 @@
   // (the tabs: the one you were on kept)
   const store = { get(k, d) { try { const v = localStorage.getItem("omnipulse.mod." + k); return v == null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem("omnipulse.mod." + k, v); } catch (e) {} } };
   function tab(id) {
-    document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
+    document.querySelectorAll("#tabs button[data-tab]").forEach((b) => { b.classList.toggle("on", b.dataset.tab === id); if (b.dataset.tab === id) b.scrollIntoView({ block: "nearest", inline: "nearest" }); });
     document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("on", p.id === id));
     if (id === "pMod" && !$("modFrame").src) $("modFrame").src = "/dock/mod?suite=mod";
     store.set("tab", id);
   }
-  document.querySelectorAll("#tabs button").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
+  document.querySelectorAll("#tabs button[data-tab]").forEach((b) => (b.onclick = () => tab(b.dataset.tab)));
   tab(new URLSearchParams(location.search).get("tab") || store.get("tab", "pChannel"));
 
   async function ask(cmd) {
@@ -171,13 +227,16 @@
   theme();
   setInterval(theme, 10000);
 
-  let S = { running: false, state: null, jam: null }, lastN = -1, live = null;
+  let S = { running: false, state: null, jam: null }, lastN = -1, live = null, playerN = null;
   async function poll() {
     try {
       const j = await (await fetch("/mod/state.json", { cache: "no-store" })).json();
       if (j.n === lastN) return;
       lastN = j.n;
       S = j;
+      // (the player's sign-in window closed: the stream loaded again, signed in now)
+      if (playerN !== null && j.player !== playerN) playing = "";
+      playerN = j.player;
       // (the app's accents as they are on screen now, over the theme's own)
       if (j.look && j.look.accent) { live = j.look; const r = document.documentElement.style; r.setProperty("--accent", live.accent); r.setProperty("--accent2", live.accent2 || live.accent); }
       draw();
@@ -185,13 +244,75 @@
   }
   setInterval(poll, 1500);
 
+  // ---------- the layout: where the stream, the chat and your controls sit (kept); a tall window is one column
+  // by itself, whichever's picked ----------
+  const LAYS = [
+    ["quarters", "Quarters", "The stream and your controls on the left, chat on the right"],
+    ["flip", "Chat on the Left", "Chat on the left, the stream and your controls on the right"],
+    ["theatre", "Big Stream", "A bigger stream, with chat in a narrower column"],
+    ["chat", "No Stream", "Chat and your controls only. Nothing plays here, so you won't hear the stream twice if it's open somewhere else"],
+    ["stack", "One Column", "The stream, then chat, then your controls"],
+  ];
+  let lay = new URLSearchParams(location.search).get("layout") || store.get("layout", "quarters");
+  if (!LAYS.some((l) => l[0] === lay)) lay = "quarters";
+  const tall = matchMedia("(max-aspect-ratio: 5/6)");
+  const noStream = () => lay === "chat";
+  function layApply() {
+    document.body.dataset.lay = tall.matches ? (noStream() ? "chatstack" : "stack") : lay;
+    // (No Stream: its player let go, so nothing plays out of sight)
+    if (S.state) drawStream(S.state.watching || null);
+  }
+  function layPop(open) {
+    const pop = $("layPop"), btn = $("layBtn");
+    pop.hidden = !open;
+    btn.classList.toggle("open", open);
+    if (!open) return;
+    pop.textContent = "";
+    const tiles = el("div", "tiles");
+    for (const [id, name, tip] of LAYS) {
+      const b = el("button", "lt" + (id === lay ? " on" : ""));
+      b.title = tip;
+      const mini = el("div", "mini");
+      mini.dataset.l = id;
+      mini.append(el("i", "s"), el("i", "c"), el("i", "k"));
+      b.append(mini, document.createTextNode(name));
+      b.onclick = () => { lay = id; store.set("layout", id); layApply(); layPop(false); if (S.state) draw(); };
+      tiles.append(b);
+    }
+    const key = el("div", "key");
+    for (const [c, n] of [["s", "The Stream"], ["c", "Chat"], ["k", "Your Controls"]]) { const s = el("span"); s.append(el("i", c), document.createTextNode(n)); key.append(s); }
+    pop.append(tiles, key);
+    if (tall.matches) pop.append(el("p", "", "This window is tall, so everything's in one column for now. Your pick is used when it's wider."));
+    // (under the button, its right edge on the button's; above it when there's no room below; never off the page)
+    const r = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + "px";
+    pop.style.top = (r.bottom + 6 + h <= innerHeight - 8 ? r.bottom + 6 : Math.max(8, r.top - 6 - h)) + "px";
+  }
+  $("layBtn").onclick = (e) => { e.stopPropagation(); layPop($("layPop").hidden); };
+  document.addEventListener("click", (e) => { if (!$("layPop").hidden && !$("layPop").contains(e.target)) layPop(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") layPop(false); });
+  addEventListener("blur", () => layPop(false));
+  tall.addEventListener("change", () => { layPop(false); layApply(); });
+  layApply();
+  // (a test's: the layouts shown from the start)
+  if (/[?&]pick=1/.test(location.search)) setTimeout(() => layPop(true), 300);
+  // (the tabs, with no room for all four: the wheel moves along them, and the cut-off side fades out)
+  const tabList = $("tabList");
+  const tabFade = () => {
+    const more = tabList.scrollWidth - tabList.clientWidth - tabList.scrollLeft > 2, back = tabList.scrollLeft > 2;
+    tabList.style.maskImage = tabList.style.webkitMaskImage = more || back ? "linear-gradient(90deg, " + (back ? "transparent, #000 22px" : "#000, #000") + ", " + (more ? "#000 calc(100% - 22px), transparent" : "#000") + ")" : "";
+  };
+  tabList.addEventListener("wheel", (e) => { if (tabList.scrollWidth > tabList.clientWidth && e.deltaY) { tabList.scrollLeft += e.deltaY; e.preventDefault(); } }, { passive: false });
+  tabList.addEventListener("scroll", tabFade);
+  new ResizeObserver(tabFade).observe(tabList);
+
   // ---------- the stream: the platform's own player; multi-streaming, a tab for each platform ----------
   let playing = "", shownPl = store.get("stream", "twitch");
   const PLATS = (w) => (w ? ["twitch", "kick"].filter((p) => w[p]) : []);
   function drawStream(w) {
     const plats = PLATS(w);
     if (!plats.includes(shownPl)) shownPl = plats[0] || "twitch";
-    const c = w && w[shownPl];
+    const c = !noStream() && w && w[shownPl];
     const mute = !!(S.jam && S.jam.in && S.jam.quiet === false);
     const key = c ? shownPl + "|" + c.login + (mute ? "|muted" : "") : "";
     if (key !== playing) {
@@ -307,14 +428,16 @@
       for (const k of ["twitch", "kick"]) {
         if (!w[k]) continue;
         const b = el("button", "b", "Sign In for the Player (" + PNAME[k] + ")");
-        b.title = "Opens " + PNAME[k] + "'s own sign-in page in a window. The player here is signed in from then on.";
+        b.title = "Opens " + PNAME[k] + "'s own sign-in page in a window. The window makes no sound. The player here is signed in from then on.";
         b.onclick = () => ask({ do: "playersignin", platform: k });
         pl.append(b);
       }
       const rl = el("button", "b", "Reload the Stream");
       rl.onclick = () => { playing = ""; drawStream(w); };
       pl.append(rl);
-      p.append(pl);
+      // (No Stream picked: nothing to sign in or reload; said instead, so it's clear why nothing plays)
+      if (noStream()) p.append(el("p", "say", "The stream isn't shown: your layout is No Stream. Click the Layout button (top right of this panel) to bring it back."));
+      else p.append(pl);
       const all = el("div", "row");
       const stop = el("button", "b", "Stop Watching");
       stop.onclick = () => ask({ do: "stop" });

@@ -22,6 +22,8 @@ static CHAT_N: AtomicU64 = AtomicU64::new(0);
 static STATE: Mutex<Option<Value>> = Mutex::new(None);
 static JAM: Mutex<Option<Value>> = Mutex::new(None);
 static STATE_N: AtomicU64 = AtomicU64::new(0);
+/// goes up each time the stream's player should load again (it was signed in, in its window)
+static PLAYER_N: AtomicU64 = AtomicU64::new(0);
 /// The app's look as it is now (its accents as they're showing, the album art's among them), for its own page
 static LOOK: Mutex<Option<Value>> = Mutex::new(None);
 
@@ -92,11 +94,17 @@ pub fn jam_set(v: Option<Value>) {
     STATE_N.fetch_add(1, Ordering::Relaxed);
 }
 
+/// The stream's player on the page loaded again (its sign-in window closed: it's signed in from now)
+pub fn player_reload() {
+    PLAYER_N.fetch_add(1, Ordering::Relaxed);
+    STATE_N.fetch_add(1, Ordering::Relaxed);
+}
+
 /// For the page: the plugin's state (none yet: the plugin isn't running), the Jam's, and a count that goes up
 /// with each change
 pub fn state_json() -> Value {
     let st = STATE.lock().unwrap().clone();
-    json!({ "n": STATE_N.load(Ordering::Relaxed), "running": st.is_some(), "state": st.unwrap_or(Value::Null), "jam": JAM.lock().unwrap().clone().unwrap_or(Value::Null), "look": LOOK.lock().unwrap().clone().unwrap_or(Value::Null) })
+    json!({ "n": STATE_N.load(Ordering::Relaxed), "player": PLAYER_N.load(Ordering::Relaxed), "running": st.is_some(), "state": st.unwrap_or(Value::Null), "jam": JAM.lock().unwrap().clone().unwrap_or(Value::Null), "look": LOOK.lock().unwrap().clone().unwrap_or(Value::Null) })
 }
 
 /// The plugin stopped: its state forgotten

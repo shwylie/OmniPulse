@@ -178,7 +178,7 @@
     ["watchstreak", "Watch Streaks", "\u{1F525}", "#ffb547", "Community", (e) => [e.user, " is on a " + amt(e) + "-stream watch streak"]],
     ["bits", "Bits", "◆", "#5ad1ff", "Money", (e) => [e.user || "Anonymous", " cheered " + amt(e) + " bits"]],
     ["kicks", "Kicks", "◆", "#53fc18", "Money", (e) => [e.user, " sent " + amt(e) + " Kicks"]],
-    ["donation", "Donations", "$", "#4ad295", "Money", (e) => [e.user || "Someone", (yt(e) ? " sent a Super Chat of " : " donated ") + ((e.currency ? e.currency + " " : "") + (e.chatbot ? e.amount : amt(e))) + via(e)]],
+    ["donation", "Donations", "$", "#4ad295", "Money", (e) => e.platform === "tiktok" ? [e.user || "Someone", " sent " + (e.chatbot ? e.amount : amt(e))] : [e.user || "Someone", (yt(e) ? " sent a Super Chat of " : " donated ") + ((e.currency ? e.currency + " " : "") + (e.chatbot ? e.amount : amt(e))) + via(e)]],
     ["charity", "Charity", "❤", "#4ad295", "Money", (e) => [e.user, " gave " + amt(e) + " to charity"]],
     ["raid", "Raids", "⚑", "#ff8f4a", "Community", (e) => [e.user, " raided with " + amt(e) + (n(e) === 1 ? " viewer" : " viewers")]],
     ["shoutoutin", "Shoutouts to You", "\u{1F4E3}", "#ff8f4a", "Community", (e) => [e.user, " shouted you out"]],

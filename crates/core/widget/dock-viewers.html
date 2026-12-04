@@ -9,7 +9,7 @@
      list), and who's chatted on Kick and YouTube this stream, by role, each a time-out or ban a click away */
   :root {
     --bg: #1b1d24; --panel: #23262f; --line: #2e323d; --text: #e6e8ee; --dim: #8b91a1; --accent: #7aa2ff;
-    --twitch: #a970ff; --kick: #53fc18; --youtube: #ff3b3b; --danger: #ff5c6c; --fs: 13px; --accent2: #c08bff; --pad: 1;
+    --twitch: #a970ff; --kick: #53fc18; --youtube: #ff3b3b; --tiktok: #25f4ee; --danger: #ff5c6c; --fs: 13px; --accent2: #c08bff; --pad: 1;
   }
   * { box-sizing: border-box; }
   * { scrollbar-width: thin; scrollbar-color: var(--dim) transparent; }
@@ -148,8 +148,9 @@
     twitch: "M4.3 2 3 5.4v13.8h4.7V22h2.7l2.6-2.8h3.8l5.2-5.3V2zm16 11-2.9 3h-4.7l-2.6 2.6V16H6.3V3.7h14zm-2.9-6v5.3h-1.8V7zm-4.8 0v5.3h-1.8V7z",
     kick: "M3 2h6v6h2V5h2V2h8v8h-2v2h-2v2h2v2h2v6h-8v-3h-2v-3H9v6H3z",
     youtube: "M21.6 7.2a2.5 2.5 0 0 0-1.8-1.8C18.2 5 12 5 12 5s-6.2 0-7.8.4A2.5 2.5 0 0 0 2.4 7.2 26 26 0 0 0 2 12a26 26 0 0 0 .4 4.8 2.5 2.5 0 0 0 1.8 1.8C5.8 19 12 19 12 19s6.2 0 7.8-.4a2.5 2.5 0 0 0 1.8-1.8A26 26 0 0 0 22 12a26 26 0 0 0-.4-4.8zM10 15V9l5.2 3z",
+    tiktok: "M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z",
   };
-  const NAMES = { twitch: "Twitch", kick: "Kick", youtube: "YouTube" };
+  const NAMES = { twitch: "Twitch", kick: "Kick", youtube: "YouTube", tiktok: "TikTok" };
   const ROLES = [["broadcaster", "You"], ["moderator", "Moderators"], ["vip", "VIPs"], ["subscriber", "Subscribers"], ["viewer", "Viewers"]];
   const SHOWN = 400;
   const ROLE_ON = { moderator: "mods", vip: "vips", subscriber: "subs", viewer: "viewers" };
@@ -203,7 +204,7 @@
   const secsText = () => ({ 60: "1 minute", 300: "5 minutes", 600: "10 minutes", 3600: "1 hour", 86400: "1 day" })[Number(opt.secs)] || "10 minutes";
   const NS = "http://www.w3.org/2000/svg";
   const mark = (p) => { const s = document.createElementNS(NS, "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.classList.add("p"); s.style.fill = "var(--" + p + ")"; const x = document.createElementNS(NS, "path"); x.setAttribute("d", MARK[p] || MARK.twitch); s.append(x); return s; };
-  const act = (cmd) => PV ? Promise.resolve({ ok: false, error: "This is a preview. The dock in OBS does it for real." }) : fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) }).then((r) => r.json()).catch(() => ({ ok: false, error: "OmniPulse isn't answering (is it open, with the Stream Suite on?)" }));
+  const act = (cmd) => PV ? Promise.resolve({ ok: false, error: "This is a preview. The real dock does it." }) : fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) }).then((r) => r.json()).catch(() => ({ ok: false, error: "OmniPulse isn't answering (is it open, with the Stream Suite on?)" }));
   let data = { rows: [], platforms: {}, at: 0 }, from = "all", drawnAt = -1, drawnKey = "";
   const shut = new Set();
   try { for (const k of JSON.parse(localStorage.getItem("viewersShut") || "[]")) shut.add(k); } catch (e) {}
@@ -228,7 +229,7 @@
     if (r.at && Date.now() - r.at < 10 * 60000) { const o = document.createElement("span"); o.className = "on"; o.dataset.tip = "Chatting now"; d.append(o); }
     if (r.at) { const a = document.createElement("span"); a.className = "ago"; a.textContent = ago(r.at); d.append(a); }
     // (a time-out and a ban: Twitch's and Kick's; you and YouTube's chatters have none here)
-    if (r.role !== "broadcaster" && r.p !== "youtube") {
+    if (r.role !== "broadcaster" && r.p !== "youtube" && r.p !== "tiktok") {
       const acts = document.createElement("span"); acts.className = "acts";
       const who = { platform: r.p, user: r.name, login: r.login, userId: r.userId };
       acts.append(btn("timeout", "Time out for " + secsText(), async () => { const x = await act(Object.assign({ do: "timeout", seconds: Number(opt.secs) || 600 }, who)); say(x.ok === false ? x.error || "Couldn't." : "Timing out " + r.name + " for " + secsText() + "."); }));
@@ -254,6 +255,7 @@
     if (pf.twitch && pf.twitch.on) part("twitch", (pf.twitch.inChat || 0) + (pf.twitch.full ? " in chat" : " chatted"));
     if (pf.kick && pf.kick.on) part("kick", (pf.kick.watching != null ? pf.kick.watching + " watching, " : "") + (pf.kick.chatted || 0) + " chatted");
     if (pf.youtube && pf.youtube.on) part("youtube", (pf.youtube.chatted || 0) + " chatted");
+    if (pf.tiktok && pf.tiktok.on) part("tiktok", (pf.tiktok.watching ? pf.tiktok.watching + " watching, " : "") + (pf.tiktok.chatted || 0) + " chatted");
     // (the platforms to pick from: those on)
     const on = Object.keys(NAMES).filter((p) => pf[p] && pf[p].on);
     const fb = $("from");

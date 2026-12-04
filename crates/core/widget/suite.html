@@ -38,13 +38,101 @@
   #hype.train .row { align-items: center; gap: 0.5rem; }
   #hype.train .ic { flex: none; width: 1.9rem; height: 1.9rem; border-radius: 0.55rem; background: linear-gradient(135deg, var(--c1), var(--c2)); display: flex; align-items: center; justify-content: center; }
   #hype.train .ic svg { width: 70%; height: 70%; fill: #fff; }
-  #hype.train .lbl { flex: 1; font-weight: 800; }
+  #hype.train .lbl { flex: 1; min-width: 0; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #hype.train .tags { flex: none; display: flex; gap: 0.3rem; }
   #hype.train .low { margin: 0.35rem 0 0; font-size: 0.85rem; opacity: 0.85; }
   #hype.train .top { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #hype.train .pf svg { width: 1rem; height: 1rem; fill: currentColor; margin-left: 0.3rem; vertical-align: -0.15rem; }
   #hype.train .left { font-variant-numeric: tabular-nums; font-weight: 800; margin-left: 0.6rem; }
   #hype.train.ended .fl { background: linear-gradient(90deg, #3ddc84, #b6ff5e); }
   #hype.up { animation: flare 1.2s ease-out; }
+  /* Chat Games: the game's name, its tiles (letters or numbers), the target or the sum, the time running down;
+     then who won and the answer; between a break's rounds, its wins so far */
+  #games { width: 94%; text-align: center; }
+  #games .top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.8rem; margin-bottom: 0.7rem; }
+  #games .gn { font-weight: 800; font-size: 1.15rem; text-transform: uppercase; letter-spacing: 0.06em; background: linear-gradient(90deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; white-space: nowrap; }
+  #games .how { font-size: 0.85rem; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #games .tiles { display: flex; justify-content: center; gap: 0.4rem; flex-wrap: wrap; }
+  #games .tile { min-width: 2.6rem; height: 3rem; padding: 0 0.5rem; box-sizing: border-box; border-radius: 0.55rem; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.6rem; color: #14101c; background: linear-gradient(160deg, var(--c1), var(--c2)); box-shadow: 0 0.2rem 0 rgba(0, 0, 0, 0.35); animation: tile-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.3) both; animation-delay: calc(var(--i) * 0.06s); }
+  body.still #games .tile, #games .body.set .tile { animation: none; }
+  #games .tile.gap { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 -0.22rem 0 rgba(255, 255, 255, 0.3); }
+  #games .sum.say { font-size: 1.9rem; }
+  #games .range { position: relative; height: 0.9rem; border-radius: 0.45rem; background: rgba(255, 255, 255, 0.14); margin: 0.8rem 5% 0.4rem; overflow: hidden; }
+  #games .range i { position: absolute; top: 0; bottom: 0; border-radius: 0.45rem; background: linear-gradient(90deg, var(--c1), var(--c2)); }
+  #games .rngt { font-size: 1.05rem; font-weight: 700; }
+  #games .field { position: relative; height: 7.4rem; margin: 0 1%; }
+  #games .sh { position: absolute; width: 1.2rem; height: 1.2rem; transform: translate(-50%, -50%); background: var(--c1); }
+  #games .sh.alt { background: var(--c2); }
+  #games .sh-c { border-radius: 50%; }
+  #games .sh-s { border-radius: 0.12rem; }
+  #games .sh-t { clip-path: polygon(50% 2%, 100% 98%, 0 98%); }
+  #games .miss { display: flex; align-items: center; justify-content: center; gap: 0.9rem; margin-top: 0.7rem; font-size: 1rem; }
+  #games .miss .dots { display: flex; gap: 0.3rem; }
+  #games .miss .dots i { width: 0.7rem; height: 0.7rem; border-radius: 50%; background: var(--c1); }
+  #games .miss .dots i.spent { background: rgba(255, 255, 255, 0.18); }
+  #games .miss .no { letter-spacing: 0.3em; font-weight: 700; opacity: 0.7; text-decoration: line-through; }
+  #games .cat { font-size: 0.72rem; opacity: 0.7; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 0.2rem; }
+  #games .q { font-weight: 700; font-size: 1.2rem; line-height: 1.25; margin-bottom: 0.6rem; }
+  #games .q.long { font-size: 1.02rem; }
+  #games .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; text-align: left; }
+  #games .opt { display: flex; align-items: center; gap: 0.5rem; padding: 0.3rem 0.5rem; border-radius: 0.5rem; background: rgba(255, 255, 255, 0.08); font-size: 0.95rem; min-width: 0; }
+  #games .opt b { flex: none; width: 1.5rem; height: 1.5rem; border-radius: 0.4rem; display: flex; align-items: center; justify-content: center; font-weight: 800; color: #14101c; background: linear-gradient(160deg, var(--c1), var(--c2)); }
+  #games .opt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #games .opt.gone { opacity: 0.25; }
+  #games .opt.gone span { text-decoration: line-through; }
+  body.t-comic #games .opt, body.t-pastel #games .opt, body.t-y2k #games .opt, body.t-sticker #games .opt { background: rgba(0, 0, 0, 0.08); }
+  #games .spin { display: flex; align-items: center; justify-content: center; gap: 1.8rem; }
+  #games .wbox { position: relative; width: 11.6rem; height: 11.6rem; flex: none; }
+  #games .wbox::before { content: ""; position: absolute; left: 50%; top: -0.4rem; margin-left: -0.6rem; border-left: 0.6rem solid transparent; border-right: 0.6rem solid transparent; border-top: 1.1rem solid #fff; z-index: 2; filter: drop-shadow(0 0.1rem 0.15rem rgba(0, 0, 0, 0.55)); }
+  #games .wbox::after { content: ""; position: absolute; left: 50%; top: 50%; width: 1.3rem; height: 1.3rem; margin: -0.83rem 0 0 -0.83rem; border-radius: 50%; background: #14101c; border: 0.18rem solid #fff; }
+  #games .wheel { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 50%; border: 0.22rem solid rgba(255, 255, 255, 0.9); box-sizing: border-box; overflow: hidden; }
+  #games .wheel span { position: absolute; left: 50%; top: 50%; width: 4.6rem; height: 1rem; line-height: 1rem; margin-top: -0.5rem; padding-right: 0.4rem; box-sizing: border-box; transform-origin: 0 50%; text-align: right; white-space: nowrap; font-weight: 800; color: #14101c; }
+  #games .nxt { min-width: 11rem; text-align: left; }
+  #games .nxt small { display: block; font-size: 0.9rem; opacity: 0.8; }
+  #games .nxt b { display: block; font-size: 1.6rem; font-weight: 800; line-height: 1.15; }
+  #games .landed .nxt b { background: linear-gradient(90deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; animation: tile-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.3) both; }
+  body.still #games .landed .nxt b { animation: none; }
+  body.t-comic #games .tile.gap, body.t-pastel #games .tile.gap, body.t-y2k #games .tile.gap, body.t-sticker #games .tile.gap, body.t-comic #games .range, body.t-pastel #games .range, body.t-y2k #games .range, body.t-sticker #games .range { background: rgba(0, 0, 0, 0.1); }
+  #games .target { display: inline-block; margin-top: 0.7rem; padding: 0.15rem 1.1rem; border-radius: 0.6rem; border: 0.14rem solid var(--c1); font-weight: 800; font-size: 2.1rem; font-variant-numeric: tabular-nums; }
+  #games .sum { font-weight: 800; font-size: 2.4rem; font-variant-numeric: tabular-nums; }
+  #games .big { font-weight: 800; font-size: 1.5rem; }
+  #games .ans { margin-top: 0.35rem; font-size: 1.2rem; font-weight: 700; color: var(--c1); overflow-wrap: anywhere; }
+  #games .foot { min-height: 1.3rem; margin-top: 0.6rem; font-size: 0.95rem; opacity: 0.9; }
+  #games .tl { height: 0.3rem; border-radius: 0.2rem; background: rgba(255, 255, 255, 0.16); overflow: hidden; margin-top: 0.7rem; }
+  #games .tl i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--c1), var(--c2)); transform-origin: left; animation: qa-run var(--secs, 45s) linear forwards; }
+  #games .tl[hidden] { display: none; }
+  #games .sc { display: flex; justify-content: space-between; gap: 1rem; padding: 0.2rem 0.6rem; border-radius: 0.4rem; font-size: 1.05rem; text-align: left; }
+  #games .sc:nth-child(odd) { background: rgba(255, 255, 255, 0.07); }
+  #games .sc b { font-variant-numeric: tabular-nums; }
+  body.t-comic #games .tl, body.t-pastel #games .tl, body.t-y2k #games .tl, body.t-sticker #games .tl { background: rgba(0, 0, 0, 0.12); }
+  body.t-comic #games .sc:nth-child(odd), body.t-pastel #games .sc:nth-child(odd), body.t-y2k #games .sc:nth-child(odd), body.t-sticker #games .sc:nth-child(odd) { background: rgba(0, 0, 0, 0.06); }
+  @keyframes tile-in { from { opacity: 0; transform: translateY(-1.2rem) rotate(-12deg); } }
+  /* Quick Answers: who asked, your answer, and a thin line running down its time */
+  #answer { width: 94%; }
+  #answer .who { display: flex; align-items: center; gap: 0.45rem; font-weight: 800; font-size: 1.25rem; color: var(--c1); margin-bottom: 0.3rem; }
+  #answer .who svg { width: 1.1rem; height: 1.1rem; fill: currentColor; flex: none; }
+  #answer .who span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #answer .say { font-size: 1.05rem; line-height: 1.35; overflow-wrap: anywhere; }
+  #answer .tl { height: 0.25rem; border-radius: 0.2rem; background: rgba(255, 255, 255, 0.16); overflow: hidden; margin-top: 0.6rem; }
+  #answer .tl i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--c1), var(--c2)); transform-origin: left; animation: qa-run var(--secs, 10s) linear forwards; }
+  body.t-comic #answer .tl, body.t-pastel #answer .tl, body.t-y2k #answer .tl, body.t-sticker #answer .tl { background: rgba(0, 0, 0, 0.12); }
+  @keyframes qa-run { to { transform: scaleX(0); } }
+  /* Twitch's special trains: each its own colours over yours, a slow sheen across the box, and its own mark */
+  #hype.train[data-kind] { position: relative; overflow: hidden; box-shadow: 0 0 0 0.1rem var(--c1), 0 0.3rem 1.4rem color-mix(in srgb, var(--c1) 45%, transparent); }
+  #hype.train[data-kind="golden_kappa"] { --c1: #ffd76e; --c2: #ff9f1a; background: linear-gradient(135deg, rgba(48, 32, 4, 0.9), rgba(18, 12, 2, 0.9)); }
+  #hype.train[data-kind="treasure"] { --c1: #35e6c0; --c2: #ffd257; background: linear-gradient(135deg, rgba(4, 38, 36, 0.9), rgba(6, 14, 22, 0.9)); }
+  #hype.train[data-kind="mythic"] { --c1: #ff5fd2; --c2: #7a5cff; background: linear-gradient(135deg, rgba(40, 6, 46, 0.9), rgba(10, 6, 34, 0.9)); }
+  #hype.train[data-kind="special"] { --c1: #ffffff; --c2: #9fd8ff; }
+  #hype.train[data-kind]::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(105deg, transparent 40%, rgba(255, 255, 255, 0.22) 50%, transparent 60%); transform: translateX(-100%); animation: sheen 3.2s ease-in-out infinite; }
+  #hype.train[data-kind] .lbl { background: linear-gradient(90deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  #hype.train[data-kind] .fl { background: linear-gradient(90deg, var(--c1), var(--c2), var(--c1)); background-size: 200% 100%; animation: flow 2.4s linear infinite; }
+  #hype.train[data-kind] .ic svg { fill: #1a1206; }
+  #hype.train[data-kind="mythic"] .ic svg, #hype.train[data-kind="special"] .ic svg { fill: #fff; }
+  #hype.train.ended[data-kind] .fl { background: linear-gradient(90deg, var(--c1), var(--c2)); animation: none; }
+  #hype.train .tag { flex: none; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.12rem 0.45rem; border-radius: 0.6rem; background: rgba(255, 255, 255, 0.16); white-space: nowrap; }
+  #hype.train .tag.rec { background: linear-gradient(90deg, var(--c1), var(--c2)); color: #14101c; }
+  @keyframes sheen { 55%, 100% { transform: translateX(100%); } }
+  @keyframes flow { to { background-position: -200% 0; } }
   /* the platforms racing: on a train, a lane each, its train as far along as its share of the leader's */
   #hype .race { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.5rem; }
   #hype .lane { display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; }
@@ -512,8 +600,16 @@
     twitch: "M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714z",
     kick: "M1.333 0h8v5.333H12V2.667h2.667V0h8v8H20v2.667h-2.667v2.666H20V16h2.667v8h-8v-2.667H12v-2.666H9.333V24h-8z",
     youtube: "M21.6 7.2a2.7 2.7 0 0 0-1.9-1.9C18 4.8 12 4.8 12 4.8s-6 0-7.7.5a2.7 2.7 0 0 0-1.9 1.9C2 8.9 2 12 2 12s0 3.1.4 4.8a2.7 2.7 0 0 0 1.9 1.9c1.7.5 7.7.5 7.7.5s6 0 7.7-.5a2.7 2.7 0 0 0 1.9-1.9c.4-1.7.4-4.8.4-4.8s0-3.1-.4-4.8zM10 15V9l5.2 3z",
+    tiktok: "M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z",
   };
   const TRAIN = "M12 2c-4 0-8 .5-8 4v9.5A3.5 3.5 0 0 0 7.5 19L6 20.5v.5h2.2l2-2h3.6l2 2H18v-.5L16.5 19a3.5 3.5 0 0 0 3.5-3.5V6c0-3.5-4-4-8-4zM7.5 17a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3.5-7H6V6h5v4zm2 0V6h5v4h-5zm3.5 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z";
+  // (a special train's mark in place of the train: a crown for Golden Kappa, a gem for Treasure, a spark for the rest)
+  const KIND_MARKS = {
+    golden_kappa: "M3 18h18v2H3zM3 7l4.5 4L12 4l4.5 7L21 7l-1.5 9h-15z",
+    treasure: "M6 3h12l4 6-10 12L2 9z",
+    special: "M12 1l2.6 7.4L22 11l-7.4 2.6L12 21l-2.6-7.4L2 11l7.4-2.6z",
+  };
+  const KIND_LOOKS = ["golden_kappa", "treasure", "mythic"];
   let trainTick = null;
   // (the hype train: shown while one's running (or always, if it's set to), its level, time left, who gave
   // the most and the platforms it's come from; the meter: as it was)
@@ -524,10 +620,18 @@
     if (!box || !box.classList.contains("train")) {
       if (box) box.remove();
       box = document.createElement("div"); box.id = "hype"; box.className = "panel train";
-      box.innerHTML = '<div class="row"><span class="ic"><svg viewBox="0 0 24 24"><path d="' + TRAIN + '"/></svg></span><span class="lbl"></span><span class="lv"></span></div><div class="tr"><div class="fl"></div></div><div class="row low"><span class="top"></span><span class="pf"></span><span class="left"></span></div>';
+      box.innerHTML = '<div class="row"><span class="ic"><svg viewBox="0 0 24 24"><path d="' + TRAIN + '"/></svg></span><span class="lbl"></span><span class="lv"></span></div><div class="tr"><div class="fl"></div></div><div class="row low"><span class="top"></span><span class="tags"></span><span class="pf"></span><span class="left"></span></div>';
       swap(box);
     }
-    box.querySelector(".lbl").textContent = h.label || "Hype Train";
+    // (a special train: named in the title and given its look; one Twitch adds later gets the plain special look)
+    const kind = h.kind && h.kind !== "regular" && (h.running || (h.done && Date.now() - h.done.at < 8000)) ? h.kind : "";
+    const look = !kind ? "" : KIND_LOOKS.includes(kind) ? kind : "special";
+    if ((box.dataset.kind || "") !== look) {
+      if (look) box.dataset.kind = look; else delete box.dataset.kind;
+      box.querySelector(".ic path").setAttribute("d", look ? KIND_MARKS[look] || KIND_MARKS.special : TRAIN);
+    }
+    box.querySelector(".lbl").textContent = kind && h.kindName ? h.kindName + " Train" : h.label || "Hype Train";
+    box.querySelector(".tags").innerHTML = (h.shared ? '<span class="tag">Shared' + (h.shared > 1 ? " × " + h.shared : "") + "</span>" : "") + (h.record ? '<span class="tag rec">New Record</span>' : "");
     const done = !h.running && h.done;
     box.classList.toggle("ended", !!done || !h.running);
     box.querySelector(".lv").textContent = done ? "Ended at level " + h.done.level : h.running ? "Level " + h.level : "Waiting";
@@ -544,8 +648,8 @@
     race(box, h.running ? h.race : []);
   }
   // (each platform's colour, as its brand has it)
-  const PCOL = { twitch: "#9146ff", kick: "#53fc18", youtube: "#ff0033" };
-  const PNAME = { twitch: "Twitch", kick: "Kick", youtube: "YouTube" };
+  const PCOL = { twitch: "#9146ff", kick: "#53fc18", youtube: "#ff0033", tiktok: "#25f4ee" };
+  const PNAME = { twitch: "Twitch", kick: "Kick", youtube: "YouTube", tiktok: "TikTok" };
   // (a train's race: a lane for each platform with some, two or more)
   function race(box, r) {
     let el = box.querySelector(".race");
@@ -606,7 +710,7 @@
       if (was && now) { c.classList.remove("took"); void c.offsetWidth; c.classList.add("took"); }
     });
   }
-  const RACE_ORDER = ["twitch", "kick", "youtube"];
+  const RACE_ORDER = ["twitch", "kick", "youtube", "tiktok"];
   function hype() {
     const h = suite.hype || {};
     if (h.train) return train(h);
@@ -657,6 +761,159 @@
     box.querySelector(".ct").textContent = v.votes + " / " + v.need;
     box.querySelector(".song").textContent = v.song || "";
     box.querySelector(".fl").style.width = Math.min(100, (v.votes / Math.max(1, v.need)) * 100) + "%";
+  }
+  // (Chat Games: the round on now; then, for a few seconds, who won and the answer; between a break's rounds,
+  // its wins so far and the time to the next)
+  let gamesKey = "", gamesTick = null, gamesEnd = 0, gamesSeen = { now: 0, at: 0 }, gamesRev = -1;
+  function games() {
+    const g = suite.games || {};
+    let box = $("games");
+    const r = g.on ? g.round : null;
+    // (the plugin's clock, kept running here: its state only comes again when something changes)
+    if (g.now !== gamesSeen.now) gamesSeen = { now: g.now, at: Date.now() };
+    const clock = () => (g.now ? g.now + (Date.now() - gamesSeen.at) : Date.now());
+    // (how old what's ended is, by that clock)
+    // (the wheel that picks the next game, while it spins and lands)
+    const pick = g.on && !r && g.pick && g.pick.names ? g.pick : null;
+    const done = g.on && !r && !pick && g.done && clock() - g.done.at < 9000 ? g.done : null;
+    const wait = g.on && !r && !pick && !done && g.brk;
+    clearInterval(gamesTick);
+    if (!r && !pick && !done && !wait) { if (box && gamesKey) { moving(box); box.classList.remove("in"); box.classList.add("out"); setTimeout(() => box.remove(), outMs()); } gamesKey = ""; return; }
+    const key = r ? "r" + r.n : pick ? "p" + pick.n : done ? "d" + done.n : "w";
+    const fresh = key !== gamesKey || !box;
+    if (fresh) {
+      gamesKey = key;
+      box = document.createElement("div"); box.id = "games"; box.className = "panel";
+      box.innerHTML = '<div class="top"><span class="gn"></span><span class="how"></span></div><div class="body"></div><div class="tl"><i></i></div><div class="foot"></div>';
+      swap(box);
+    }
+    const body = box.querySelector(".body"), foot = box.querySelector(".foot"), line = box.querySelector(".tl");
+    const add = (cls, text) => { const e = document.createElement("div"); e.className = cls; e.textContent = text; body.append(e); return e; };
+    if (r) {
+      box.querySelector(".gn").textContent = r.name;
+      box.querySelector(".how").textContent = r.how;
+      // (drawn when the round starts, and again when something in it changes: a letter found, a guess that narrows it)
+      if (fresh || (r.rev || 0) !== gamesRev) {
+        gamesRev = r.rev || 0;
+        body.textContent = "";
+        body.classList.toggle("set", !fresh);
+        const v = r.view || {};
+        if (r.game === "maths") add("sum", r.text + " = ?");
+        else if (r.game === "next") add("sum", r.text);
+        else if (r.game === "type") add("sum say", r.text);
+        else if (r.game === "hilo") {
+          // (the number hidden; under it, where it can still be, out of the whole range)
+          add("target", "?");
+          const bar = add("range", ""), on = document.createElement("i"), span = Math.max(1, v.max - v.min);
+          on.style.left = ((v.lo - v.min) / span) * 100 + "%";
+          on.style.width = Math.max(1.2, ((v.hi - v.lo) / span) * 100) + "%";
+          bar.append(on);
+          add("rngt", v.lo === v.hi ? "It can only be " + v.lo : "Between " + v.lo + " and " + v.hi);
+        } else if (r.game === "trivia") {
+          // (the question, and its four answers each by its letter; the two taken away halfway struck out)
+          if (v.cat) add("cat", v.cat);
+          const q = add("q", v.q || "");
+          if ((v.q || "").length > 80) q.classList.add("long");
+          const grid = add("opts", "");
+          (v.opts || []).forEach((o, i) => { const e = document.createElement("div"), b = document.createElement("b"), s = document.createElement("span"); e.className = "opt" + ((v.gone || []).includes(i) ? " gone" : ""); b.textContent = "ABCD"[i]; s.textContent = o; e.append(b, s); grid.append(e); });
+        } else if (r.game === "count") {
+          const field = add("field", "");
+          for (const d of v.dots || []) { const e = document.createElement("i"); e.className = "sh sh-" + d[2] + (d[3] ? " alt" : ""); e.style.left = d[0] + "%"; e.style.top = d[1] + "%"; field.append(e); }
+        } else {
+          const row = add("tiles", "");
+          (r.tiles || []).forEach((t, i) => { const e = document.createElement("span"); e.className = "tile" + (t ? "" : " gap"); e.style.setProperty("--i", i); e.textContent = t; row.append(e); });
+          if (r.game === "numbers") add("target", String(r.target));
+          if (r.game === "missing") {
+            // (the misses left, as dots; the letters that weren't in it)
+            const m = add("miss", ""), dots = document.createElement("span"), no = document.createElement("span");
+            dots.className = "dots"; no.className = "no";
+            const wrong = v.wrong || [];
+            for (let i = 0; i < wrong.length + (v.lives || 0); i++) { const d = document.createElement("i"); if (i >= (v.lives || 0)) d.className = "spent"; dots.append(d); }
+            no.textContent = wrong.join("");
+            m.append(dots, no);
+          }
+        }
+      }
+      if (fresh) {
+        // (its time left, as the plugin's clock has it)
+        gamesEnd = Date.now() + Math.max(0, r.endsAt - clock());
+        box.style.setProperty("--secs", Math.max(1, (gamesEnd - Date.now()) / 1000).toFixed(1) + "s");
+      }
+      line.hidden = false;
+      foot.textContent = r.foot ? r.foot : r.game === "letters" ? (r.best ? "Longest so far: " + r.best.user + ", " + r.best.len + " letters" : "Use each letter once at most") : r.game === "numbers" ? (r.best ? "Closest so far: " + r.best.user + ", " + r.best.off + " away" : "Use each number once at most: + \u2212 \u00d7 \u00f7 and brackets") : r.hint || "";
+    } else if (pick) {
+      box.querySelector(".gn").textContent = "Chat Games";
+      box.querySelector(".how").textContent = "";
+      line.hidden = true;
+      foot.textContent = "";
+      if (fresh) {
+        const n = pick.names.length, seg = 360 / n;
+        const wrap = add("spin", ""), wb = document.createElement("div"), wheel = document.createElement("div"), nx = document.createElement("div");
+        wb.className = "wbox"; wheel.className = "wheel"; nx.className = "nxt";
+        // (its slices, in your two colours by turns; an odd one out, when there's an odd number, in white)
+        const shade = (i) => (n % 2 && i === n - 1 ? "#f4f1ff" : i % 2 ? "var(--c2)" : "var(--c1)");
+        wheel.style.background = "conic-gradient(" + pick.names.map((_, i) => shade(i) + " " + i * seg + "deg " + (i + 1) * seg + "deg").join(", ") + ")";
+        const size = Math.min(0.72, 4.1 / (Math.max(...pick.names.map((x) => x.length)) * 0.56)).toFixed(3) + "rem";
+        pick.names.forEach((name, i) => {
+          const s = document.createElement("span");
+          s.textContent = name;
+          s.style.fontSize = size;
+          s.style.transform = "rotate(" + (i * seg + seg / 2 - 90) + "deg) translateX(1.05rem)";
+          wheel.append(s);
+        });
+        const small = document.createElement("small"), name = document.createElement("b");
+        small.textContent = "Next up"; name.textContent = "...";
+        nx.append(small, name);
+        wb.append(wheel); wrap.append(wb, nx);
+        // (five turns, then round to its slice under the pointer, a little off its middle)
+        const to = 360 * 5 - (pick.to * seg + seg / 2) + ((((pick.n * 37) % 61) - 30) / 100) * seg;
+        const left = Math.max(0, pick.at + pick.ms - clock());
+        const land = () => { name.textContent = pick.names[pick.to]; wrap.classList.add("landed"); };
+        if (left < 200 || document.body.classList.contains("still")) { wheel.style.transform = "rotate(" + to + "deg)"; land(); }
+        else {
+          wheel.style.transform = "rotate(0deg)";
+          requestAnimationFrame(() => requestAnimationFrame(() => { wheel.style.transition = "transform " + left + "ms cubic-bezier(0.1, 0.55, 0.12, 1)"; wheel.style.transform = "rotate(" + to + "deg)"; }));
+          clearTimeout(box.goT); box.goT = setTimeout(land, left);
+        }
+      }
+    } else if (done) {
+      box.querySelector(".gn").textContent = done.name;
+      box.querySelector(".how").textContent = "";
+      line.hidden = true;
+      if (fresh) {
+        add("big", done.head ? done.head : done.winner ? (done.exact ? done.winner + " got it!" : done.winner + " was closest, " + done.off + " away") : "Time's up!");
+        add("ans", done.answer);
+      }
+      foot.textContent = [done.prize ? "+" + done.prize + " " + ((suite.leaderboard || {}).name || "points") : "", done.credit || ""].filter(Boolean).join(" · ");
+      // (gone when its few seconds are up, if nothing follows)
+      clearTimeout(box.goT); box.goT = setTimeout(draw, Math.max(200, 9100 - (clock() - done.at)));
+    } else {
+      box.querySelector(".gn").textContent = "Chat Games";
+      box.querySelector(".how").textContent = (g.scores || []).length ? "This break's wins" : "";
+      line.hidden = true;
+      body.textContent = "";
+      if (!(g.scores || []).length) add("big", "Get ready...");
+      for (const [who, wins] of g.scores || []) { const e = add("sc", ""); const n = document.createElement("span"); n.textContent = who; const b = document.createElement("b"); b.textContent = wins; e.append(n, b); }
+      const until = Date.now() + Math.max(0, (g.next || 0) - clock());
+      const tick = () => { const s = Math.max(0, Math.round((until - Date.now()) / 1000)); foot.textContent = g.next ? "Next round in " + s + (s === 1 ? " second" : " seconds") : ""; };
+      tick(); gamesTick = setInterval(tick, 1000);
+    }
+  }
+  // (Quick Answers: a card for the viewer being answered now; the next one swaps in; none: it goes)
+  let answerN = 0;
+  function answers() {
+    const a = suite.answer || {}, cur = a.on ? a.cur : null;
+    let box = $("answer");
+    if (!cur) { if (box && answerN) { moving(box); box.classList.remove("in"); box.classList.add("out"); setTimeout(() => box.remove(), outMs()); } answerN = 0; return; }
+    if (box && answerN === cur.n) return;
+    answerN = cur.n;
+    box = document.createElement("div"); box.id = "answer"; box.className = "panel";
+    box.innerHTML = '<div class="who">' + (MARKS[cur.platform] ? '<svg viewBox="0 0 24 24"><path d="' + MARKS[cur.platform] + '"/></svg>' : "") + '<span></span></div><div class="say"></div><div class="tl"><i></i></div>';
+    box.querySelector(".who span").textContent = "@" + cur.user;
+    box.querySelector(".say").textContent = cur.text;
+    // (the time it has left, as the plugin's clock has it)
+    box.style.setProperty("--secs", Math.max(1, cur.secs - Math.max(0, ((a.now || cur.at) - cur.at) / 1000)).toFixed(1) + "s");
+    swap(box);
   }
   let wheelAt = 0;
   function wheel() {
@@ -846,6 +1103,8 @@
     else if (PATH === "/raid") { fit(560, 420); raid(); }
     else if (PATH === "/hype") { fit(520, suite.hype && suite.hype.train ? 140 : 110); hype(); }
     else if (PATH === "/voteskip") { fit(520, 130); voteskip(); }
+    else if (PATH === "/answers") { fit(520, 200); answers(); }
+    else if (PATH === "/games") { fit(520, 300); games(); }
     else if (PATH === "/wheel") { fit(520, 560); wheel(); }
     else if (PATH === "/leaderboard") { fit(420, 380); leaderboard(); }
     else if (PATH === "/tune") { fit(520, 180); tune(); }

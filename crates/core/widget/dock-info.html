@@ -195,7 +195,7 @@
     c.toggle("no-now", !opt.now); c.toggle("no-count", !opt.count); c.toggle("no-art", !opt.art); c.toggle("no-hint", !opt.hint);
   }
   const redraw = () => {};
-  const act = (cmd) => PV ? Promise.resolve({ ok: false, error: "This is a preview. The dock in OBS updates your stream." }) : fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) }).then((r) => r.json()).catch(() => ({ ok: false, error: "OmniPulse isn't answering (is it open, with the Stream Suite on?)" }));
+  const act = (cmd) => PV ? Promise.resolve({ ok: false, error: "This is a preview. The real dock updates your stream." }) : fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) }).then((r) => r.json()).catch(() => ({ ok: false, error: "OmniPulse isn't answering (is it open, with the Stream Suite on?)" }));
   const to = { twitch: true, kick: true };
   let can = { twitch: false, kick: false }, lastAt = -1, lastQ = "", lastSaid = "", filled = false;
   const pressed = () => { $("toTwitch").setAttribute("aria-pressed", String(to.twitch && can.twitch)); $("toKick").setAttribute("aria-pressed", String(to.kick && can.kick)); $("toTwitch").disabled = !can.twitch; $("toKick").disabled = !can.kick; };

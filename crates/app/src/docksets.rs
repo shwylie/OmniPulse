@@ -8,15 +8,27 @@ use serde_json::{json, Map, Value};
 
 /// A panel's page: dockchat, dockfeed, dockviewers, dockinfo, dockstats, multichat
 pub fn page_of(panel: &str) -> Option<&'static str> {
-    Some(match panel { "dockchat" => "chat", "dockfeed" => "activity", "dockviewers" => "viewers", "dockinfo" => "info", "dockstats" => "stats", "multichat" => "multichat", _ => return None })
+    Some(match panel { "dockchat" => "chat", "dockfeed" => "activity", "dockviewers" => "viewers", "dockinfo" => "info", "dockstats" => "stats", "dockcombined" => "combined", "multichat" => "multichat", _ => return None })
+}
+
+/// The Combined Dock's docks, in the order their tabs are in: (its key, its name)
+pub const COMBINED_DOCKS: [(&str, &str); 6] = [("chat", "Chat Dock"), ("activity", "Activity Feed"), ("info", "Stream Info"), ("viewers", "Viewer List"), ("stats", "Session Stats"), ("mod", "Moderation Dock")];
+/// What the Combined Dock changes itself (dragged, folded, clicked there), not its settings page
+const COMBINED_OWN: [&str; 3] = ["size", "folded", "front"];
+
+/// The Combined Dock's ready-made arrangements: everything in Combined Dock 1 (an app with room for one dock),
+/// or split across the two (as it starts)
+pub fn combined_preset(two: bool) -> Vec<(&'static str, &'static str)> {
+    if two { vec![("chat", "1a"), ("activity", "2a"), ("info", "2c"), ("viewers", "1c"), ("stats", "2c"), ("mod", "1c")] }
+    else { vec![("chat", "1a"), ("activity", "1b"), ("info", "1c"), ("viewers", "1c"), ("stats", "1c"), ("mod", "1c")] }
 }
 
 pub fn title(panel: &str) -> &'static str {
-    match panel { "dockchat" => "Chat Dock", "dockfeed" => "Activity Feed", "dockviewers" => "Viewer List", "dockinfo" => "Stream Info", "dockstats" => "Session Stats", _ => "Multichat Overlay" }
+    match panel { "dockchat" => "Chat Dock", "dockfeed" => "Activity Feed", "dockviewers" => "Viewer List", "dockinfo" => "Stream Info", "dockstats" => "Session Stats", "dockcombined" => "Combined Dock", _ => "Multichat Overlay" }
 }
 
 /// Whether a panel is a dock with a preview of the real thing on its page
-pub fn is_dock(panel: &str) -> bool { matches!(panel, "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats") }
+pub fn is_dock(panel: &str) -> bool { matches!(panel, "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined") }
 
 /// Each page's settings as the page starts them
 fn defaults(page: &str) -> Map<String, Value> {
@@ -28,6 +40,9 @@ fn defaults(page: &str) -> Map<String, Value> {
             "secs": "600", "hover": true, "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         "info" => json!({ "now": true, "count": true, "art": true, "hint": true, "size": "13", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         "stats" => json!({ "twitch": true, "kick": true, "live": true, "uptime": true, "viewers": true, "followers": true, "subs": true, "clips": true, "layout": "stack", "size": "13", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
+        // (the Combined Dock: where each dock goes, "1a" Combined Dock 1's top part, "2c" Combined Dock 2's bottom,
+        // "off" nowhere; and what's changed in the dock itself: the parts' sizes, the folded, the tabs in front)
+        "combined" => json!({ "chat": "1a", "activity": "2a", "info": "2c", "viewers": "1c", "stats": "2c", "mod": "1c", "counts": true, "size": {}, "folded": [], "front": [], "follow": true, "look": "app", "accent": "app", "font": "app" }),
         "activity" => json!({ "hidden": ["firstwords"], "newest": true, "compact": false, "platform": true, "msg": true, "cmds": false, "size": "13", "from": "all", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         _ => json!({ "from": "all", "cmds": false, "bot": true, "badges": true, "marks": true, "style": "plain", "size": 20, "bg": "0", "shadow": true, "dir": "bottom", "align": "left", "flow": "stack", "out": "fade", "speed": "normal", "rcol": "sunset", "ricon": "chat", "rdots": true, "rglow": false, "rshine": false, "fade": 0, "max": 30, "bttv": true, "ffz": true, "stv": true, "name": "beside", "anim": "rise", "events": false, "pronouns": false, "first": true }),
     };
@@ -81,6 +96,9 @@ pub fn saved(prefs: &Value, panel: &str, vals: &Map<String, Value>) -> Value {
         let hidden: Vec<String> = kinds().into_iter().filter(|(k, _, _)| vals.get(&format!("show:{k}")).and_then(|v| v.as_bool()) == Some(false)).map(|(k, _, _)| k).collect();
         m.insert("hidden".into(), json!(hidden));
     }
+    // (what's changed in the Combined Dock itself is never the settings page's to put back: its parts' sizes, the
+    // folded and the tabs in front stay as they're kept now, however long the page has been open)
+    if page == "combined" { for k in COMBINED_OWN { if let Some(v) = prefs["dockSet"]["combined"].get(k) { m.insert(k.into(), v.clone()); } } }
     all.insert(page.into(), Value::Object(m));
     Value::Object(all)
 }
@@ -90,7 +108,8 @@ pub fn saved(prefs: &Value, panel: &str, vals: &Map<String, Value>) -> Value {
 pub fn from_page(prefs: &Value, page: &str, opt: &Value) -> Value {
     let mut all = prefs["dockSet"].as_object().cloned().unwrap_or_default();
     let base = page.trim_end_matches(|c: char| c.is_ascii_digit());
-    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") { return Value::Object(all); }
+    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") && page != "combined" { return Value::Object(all); }
+    let base = if page == "combined" { page } else { base };
     let mut m = defaults(base);
     if let Some(o) = prefs["dockSet"][page].as_object() { for (k, v) in o { if m.contains_key(k) { m.insert(k.clone(), v.clone()); } } }
     if let Some(o) = opt.as_object() { for (k, v) in o { if m.contains_key(k) { m.insert(k.clone(), v.clone()); } } }
@@ -169,7 +188,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             typed("hlKey", "Hotkey: Dismiss the Oldest", "For example Ctrl+Alt+D. It works from anywhere, with a game in front too. Use Ctrl, Shift, Alt or Win, with + between, and a key. Stream Deck has a key for this too: Dismiss Highlighted Message."),
             typed("hlKeyAll", "Hotkey: Dismiss All", "For example Ctrl+Alt+Shift+D. Stream Deck's key for it is Dismiss All Highlighted."),
             note("Sound for Highlighted Messages"),
-            tog("hlSound", "Play a Sound", "OmniPulse plays it itself, not OBS, so you choose where it's heard."),
+            tog("hlSound", "Play a Sound", "OmniPulse plays it itself, not your streaming software, so you choose where it's heard."),
             sel("hlTone", "Sound", "", &omnipulse_audio::cue::TONES.map(|(id, name)| (json!(id), name))),
             sel("hlVol", "Volume", "", &[(json!("0.3"), "Quiet"), (json!("0.6"), "Normal"), (json!("1"), "Loud")]),
             {
@@ -208,8 +227,8 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             tog("hover", "Buttons Only on Hover", "Delete, time-out and ban show when you point at a message. Off, they're always there."),
             note("Chatting Back"),
             sel("to", "Your Messages Go To", "Where what you type in the dock is sent.", &[(json!("all"), "Twitch and Kick"), (json!("twitch"), "Twitch"), (json!("kick"), "Kick")]),
-            note("In OBS"),
-            info("Address", &format!("{base}/dock/chat"), "In OBS, open Docks > Custom Browser Docks, give it a name and paste this address. Changes here show there within a few seconds."),
+            note("In Your Streaming Software"),
+            info("Address", &format!("{base}/dock/chat"), "Add this address as a custom browser dock in your streaming software. Changes here show there within a few seconds."),
             info("Moderation Dock", &format!("{base}/dock/mod"), "Moderation on its own: Pile-Up, Raid Lockdown, chat modes, Shield Mode and Auto-Ban, as a dock beside your chat. These settings are its too."),
         ]).collect(),
         "dockviewers" => vec![
@@ -222,7 +241,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             note("What It Shows"),
             tog("counts", "How Many Are Here", "The count for each platform, at the top."),
             tog("search", "Search Box", "To find someone by name."),
-            tog("marks", "Platform Marks", "A small Twitch, Kick or YouTube mark before each name."),
+            tog("marks", "Platform Marks", "A small Twitch, Kick, YouTube or TikTok mark before each name."),
             tog("colors", "Names in Their Chat Colours", "Off, every name is the same colour, which is easier to read."),
             tog("ago", "When They Last Chatted", ""),
             tog("dot", "Chatting Now Dot", "A green dot beside anyone who chatted in the last ten minutes."),
@@ -232,9 +251,30 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             note("Moderating"),
             sel("secs", "Time-Out Length", "How long the time-out button times someone out for.", &[(json!("60"), "1 minute"), (json!("300"), "5 minutes"), (json!("600"), "10 minutes"), (json!("3600"), "1 hour"), (json!("86400"), "1 day")]),
             tog("hover", "Buttons Only on Hover", "Time-out and ban show when you point at someone. Off, they're always there."),
-            note("In OBS"),
-            info("Address", &format!("{base}/dock/viewers"), "In OBS, open Docks > Custom Browser Docks, give it a name and paste this address. Changes here show there within a few seconds."),
+            note("In Your Streaming Software"),
+            info("Address", &format!("{base}/dock/viewers"), "Add this address as a custom browser dock in your streaming software. Changes here show there within a few seconds."),
         ]).collect(),
+        "dockcombined" => {
+            let places = [(json!("1a"), "Dock 1, Top"), (json!("1b"), "Dock 1, Middle"), (json!("1c"), "Dock 1, Bottom"), (json!("2a"), "Dock 2, Top"), (json!("2b"), "Dock 2, Middle"), (json!("2c"), "Dock 2, Bottom"), (json!("off"), "Not Shown")];
+            let mut f = vec![note("What Goes Where")];
+            for (i, (key, name)) in COMBINED_DOCKS.iter().enumerate() {
+                f.push(sel(key, name, if i == 0 { "Each Combined Dock has a top, a middle and a bottom. Docks you put in the same place share it as tabs." } else { "" }, &places));
+            }
+            f.extend([
+                press("comboOne", "Everything in One Dock", "Use One Dock", "For an app with room for one dock. Chat goes on top, the Activity Feed under it, and the rest in tabs at the bottom of Combined Dock 1."),
+                press("comboTwo", "Split Across Two Docks", "Use Two Docks", "Chat in Combined Dock 1 and the Activity Feed in Combined Dock 2, each with two more in tabs under it."),
+                note("In the Dock"),
+                tog("counts", "Counts on Tabs", "A tab you're not looking at shows how many new messages or events it has. The Chat tab shows your highlighted messages first."),
+                note("To resize a part, drag its bar in the dock. To fold a part away, click the arrow on its bar. OmniPulse remembers both."),
+            ]);
+            f.extend(look_for(false, true).into_iter().filter(|x| x["key"] != "corners"));
+            f.extend([
+                note("In Your Streaming Software"),
+                info("Combined Dock 1", &format!("{base}/dock/combined"), "Add this address as a custom browser dock in your streaming software. In Meld Studio, that's Settings > User Interface: turn on Use Custom Chat Dock and paste it as the Chat URL. Changes here show there within a few seconds."),
+                info("Combined Dock 2", &format!("{base}/dock/combined2"), "For a second dock, if your app has room for one."),
+            ]);
+            f
+        }
         "dockinfo" => vec![
             note("What It Shows"),
             tog("now", "What's Set Now", "Your title and category on each platform as they are, under the boxes."),
@@ -244,8 +284,8 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             sel("size", "Text Size", "", &[(json!("12"), "Small"), (json!("13"), "Normal"), (json!("15"), "Large"), (json!("17"), "Larger")]),
         ].into_iter().chain(look(true)).chain([
             design(),
-            note("In OBS"),
-            info("Address", &format!("{base}/dock/info"), "In OBS, open Docks > Custom Browser Docks, give it a name and paste this address. Changes here show there within a few seconds."),
+            note("In Your Streaming Software"),
+            info("Address", &format!("{base}/dock/info"), "Add this address as a custom browser dock in your streaming software. Changes here show there within a few seconds."),
         ]).collect(),
         "dockstats" => vec![
             note("What It Shows"),
@@ -258,12 +298,12 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             tog("subs", "Subs", "Your subscriber count on each. Kick's needs your Kick sign-in in the Suite; without it, its tile counts the subs of this stream."),
             tog("clips", "Clips", "How many clips have been made of this stream, on each."),
             note("How It Looks"),
-            sel("layout", "Layout", "Stacked suits a tall, narrow dock. Across puts the platforms side by side, for a wide, short one along the top or bottom of OBS.", &[(json!("stack"), "Stacked"), (json!("row"), "Across")]),
+            sel("layout", "Layout", "Stacked suits a tall, narrow dock. Across puts the platforms side by side, for a wide, short one along the top or bottom of your streaming software.", &[(json!("stack"), "Stacked"), (json!("row"), "Across")]),
             sel("size", "Text Size", "", &[(json!("12"), "Small"), (json!("13"), "Normal"), (json!("15"), "Large"), (json!("17"), "Larger")]),
         ].into_iter().chain(look(true)).chain([
             design(),
-            note("In OBS"),
-            info("Address", &format!("{base}/dock/stats"), "In OBS, open Docks > Custom Browser Docks, give it a name and paste this address. Changes here show there within a few seconds. The numbers are read every minute while the Stream Suite is on."),
+            note("In Your Streaming Software"),
+            info("Address", &format!("{base}/dock/stats"), "Add this address as a custom browser dock in your streaming software. Changes here show there within a few seconds. The numbers are read every minute while the Stream Suite is on."),
         ]).collect(),
         "dockfeed" => {
             let mut f = vec![
@@ -287,16 +327,16 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 f.push(note(&format!("Events: {g}")));
                 for (k, name, _) in all.iter().filter(|x| &x.2 == &g) { f.push(tog(&format!("show:{k}"), name, "")); }
             }
-            f.push(note("In OBS"));
-            f.push(info("Address", &format!("{base}/dock/activity"), "In OBS, open Docks > Custom Browser Docks, give it a name and paste this address. Changes here show there within a few seconds."));
+            f.push(note("In Your Streaming Software"));
+            f.push(info("Address", &format!("{base}/dock/activity"), "Add this address as a custom browser dock in your streaming software. Changes here show there within a few seconds."));
             let _ = vals;
             f
         }
         _ => {
             let plain = vals.get("style").and_then(|v| v.as_str()).unwrap_or("plain") == "plain";
             let mut f = vec![
-                note("In OBS"),
-                info("Address", &format!("{base}/chat"), "Add it as a Browser source. Changes here show there within a few seconds. For another with its own settings, add /2 to the end of the address, then change those in OBS: right-click it, choose Interact, and click its gear."),
+                note("In Your Streaming Software"),
+                info("Address", &format!("{base}/chat"), "Add it as a Browser source. Changes here show there within a few seconds. For another with its own settings, add /2 to the end of the address, then change those in your streaming software: right-click it, choose Interact, and click its gear."),
                 note("How It Looks"),
                 sel("style", "Theme", "The preview above shows it with made-up chat.", &[(json!("plain"), "Plain"), (json!("bubbles"), "Bubbles"), (json!("glass"), "Glass"), (json!("neon"), "Neon"), (json!("cards"), "Cards"), (json!("terminal"), "Terminal"), (json!("comic"), "Comic"), (json!("minimal"), "Minimal"), (json!("edge"), "Edge Light"), (json!("y2k"), "Y2K Window"), (json!("pastel"), "Pastel"), (json!("pixel"), "Pixel"), (json!("ribbon"), "Ribbon")]),
                 sel("name", "Names", "", &[(json!("beside"), "Beside the Message"), (json!("above"), "Above It")]),
@@ -325,7 +365,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 sel("align", "Line Up On The", "Right suits chat placed on the right of your stream.", &[(json!("left"), "Left"), (json!("right"), "Right")]),
                 sel("dir", "Newest Messages", "", &[(json!("bottom"), "At the Bottom, Older Ones Pushed Up"), (json!("down"), "At the Bottom, Filling From the Top"), (json!("top"), "At the Top")]),
                 note("What It Shows"),
-                sel("from", "Chat From", "", &[(json!("all"), "Every Platform"), (json!("twitch"), "Twitch"), (json!("kick"), "Kick"), (json!("youtube"), "YouTube")]),
+                sel("from", "Chat From", "", &[(json!("all"), "Every Platform"), (json!("twitch"), "Twitch"), (json!("kick"), "Kick"), (json!("youtube"), "YouTube"), (json!("tiktok"), "TikTok")]),
                 tog("badges", "Badges", "Subscriber, moderator and VIP badges next to names."),
                 tog("marks", "Platform Marks", "A small Twitch or Kick mark before each name."),
                 tog("events", "Follows, Subs and Raids", "Shown in with chat, as cards of their own: follows, subs, gifts, cheers, Kicks, donations and raids."),
@@ -349,6 +389,30 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_combined_docks_places_are_kept_and_its_own_changes_left_alone() {
+        // (as it starts: split across the two)
+        let v = values(&json!({}), "dockcombined");
+        assert_eq!((v["chat"].clone(), v["activity"].clone(), v["mod"].clone()), (json!("1a"), json!("2a"), json!("1c")));
+        // (dragged and folded in the dock since the settings page was opened: saving the page doesn't put the old back)
+        let prefs = json!({ "dockSet": { "combined": { "chat": "1a", "size": { "1a": 2.5 }, "folded": ["1c"], "front": ["mod"] } } });
+        let mut stale = values(&json!({ "dockSet": { "combined": { "size": { "1a": 9 } } } }), "dockcombined");
+        stale.insert("viewers".into(), json!("off"));
+        let all = saved(&prefs, "dockcombined", &stale);
+        assert_eq!(all["combined"]["viewers"], json!("off"));
+        assert_eq!(all["combined"]["size"], json!({ "1a": 2.5 }));
+        assert_eq!((all["combined"]["folded"].clone(), all["combined"]["front"].clone()), (json!(["1c"]), json!(["mod"])));
+        // (the dock's own: only what it sent changes)
+        let all = from_page(&prefs, "combined", &json!({ "folded": [], "nonsense": 1 }));
+        assert_eq!((all["combined"]["folded"].clone(), all["combined"]["size"].clone(), all["combined"]["chat"].clone()), (json!([]), json!({ "1a": 2.5 }), json!("1a")));
+        assert!(all["combined"].get("nonsense").is_none());
+        // (every dock has a place to be chosen, and both addresses are on the page)
+        let f = fields("dockcombined", &v, 7878);
+        for (k, _) in COMBINED_DOCKS { assert!(f.iter().any(|x| x["key"] == k && x["options"].as_array().is_some_and(|o| o.len() == 7)), "{k}"); }
+        assert!(f.iter().any(|x| x["value"] == "http://127.0.0.1:7878/dock/combined") && f.iter().any(|x| x["value"] == "http://127.0.0.1:7878/dock/combined2"));
+        // (the ready-made arrangements: one puts everything in Combined Dock 1)
+        assert!(combined_preset(false).iter().all(|(_, p)| p.starts_with('1')) && combined_preset(true).iter().any(|(_, p)| p.starts_with('2')));
+    }
     #[test]
     fn the_feeds_kinds_are_read_from_its_page() {
         let k = kinds();

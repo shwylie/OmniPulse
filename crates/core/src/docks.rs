@@ -14,6 +14,8 @@ use std::{
 pub const CHAT_HTML: &str = include_str!("../widget/dock-chat.html");
 pub const ACTIVITY_HTML: &str = include_str!("../widget/dock-activity.html");
 pub const INFO_HTML: &str = include_str!("../widget/dock-info.html");
+/// The Combined Dock: the docks you pick, stacked and in tabs, at one address (two of them: /dock/combined, /dock/combined2)
+pub const COMBINED_HTML: &str = include_str!("../widget/dock-combined.html");
 /// This session's numbers: live or not, uptime, viewers, followers and subs, on each platform
 pub const STATS_HTML: &str = include_str!("../widget/dock-stats.html");
 /// Who's watching: the chatbot's viewer list (Twitch's chatters, and who's chatted on Kick and YouTube)

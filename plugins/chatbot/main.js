@@ -236,6 +236,7 @@ function reply(to, text, platform) {
   const p = platform || "twitch";
   // (YouTube's chat: read only, for now: nothing said back there, and never to Twitch instead)
   if (p === "youtube") { OmniPulse.log("youtube (not sent: read only): " + String(text).slice(0, 120)); return; }
+  if (p === "tiktok") { OmniPulse.log("tiktok (not sent: read only): " + String(text).slice(0, 120)); return; }
   if (p === "kick" || p === "all") kickSay(p === "kick" ? to : null, text, replyKickGuest);
   if (p === "kick") return;
   // (a command heard in a guest's chat: answered there, by the bot account, else as that guest)
@@ -337,6 +338,8 @@ async function onChat(m) {
   onActions(m, text, cmd, args, user, id);
   gameChat(user, text, platform);
   funChat(user, platform);
+  qaChat(user, text, platform, id, badges.includes("broadcaster/"));
+  cgChat(user, text, platform, isMod, id);
   // (a guess at Name That Tune, while a round's on)
   if (tune && !text.startsWith("!")) tuneGuess(user, text);
   const firstKey = platform + "|" + (m.nick || user).toLowerCase();
@@ -426,6 +429,10 @@ function autobanTerms() {
   const own = String(S().abTerms || "").split(/\r?\n|\|/).map((x) => x.trim()).filter(Boolean);
   return yes(S().abPack === undefined ? true : S().abPack) ? own.concat(SPAM_PACK) : own;
 }
+// (each term's own ban reason, by the term in small letters: {} if none has one)
+function autobanReasons() {
+  try { const r = JSON.parse(S().abReasons || "{}"); return r && typeof r === "object" ? r : {}; } catch (e) { return {}; }
+}
 let autobanned = 0;
 // (the term a message has, if Auto-Ban's to take it down: "" if not)
 function autobanHit(m, text, user, platform) {
@@ -433,8 +440,9 @@ function autobanHit(m, text, user, platform) {
   if (!yes(x.abOn)) return "";
   const r = rank(m.tags || {});
   // (you and your moderators always; VIPs or subscribers too, if it's set to)
+  // ("mods", "vips", "subs" or "vips,subs": a switch each on Moderation's page)
   const spare = String(x.abSpare || "mods");
-  if (r.mod || (spare === "vips" && r.vip) || (spare === "subs" && r.sub)) return "";
+  if (r.mod || (spare.includes("vips") && r.vip) || (spare.includes("subs") && r.sub)) return "";
   if (yes(x.abFirstOnly) && !(m.tags["first-msg"] === "1" || !spoken.has(platform + "|" + String(m.nick || user).toLowerCase()))) return "";
   const lax = yes(x.abLoose === undefined ? true : x.abLoose);
   const hay = lax ? loose(text) : String(text).toLowerCase();
@@ -443,7 +451,8 @@ function autobanHit(m, text, user, platform) {
 async function autoban(m, text, user, id, platform, hit) {
   const x = S();
   const what = ["ban", "timeout", "delete"].includes(x.abDo) ? x.abDo : "ban";
-  const base = { platform, id, userId: (m.tags && m.tags["user-id"]) || "", user, login: m.nick, reason: String(x.abReason || "Spam (auto-ban)") };
+  // (the reason: the term's own if it has one (its cog on Moderation's page), else the usual)
+  const base = { platform, id, userId: (m.tags && m.tags["user-id"]) || "", user, login: m.nick, reason: String(autobanReasons()[String(hit).toLowerCase()] || x.abReason || "Spam (auto-ban)") };
   try { if (id) await dockDo(Object.assign({ do: "delete" }, base)); } catch (e) { OmniPulse.log("auto-ban delete: " + e.message); }
   let said = "";
   try { if (what !== "delete") said = await dockDo(Object.assign({ do: what, seconds: Math.max(1, num(x.abSecs) || 600) }, base)); } catch (e) { OmniPulse.log("auto-ban: " + e.message); said = "Couldn't " + (what === "ban" ? "ban " : "time out ") + user + ": " + e.message; }
@@ -559,6 +568,7 @@ function onActions(m, text, cmd, args, user, msgId) {
 // ---------- trying it: a line as a viewer would type it, what it'd answer and do, nothing sent or done ----------
 const DRY_SAFE = new Set(["say", "random", "wait", "if", "ifblock", "else", "endif", "repeat", "endrepeat", "randomblock", "endrandom", "stop", "math", "randomnum", "text", "note", "run", "nowplaying", "quote", "status"]);
 const DRY_SAYS = {
+  lights: "set the lights",
   timeout: "time them out", ban: "ban or unban them", delete: "delete their message", role: "change their role", shoutout: "shout them out", announce: "post an announcement",
   sound: "play a sound", speak: "say it out loud", overlay: "show it on stream", credits: "roll the credits", alert: "show an alert", request: "request a song", skip: "skip the song",
   playpause: "play or pause", points: "change their points", setvar: "set a variable", addvar: "add to a variable", quoteadd: "add a quote", giveenter: "enter them in the giveaway",
@@ -950,6 +960,7 @@ async function step(st, ctx, depth) {
       if (st.say !== false && st.say !== "false") say(ctx.msgId, ctx.reply);
       break;
     }
+    case "lights": await OmniPulse.app.lights({ lights: f("lights"), what: st.what || "flash", colour: f("colour"), brightness: num(f("brightness")) || 100, seconds: num(f("for")) }); break;
     case "fetch": {
       const r = await OmniPulse.app.fetchText(f("url").trim());
       ctx[String(st.into || "reply").replace(/%/g, "").trim() || "reply"] = r.text;
@@ -1735,6 +1746,62 @@ function ytItem(item) {
 }
 function ytStop() { if (yt && yt.timer) clearTimeout(yt.timer); if (ytLookT) clearTimeout(ytLookT); yt = null; ytUp = false; ytLookT = null; }
 
+// ---------- TikTok: your LIVE's chat, read by OmniPulse itself by your name (no key, no sign-in; TikTok has no
+// official way): chat, gifts and follows. Read only: nothing's sent back to TikTok. OmniPulse looks for your
+// LIVE, connects while it's on, and hands what it hears to tiktok() below ----------
+let ttUp = false, ttWatching = 0, ttAsked = false, ttSeen = new Set();
+function ttName() { return String(S().ttUser || "").trim().replace(/^https?:\/\/(www\.|m\.)?tiktok\.com\//i, "").replace(/[/?#].*$/, "").replace(/^@/, "").trim(); }
+function ttOn() { return yes(S().ttOn) && !!ttName(); }
+function ttStart(tries) {
+  if (stopped || !ttOn()) return;
+  ttAsked = true;
+  // (asked as the chatbot starts, the app may not be ready to answer yet: asked again a few seconds on)
+  const n = tries || 0;
+  OmniPulse.app.tiktok({ user: ttName() }).catch((e) => {
+    if (n < 10) setTimeout(() => ttStart(n + 1), 3000);
+    else OmniPulse.log("tiktok: " + e.message);
+  });
+}
+function ttStop() {
+  if (ttAsked) OmniPulse.app.tiktok({ user: "" }).catch(() => {});
+  ttUp = false; ttWatching = 0; ttAsked = false;
+}
+function ttEvent(ev) {
+  ev = ev || {};
+  if (stopped || !ttOn()) return;
+  if (ev.type === "state") {
+    const was = ttUp;
+    ttUp = !!ev.up;
+    if (!ttUp) ttWatching = 0;
+    if (ttUp && !was) OmniPulse.app.say("TikTok's chat is connected.").catch(() => {});
+    if (ev.note) OmniPulse.log("tiktok: " + ev.note);
+    return;
+  }
+  if (ev.type === "viewers") { ttWatching = num(ev.count); return; }
+  // (a message TikTok sends twice is taken once)
+  if (ev.id) { if (ttSeen.has(ev.id)) return; ttSeen.add(ev.id); if (ttSeen.size > 3000) ttSeen = new Set([...ttSeen].slice(-1000)); }
+  const user = String(ev.name || ev.login || "").trim(), login = String(ev.login || user).toLowerCase(), userId = String(ev.userId || "");
+  if (!user) return;
+  const text = String(ev.text || "");
+  if (ev.type === "chat") {
+    if (!text) return;
+    const badges = Array.isArray(ev.badges) ? ev.badges : [];
+    OmniPulse.app.dockChat({ platform: "tiktok", id: String(ev.id || ""), user, login, userId, color: "", badges, text, self: false }).catch(() => {});
+    onChat({ command: "PRIVMSG", platform: "tiktok", nick: login, text, tags: { "display-name": user, badges: badges.map((b) => b + "/1").join(","), mod: badges.includes("moderator") ? "1" : "0", subscriber: badges.includes("subscriber") ? "1" : "0", id: String(ev.id || ""), "user-id": userId } });
+    return;
+  }
+  const alert = (a) => { if (S().alerts !== false) sendAlert(Object.assign({ platform: "tiktok" }, a)); };
+  const go = (name, ctx) => { const c = Object.assign({ platform: "tiktok", user, userId, rawInput: text, message: text, amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(name, c); };
+  if (ev.type === "follow") { alert({ type: "follow", user }); go("follow", {}); }
+  else if (ev.type === "gift") {
+    // (a gift, in TikTok's words: its name, how many, and what they're worth in diamonds)
+    const count = Math.max(1, Math.round(num(ev.count))), worth = Math.round(num(ev.diamonds) * count);
+    const amount = (ev.gift || "a gift") + (count > 1 ? " \u00d7" + count : "") + (worth > 0 ? " (" + worth + (worth === 1 ? " diamond)" : " diamonds)") : "");
+    alert({ type: "donation", user, amount, message: "" });
+    go("donation", { amount });
+  }
+}
+
 async function slobsScene(name) {
   const all = (await slobsCall("getScenes", "ScenesService")) || [];
   const sc = all.find((x) => String(x.name || "").toLowerCase() === String(name || "").trim().toLowerCase());
@@ -1816,6 +1883,7 @@ function viewersPush() {
       twitch: { on: !!(S().token && S().userId), full: twitchIn.can === true, inChat: twitchIn.can ? twitchIn.total : count("twitch"), note: twitchIn.note },
       kick: { on: yes(S().kickOn), watching: kickWatching, chatted: count("kick") },
       youtube: { on: count("youtube") > 0, chatted: count("youtube") },
+      tiktok: { on: ttOn() && (ttUp || count("tiktok") > 0), watching: ttWatching, chatted: count("tiktok") },
     },
   }).catch(() => {});
 }
@@ -2657,6 +2725,7 @@ async function start() {
   meldConnect();
   slobsConnect();
   ytLook();
+  ttStart();
   tipConnect();
   kickConnect().catch((e) => { OmniPulse.log("kick: " + e.message); OmniPulse.app.say("Kick's chat didn't connect: " + e.message).catch(() => {}); });
   for (const g of kickGuests()) kickGuestConnect(g.slug).catch((e) => OmniPulse.log("kick (guest " + g.slug + "): " + e.message));
@@ -2767,7 +2836,11 @@ function suitePush() {
         fill: fun.train ? (fun.train.pts % hypeStep()) / hypeStep() : 0, levelAt: fun.levelAt, endsAt: fun.train ? fun.train.endsAt : 0, secs: trainSecs(), now: Date.now(),
         top: fun.train ? (Object.entries(fun.train.by).sort((a, b) => b[1] - a[1])[0] || [""])[0] : "", from: fun.train ? fun.train.from : [], race: fun.train ? raceOf(fun.train.race) : [], done: fun.trainDone || null,
         label: String(x.hypeLabel || "Hype Train"),
+        // (a special train's own look and name, a shared train's tag and a record's, when they're wanted)
+        ...(() => { const t = fun.train || fun.trainDone, sp = funOn("hypeSpecial") && t; return { kind: sp ? t.kind || "regular" : "regular", kindName: sp ? trainKindName(t.kind || "regular") : "", shared: sp ? num(t.shared) : 0, record: !!(sp && t.record) }; })(),
       } : { on: hypeLive(), level: fun.level, fill: (fun.hype % hypeStep()) / hypeStep(), levelAt: fun.levelAt, label: String(x.hypeLabel || "Hype"), race: raceOf(fun.plat) },
+      answer: { on: qaLive(), cur: qa.cur, now: Date.now() },
+      games: cgState(),
       voteskip: { on: yes(x.skipOn), votes: fun.votes.size, need: Math.max(1, num(x.skipVotes) || 5), song: fun.song, command: String(x.skipCommand || "!skip") },
       wheel: Object.assign({ prizes: wheelPrizes(), weights: wheelList().map((p) => p.w), command: String(x.wheelCommand || "!spin"), secs: wheelSecs(), colors: String(x.wheelColors || "theme"), hide: yes(x.wheelHide) }, fun.wheel || {}),
       leaderboard: { list: leaders(), name: rankScoreName() },
@@ -2937,7 +3010,7 @@ async function raidIn(ctx) {
   st.raid = { user: ctx.user, login: String(ctx.user || "").toLowerCase(), viewers: num(ctx.viewers != null ? ctx.viewers : ctx.amount), platform: ctx.platform, at: Date.now(), secs: Math.max(5, num(x.raidSecs) || 20), clip: null };
   if (ctx.viewers != null) ctx = Object.assign({}, ctx, { amount: ctx.viewers });
   if (yes(x.raidChat === undefined ? true : x.raidChat)) {
-    const said = String(x.raidMessage || "Thanks for the raid, {user}! Go follow them at twitch.tv/{login} 💜").replace(/\{user\}/g, ctx.user).replace(/\{login\}/g, String(ctx.user || "").toLowerCase()).replace(/\{viewers\}/g, String(num(ctx.amount)));
+    const said = String(x.raidMessage || "Thanks for the raid, {user}! Go follow them at twitch.tv/{user} 💜").replace(/\{user\}/g, ctx.user).replace(/\{login\}/g, String(ctx.user || "").toLowerCase()).replace(/\{viewers\}/g, String(num(ctx.amount)));
     reply(null, said, ctx.platform === "kick" ? "kick" : "twitch");
   }
   if (yes(x.raidClip) && ctx.platform === "twitch" && ctx.userId) {
@@ -2959,10 +3032,14 @@ async function raidIn(ctx) {
 // Each shown by its own page (/hype, /voteskip, /wheel, /leaderboard, /emotes), sent with the others in suitePush.
 const fun = { hype: 0, plat: {}, level: 0, levelAt: 0, chatAt: {}, votes: new Set(), song: "", wheel: null, spunAt: {}, burst: 0, train: null, warm: [] };
 const funOn = (k) => yes(S()[k] === undefined ? true : S()[k]);
+// (Chat Games: whether a break's running, the round on now, the break's wins, and what just ended)
+const cg = { on: false, round: null, scores: {}, n: 0, t: null, hintT: null, doneT: null, last: "", next: 0, done: null, pick: null, bag: [], lastKind: "", spins: 0, qs: [], qsLevel: "", filling: null, asking: false };
+// (Quick Answers: when each was last given, the ones waiting, and the one on stream now)
+const qa = { at: {}, queue: [], cur: null, n: 0, t: null };
 const hypeStep = () => Math.max(10, num(S().hypeLevel) || 100);
 // (the platforms' race: each one's points, Twitch's, Kick's and YouTube's, as [platform, points] with the most
 // first; only those with some, and only with Platforms Race on)
-const RACERS = ["twitch", "kick", "youtube"];
+const RACERS = ["twitch", "kick", "youtube", "tiktok"];
 function raceOf(by) { return !funOn("hypeRace") ? [] : RACERS.filter((p) => num(by[p]) > 0).map((p) => [p, Math.round(num(by[p]))]).sort((a, b) => b[1] - a[1]); }
 function raceAdd(by, n, platform) { if (RACERS.includes(platform)) by[platform] = (by[platform] || 0) + n; }
 
@@ -2991,12 +3068,23 @@ function trainAdd(n, user, platform) {
   trainLevel();
   suitePush();
 }
-function trainStart(pts) {
+// (Twitch's special trains: its Golden Kappa Train, Treasure Train and Mythic Train, by the type its events give.
+// A type it adds later is named from the type itself, so it still shows as its own)
+const TRAIN_KINDS = { golden_kappa: "Golden Kappa", treasure: "Treasure", mythic: "Mythic" };
+const trainKind = (t) => { t = String(t || "regular").toLowerCase().replace(/[^a-z0-9_]/g, ""); return !t || t === "regular" ? "regular" : t; };
+const trainKindName = (k) => k === "regular" ? "" : TRAIN_KINDS[k] || k.split("_").filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+function trainSpecialSay(kind) {
+  if (!funOn("hypeChat") || !funOn("hypeSpecial")) return false;
+  reply(null, String(S().hypeSpecialMessage || "✨ A {kind} Train's started! Keep it going.").replace(/\{kind\}/g, trainKindName(kind)).replace(/\{level\}/g, String(fun.train ? fun.train.level : 1)), "all");
+  return true;
+}
+function trainStart(pts, kind) {
+  kind = trainKind(kind);
   fun.warm = [];
-  fun.train = { pts: Math.max(0, pts || 0), level: 1, twitch: 0, startedAt: Date.now(), endsAt: Date.now() + trainSecs() * 1000, by: {}, race: {}, from: [] };
+  fun.train = { pts: Math.max(0, pts || 0), level: 1, twitch: 0, startedAt: Date.now(), endsAt: Date.now() + trainSecs() * 1000, by: {}, race: {}, from: [], kind, shared: 0, best: -1, record: false };
   fun.level = 1; fun.levelAt = Date.now(); fun.burst++;
-  if (funOn("hypeChat")) reply(null, String(S().hypeStartMessage || "🚂 A hype train's started! Subs, bits, Kicks and donations on any platform keep it going.").replace(/\{level\}/g, "1"), "all");
-  fire("suitetrain", { user: "", amount: "1", message: "", rawInput: "", platform: "all", replay: true });
+  if (!(kind !== "regular" && trainSpecialSay(kind)) && funOn("hypeChat")) reply(null, String(S().hypeStartMessage || "🚂 A hype train's started! Subs, bits, Kicks and donations on any platform keep it going.").replace(/\{level\}/g, "1"), "all");
+  fire("suitetrain", { user: "", amount: "1", message: trainKindName(kind), rawInput: "", platform: "all", replay: true });
   clearInterval(fun.trainT);
   fun.trainT = setInterval(() => { if (fun.train && Date.now() > fun.train.endsAt) trainEnd(); }, 1000);
 }
@@ -3014,7 +3102,7 @@ function trainEnd() {
   clearInterval(fun.trainT);
   fun.train = null;
   const top = Object.entries(t.by).sort((a, b) => b[1] - a[1])[0];
-  fun.trainDone = { level: t.level, top: top ? top[0] : "", at: Date.now() };
+  fun.trainDone = { level: t.level, top: top ? top[0] : "", at: Date.now(), kind: t.kind, shared: t.shared, record: t.record };
   if (funOn("hypeChat")) reply(null, String(S().hypeEndMessage || "The hype train ended at level {level}. Thank you!{top}").replace(/\{level\}/g, String(t.level)).replace(/\{top\}/g, top ? " Top: " + top[0] + "." : ""), "all");
   fire("suitetrainend", { user: top ? top[0] : "", amount: String(t.level), message: "", rawInput: "", platform: "all", replay: true });
   fun.level = 0;
@@ -3023,14 +3111,531 @@ function trainEnd() {
 function trainTwitch(ev, e) {
   if (!hypeLive() || !trainMode()) return;
   if (ev === "hypetrainend") { if (fun.train && String(S().hypeStart || "any") === "twitch") trainEnd(); return; }
-  if (!fun.train) trainStart(0);
+  const kind = trainKind(e.type);
+  if (!fun.train) trainStart(0, kind);
+  const t = fun.train;
+  // (a train already going from another platform, and Twitch's turns out to be a special one: it becomes that)
+  if (kind !== "regular" && t.kind !== kind) { t.kind = kind; fun.burst++; trainSpecialSay(kind); }
+  // (a shared train: one across several channels; how many, when Twitch says)
+  if (e.is_shared_train) t.shared = Math.max(1, (e.shared_train_participants || []).length);
+  // (this channel's best before this train, as its first event gave it: passing it is a record)
+  if (t.best < 0 && e.all_time_high_level !== undefined) t.best = num(e.all_time_high_level);
   fun.train.twitch = Math.max(fun.train.twitch, num(e.level) || 1);
+  if (!t.record && t.best > 0 && t.twitch > t.best) { t.record = true; fun.burst++; }
   fun.train.endsAt = Math.max(fun.train.endsAt, e.expires_at ? Date.parse(e.expires_at) : 0, Date.now() + 30000);
   if (!fun.train.from.includes("twitch")) fun.train.from.push("twitch");
   // (Twitch's top contributor)
   for (const c of e.top_contributions || []) if (c.user_name) fun.train.by[c.user_name] = Math.max(fun.train.by[c.user_name] || 0, num(c.total) / (c.type === "bits" ? 10 : 20));
   trainLevel();
   suitePush();
+}
+
+// ---------- Quick Answers: a pop-up on stream that answers a viewer by name, when their message has the words
+// you've listed. Nothing's hidden or held back: chat is as it was ----------
+const QA_DEFAULT = [
+  { ask: "how request, how song request, request a song", say: "Here's how! Type !sr and a song's name or its link." },
+  { ask: "what song, song name, whats playing", say: "This is {song}." },
+];
+// (yours as kept; nothing kept yet: the two it starts with, with your own request command)
+function qaList() {
+  const kept = String(S().qaList || "").trim();
+  if (!kept) { const c = String(S().srCommands || "!sr").split(",")[0].trim() || "!sr"; return QA_DEFAULT.map((a) => ({ ask: a.ask, say: a.say.replace("!sr", c) })); }
+  try { const l = JSON.parse(kept); return Array.isArray(l) ? l : []; } catch (e) { return []; }
+}
+function qaLive() { return funOn("qaOn") && !widgetsOff().includes("answers"); }
+const qaWords = (t) => String(t || "").toLowerCase().replace(/['’`]/g, "").replace(/[^\p{L}\p{N}!]+/gu, " ").split(" ").filter(Boolean);
+// (a message has a way of asking when every word of it is there, in any order; a word of three letters or more
+// also by how it starts, so "request" finds "requests" and "what" finds "whats")
+function qaFind(text) {
+  const have = qaWords(text);
+  if (!have.length) return null;
+  const has = (w) => have.some((h) => h === w || (w.length >= 3 && h.startsWith(w)));
+  const list = qaList();
+  for (let i = 0; i < list.length; i++) {
+    const say = String(list[i].say || "").trim();
+    if (!say) continue;
+    for (const way of String(list[i].ask || "").split(/[,\n]/)) {
+      const w = qaWords(way);
+      if (w.length && w.every(has)) return { i, say };
+    }
+  }
+  return null;
+}
+const qaSong = () => (fun.title ? fun.title + (fun.artist ? " by " + fun.artist : "") : "nothing right now");
+const qaText = (say, user) => String(say).replace(/\{user\}/g, user).replace(/\{song\}/g, qaSong()).slice(0, 300);
+function qaChat(user, text, platform, id, own) {
+  // (a command isn't a question, and your own messages never answer themselves)
+  if (!qaLive() || own || text.startsWith("!")) return;
+  const hit = qaFind(text);
+  if (!hit) return;
+  // (the same answer, not again for a while: a busy chat doesn't get it over and over)
+  const kept = S().qaCool, cool = (kept === undefined || kept === "" ? 30 : Math.max(0, num(kept))) * 1000, now = Date.now();
+  if (qa.at[hit.i] && now - qa.at[hit.i] < cool) return;
+  qa.at[hit.i] = now;
+  qaShow(user, hit.say, platform);
+  if (yes(S().qaChat)) reply(id, "@" + user + " " + qaText(hit.say, user), platform);
+}
+// (one at a time on stream; five waiting at most)
+function qaShow(user, say, platform) {
+  if (qa.queue.length >= 5) return;
+  qa.queue.push({ user, text: qaText(say, user), platform: platform || "twitch" });
+  if (!qa.cur) qaNext();
+}
+function qaNext() {
+  clearTimeout(qa.t);
+  qa.cur = qa.queue.shift() || null;
+  if (qa.cur) {
+    const secs = Math.max(3, Math.min(60, num(S().qaSecs) || 10));
+    Object.assign(qa.cur, { n: ++qa.n, secs, at: Date.now() });
+    qa.t = setTimeout(qaNext, secs * 1000 + 600);
+  }
+  suitePush();
+}
+
+// ---------- Chat Games: games chat plays on stream by typing, made for a break (you step away, they keep
+// playing). Unscramble: a word with its letters mixed up. The Numbers Game: six numbers and a target to reach
+// with + - x /. Quick Maths: a sum. A break runs them one after another until it's stopped ----------
+const CG_WORDS = "adventure airplane anchor apple balloon basket beach birthday blanket bread bridge butterfly button campfire candle captain castle chair cheese chicken chocolate circle cloud coffee computer cookie corner cottage crown crystal dance desert diamond dinner dinosaur doctor dolphin dragon eagle elephant engine factory family feather fireworks flame flower football forest fortune friend galaxy garden ghost giraffe grape guitar hammer harvest heart helmet holiday honey horse hospital house internet island jacket journey juice jungle keyboard kitchen kitten knife ladder lantern laptop laser legend lemon library light lizard lunch machine magic magnet market melon mirror monkey mountain mouse movie museum music mystery napkin night notebook number ocean octopus office orange package paint painter painting parrot party pencil penguin pepper piano picture pillow pineapple pirate pixel pizza planet plant pocket popcorn potato puzzle queen rabbit racket radio rainbow record ribbon river robot rocket saddle salmon sandwich school shark sheep shelter silver singer sister sketch smile snake soccer space spaghetti spider spoon spring square station stone storm stream street sugar summer sunset sword table tablet teacher telephone thunder ticket tiger toast tomato tornado tower train travel treasure triangle truck tunnel turtle umbrella universe vacation valley violin volcano walnut watch water weather whale wheel whisper window winter wizard world yellow zebra zipper".split(" ");
+function cgLive() { return funOn("gamesOn") && !widgetsOff().includes("games"); }
+const cgNum = (k, d, lo, hi) => { const v = S()[k]; return Math.max(lo, Math.min(hi, v === undefined || v === "" || isNaN(Number(v)) ? d : Number(v))); };
+const cgRnd = (n) => Math.floor(Math.random() * n);
+const cgShuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = cgRnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const cgSorted = (w) => String(w).split("").sort().join("");
+// (Unscramble's words: its own, and yours with them)
+function cgPool() {
+  const own = String(S().gamesWords || "").split(/[,\n]/).map((w) => w.trim().toLowerCase()).filter((w) => /^[a-z]{4,12}$/.test(w));
+  return CG_WORDS.concat(own.filter((w) => !CG_WORDS.includes(w)));
+}
+function cgWord() {
+  const pool = cgPool();
+  let w;
+  do { w = pool[cgRnd(pool.length)]; } while (pool.length > 1 && w === cg.last);
+  cg.last = w;
+  let tiles;
+  do { tiles = cgShuffle(w.split("")); } while (tiles.join("") === w);
+  return { game: "unscramble", name: "Unscramble", how: "Type the word in chat", tiles: tiles.map((c) => c.toUpperCase()), answer: w, show: w.toUpperCase() };
+}
+// (six numbers, one or two of them big, and a target that can be made: some of them put together at random
+// until it lands between 101 and 999; the way it was made is kept, to show if no one gets there)
+function cgNumbers() {
+  const SIGN = { "+": "+", "-": "\u2212", "*": "\u00d7", "/": "\u00f7" };
+  for (let tries = 0; tries < 2000; tries++) {
+    const big = cgShuffle([25, 50, 75, 100]).slice(0, 1 + cgRnd(2));
+    const nums = cgShuffle(big.concat(cgShuffle([1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10]).slice(0, 6 - big.length)));
+    const pick = cgShuffle(nums.slice()).slice(0, 4 + cgRnd(3));
+    let val = pick[0], text = String(pick[0]), low = false;
+    for (let i = 1; i < pick.length && val > 0; i++) {
+      const n = pick[i], ops = ["+", "*", "-"];
+      if (n > 1 && val % n === 0) ops.push("/");
+      const op = ops[cgRnd(ops.length)];
+      const next = op === "+" ? val + n : op === "-" ? val - n : op === "*" ? val * n : val / n;
+      if (next <= 0 || next > 5000 || (op === "*" && n === 1)) { val = -1; break; }
+      text = ((op === "*" || op === "/") && low ? "(" + text + ")" : text) + " " + SIGN[op] + " " + n;
+      low = op === "+" || op === "-";
+      val = next;
+    }
+    if (val >= 101 && val <= 999) return { game: "numbers", name: "Numbers Game", how: "Type a sum that makes the target", tiles: nums.map(String), target: val, way: text + " = " + val, best: null };
+  }
+  return { game: "numbers", name: "Numbers Game", how: "Type a sum that makes the target", tiles: ["100", "4", "7", "3", "9", "2"], target: 725, way: "(100 + 4) \u00d7 7 \u2212 3 = 725", best: null };
+}
+function cgMaths() {
+  const a = 6 + cgRnd(19), b = 3 + cgRnd(10), c = 1 + cgRnd(20), k = cgRnd(3);
+  const [text, val] = k === 0 ? [a + " \u00d7 " + b + " + " + c, a * b + c] : k === 1 ? [a + " \u00d7 " + b + " \u2212 " + c, a * b - c] : [a * b + " \u00f7 " + b + " + " + c, a + c];
+  return { game: "maths", name: "Quick Maths", how: "Type the answer in chat", text, answer: String(val), show: text + " = " + val };
+}
+// (a viewer's sum for the Numbers Game: only numbers, + - x / and brackets; each of the round's numbers once at
+// most; dividing only when it goes exactly. What it makes, and how it reads; null for anything else, so ordinary
+// chat is never taken for one)
+function cgCalc(said, tiles) {
+  let t = String(said).toLowerCase().replace(/[x\u00d7]/g, "*").replace(/[\u00f7:]/g, "/").replace(/[\u2212\u2013]/g, "-").replace(/\s+/g, "");
+  const eq = t.indexOf("=");
+  if (eq >= 0) t = t.slice(0, eq);
+  if (!t || t.length > 60 || !/^[\d+\-*\/()]+$/.test(t) || !/[+\-*\/]/.test(t)) return null;
+  const toks = t.match(/\d+|[+\-*\/()]/g), used = [];
+  let i = 0;
+  const atom = () => {
+    const k = toks[i++];
+    if (k === "(") { const v = sum(); if (toks[i++] !== ")") throw 0; return v; }
+    if (!/^\d+$/.test(k || "")) throw 0;
+    used.push(String(Number(k)));
+    return Number(k);
+  };
+  const prod = () => { let v = atom(); while (toks[i] === "*" || toks[i] === "/") { const op = toks[i++], w = atom(); if (op === "*") v *= w; else { if (!w || v % w) throw 0; v /= w; } } return v; };
+  const sum = () => { let v = prod(); while (toks[i] === "+" || toks[i] === "-") { const op = toks[i++], w = prod(); v = op === "+" ? v + w : v - w; } return v; };
+  try {
+    const v = sum();
+    if (i !== toks.length || !(v > 0) || v > 1e7) return null;
+    const left = tiles.slice();
+    for (const u of used) { const at = left.indexOf(u); if (at < 0) return null; left.splice(at, 1); }
+    return { value: v, text: toks.join(" ").replace(/\*/g, "\u00d7").replace(/\//g, "\u00f7").replace(/-/g, "\u2212").replace(/\( /g, "(").replace(/ \)/g, ")") };
+  } catch (e) { return null; }
+}
+// (one of a list, not the one picked last time)
+function cgOne(pool) {
+  let w;
+  do { w = pool[cgRnd(pool.length)]; } while (pool.length > 1 && w === cg.last);
+  cg.last = w;
+  return w;
+}
+// (Missing Letters: a word with its letters hidden. Chat finds them a letter at a time, with six misses to spare)
+function cgMissing() {
+  const all = cgPool().filter((w) => w.length >= 5 && w.length <= 10), w = cgOne(all.length ? all : ["streams"]);
+  return { game: "missing", name: "Missing Letters", how: "Type a letter, or the whole word", answer: w, show: w.toUpperCase(), tiles: w.split("").map(() => ""), found: new Set(), wrong: [], lives: 6, view: { wrong: [], lives: 6 }, foot: "Six misses and it's over" };
+}
+// (a message in it: a letter that's there, one that isn't, or the whole word; what came of it)
+function cgMissingSay(r, user, said) {
+  if (said === r.answer) return "win";
+  if (!/^[a-z]$/.test(said) || r.found.has(said) || r.wrong.includes(said.toUpperCase())) return "";
+  if (r.answer.includes(said)) {
+    r.found.add(said);
+    r.tiles = r.answer.split("").map((c) => (r.found.has(c) ? c.toUpperCase() : ""));
+    if (!r.tiles.includes("")) return "win";
+    r.foot = user + " found " + said.toUpperCase();
+  } else {
+    r.wrong.push(said.toUpperCase());
+    r.view = { wrong: r.wrong.slice(), lives: r.lives - r.wrong.length };
+    if (r.wrong.length >= r.lives) return "out";
+    r.foot = "No " + said.toUpperCase();
+  }
+  return "changed";
+}
+// (Missing Vowels: a word with its vowels taken out; the gaps are shown)
+function cgVowels() {
+  const all = cgPool().filter((w) => w.length >= 5 && (w.match(/[aeiou]/g) || []).length >= 2 && (w.match(/[^aeiou]/g) || []).length >= 2), w = cgOne(all.length ? all : ["streams"]);
+  const pat = w.split("").map((c) => ("aeiou".includes(c) ? "" : c.toUpperCase()));
+  return { game: "vowels", name: "Missing Vowels", how: "Type the word in chat", answer: w, show: w.toUpperCase(), tiles: pat.slice(), pat };
+}
+// (does a word fit its letters: the same ones where they're shown, a vowel in each gap)
+function cgVowelsFit(r, said) {
+  return said === r.answer || (said.length === r.answer.length && cgPool().includes(said) && r.pat.every((t, i) => (t ? t.toLowerCase() === said[i] : "aeiou".includes(said[i]))));
+}
+// (Typing Race: three of the game's words to type, exactly)
+function cgType() {
+  const words = cgShuffle(cgPool().filter((w) => w.length <= 8)).slice(0, 3), text = words.join(" ");
+  return { game: "type", name: "Typing Race", how: "Type it exactly. First wins", text, answer: text, show: text.toUpperCase() };
+}
+// (What Comes Next: five numbers that follow a rule, and the sixth to find; the rule is said at the end)
+function cgNext() {
+  const kind = cgRnd(6), seq = [];
+  let rule = "";
+  if (kind === 0) { const a = 1 + cgRnd(20), d = 2 + cgRnd(11); for (let i = 0; i < 6; i++) seq.push(a + d * i); rule = "add " + d + " each time"; }
+  else if (kind === 1) { const a = 1 + cgRnd(5), m = 2 + cgRnd(2); for (let i = 0; i < 6; i++) seq.push(a * m ** i); rule = "times " + m + " each time"; }
+  else if (kind === 2) { const s = 1 + cgRnd(6), c = cgRnd(4); for (let i = 0; i < 6; i++) seq.push((s + i) ** 2 + c); rule = "square numbers" + (c ? ", plus " + c : ""); }
+  else if (kind === 3) { seq.push(1 + cgRnd(9), 1 + cgRnd(9)); while (seq.length < 6) seq.push(seq[seq.length - 1] + seq[seq.length - 2]); rule = "each is the two before it, added"; }
+  else if (kind === 4) { const k = 1 + cgRnd(4); let v = 1 + cgRnd(12), d = 1 + cgRnd(5); for (let i = 0; i < 6; i++) { seq.push(v); v += d; d += k; } rule = "the step grows by " + k; }
+  else { const d = 3 + cgRnd(9), a = d * 6 + 1 + cgRnd(40); for (let i = 0; i < 6; i++) seq.push(a - d * i); rule = "take " + d + " away each time"; }
+  const shown = seq.slice(0, 5).join(", ");
+  return { game: "next", name: "What Comes Next", how: "Type the next number", text: shown + ", ?", answer: String(seq[5]), show: seq[5] + " (" + rule + ")", seq, rule };
+}
+// (Higher or Lower: a number from 1 to 100 to find; each guess narrows where it can be)
+function cgHilo() {
+  const max = 100, n = 1 + cgRnd(max);
+  return { game: "hilo", name: "Higher or Lower", how: "Guess the number, 1 to " + max, answer: String(n), secret: n, show: "It was " + n, view: { lo: 1, hi: max, min: 1, max, last: null }, foot: "Each guess narrows it down" };
+}
+// (a message in it: a number that can still be it; what came of it)
+function cgHiloSay(r, user, said) {
+  if (!/^\d{1,4}$/.test(said)) return "";
+  const n = Number(said), v = r.view;
+  if (n < v.lo || n > v.hi) return "";
+  if (n === r.secret) return "win";
+  const way = n < r.secret ? "higher" : "lower";
+  r.view = Object.assign({}, v, way === "higher" ? { lo: n + 1 } : { hi: n - 1 }, { last: { user, n, way } });
+  r.foot = user + " said " + n + ": it's " + way;
+  return "changed";
+}
+// (Quick Count: circles, squares and triangles scattered about, and one kind to count. One guess each)
+function cgCount() {
+  const SHAPES = ["circle", "square", "triangle"], ask = SHAPES[cgRnd(3)];
+  let dots, n;
+  do {
+    // (a grid of nine by three; some of its cells filled, each shape nudged about inside its own, never onto a neighbour)
+    const cells = cgShuffle(Array.from({ length: 27 }, (_, i) => i)).slice(0, 12 + cgRnd(10));
+    dots = cells.map((c) => [Math.round((((c % 9) + 0.3 + Math.random() * 0.4) / 9) * 1000) / 10, Math.round(((Math.floor(c / 9) + 0.3 + Math.random() * 0.4) / 3) * 1000) / 10, SHAPES[cgRnd(3)][0], cgRnd(2)]);
+    n = dots.filter((d) => d[2] === ask[0]).length;
+  } while (n < 3);
+  return { game: "count", name: "Quick Count", how: "How many " + ask + "s?", answer: String(n), show: n + " " + ask + "s", view: { dots, ask }, said: new Set(), foot: "One guess each" };
+}
+// (Trivia: a question and four answers, from the Open Trivia Database. Is one short enough to fit the widget?)
+function cgTriviaOk(q) {
+  const all = [q.right].concat(q.wrong || []);
+  return !!q.question && q.question.length <= 130 && all.length === 4 && all.every((a) => a && a.length <= 34) && new Set(all.map((a) => a.toLowerCase())).size === 4;
+}
+// (its round: the four answers mixed; which one's right kept here, never sent to the widget)
+function cgTriviaMake(q) {
+  const opts = cgShuffle([q.right].concat(q.wrong)), right = opts.indexOf(q.right), answer = "ABCD"[right] + ": " + q.right;
+  return { game: "trivia", name: "Trivia", how: "Type A, B, C or D", answer, show: answer, right, view: { q: q.question, opts, cat: q.category || "", gone: [] }, said: new Set(), foot: "One guess each", credit: "Question from the Open Trivia Database" };
+}
+// (a message in it: a letter, or an answer's own words; one guess each)
+function cgTriviaSay(r, user, said) {
+  const who = String(user).toLowerCase();
+  const i = /^[a-d]$/.test(said) ? "abcd".indexOf(said) : r.view.opts.findIndex((o) => o.toLowerCase() === said);
+  if (i < 0 || r.said.has(who) || r.view.gone.includes(i)) return "";
+  r.said.add(who);
+  return i === r.right ? "win" : "";
+}
+// (halfway: two of the wrong answers go)
+function cgTriviaHalve(r) {
+  const wrong = cgShuffle([0, 1, 2, 3].filter((i) => i !== r.right)).slice(0, 2);
+  r.view = Object.assign({}, r.view, { gone: wrong });
+  r.foot = "Two wrong answers are gone";
+}
+// (questions fetched a batch at a time and kept for the rounds to come; the ones too long for the widget left out.
+// Nothing about you or your chat is sent)
+function cgTriviaFill() {
+  const lvl = String(S().gamesTriviaLevel || "any");
+  if (lvl !== cg.qsLevel) { cg.qs = []; cg.qsLevel = lvl; }
+  if (cg.qs.length >= 3) return Promise.resolve();
+  if (cg.filling) return cg.filling;
+  cg.filling = (async () => {
+    try {
+      const r = await OmniPulse.fetch("https://opentdb.com/api.php?amount=20&type=multiple&encode=url3986" + (["easy", "medium", "hard"].includes(lvl) ? "&difficulty=" + lvl : ""));
+      const d = (x) => { try { return decodeURIComponent(String(x || "")).trim(); } catch (e) { return ""; } };
+      for (const q of r.ok ? (await r.json()).results || [] : []) {
+        const x = { question: d(q.question), right: d(q.correct_answer), wrong: (q.incorrect_answers || []).map(d), category: d(q.category) };
+        if (cgTriviaOk(x)) cg.qs.push(x);
+      }
+    } catch (e) {}
+    cg.filling = null;
+  })();
+  return cg.filling;
+}
+function cgTrivia() {
+  const q = cg.qs.shift();
+  if (cg.qs.length < 3) setTimeout(cgTriviaFill, 6000);
+  return cgTriviaMake(q);
+}
+// (Longest Word: nine letters with a real word of six to eight hidden in them, so there's always one to find; the
+// rest filled in so there are three vowels at least)
+function cgLetters() {
+  const all = cgPool().filter((w) => w.length >= 6 && w.length <= 8), pool = all.length ? all : ["streams"];
+  let seed;
+  do { seed = pool[cgRnd(pool.length)]; } while (pool.length > 1 && seed === cg.last);
+  cg.last = seed;
+  const V = "aaaeeeeiiioou", C = "bcddfghlllmnnnprrrssstttwy";
+  const tiles = seed.split("");
+  while (tiles.length < 9) {
+    const vowels = tiles.filter((c) => "aeiou".includes(c)).length;
+    const from = vowels < 3 ? V : vowels >= 4 ? C : cgRnd(2) ? V : C;
+    tiles.push(from[cgRnd(from.length)]);
+  }
+  return { game: "letters", name: "Longest Word", how: "Type the longest word you can make", tiles: cgShuffle(tiles).map((c) => c.toUpperCase()), seed, show: seed.toUpperCase(), tried: new Set(), waiting: 0 };
+}
+// (a word made of the tiles, each one used once at most)
+function cgFits(word, tiles) {
+  const left = tiles.map((t) => String(t).toLowerCase());
+  for (const c of String(word)) { const i = left.indexOf(c); if (i < 0) return false; left.splice(i, 1); }
+  return true;
+}
+// (is it a real word? The game's own words and yours are. Any other is asked of a free dictionary online: only the
+// word is sent, never who typed it, and what comes back is kept. No answer at all (no internet): not known, and
+// it can be asked again)
+const cgKnown = new Map();
+async function cgLookup(word) {
+  if (cgPool().includes(word)) return true;
+  if (cgKnown.has(word)) return cgKnown.get(word);
+  let ok = null;
+  try {
+    const r = await OmniPulse.fetch("https://api.dictionaryapi.dev/api/v2/entries/en/" + encodeURIComponent(word));
+    if (r.status === 200) ok = true;
+    else if (r.status === 404) ok = false;
+  } catch (e) {}
+  if (ok === null) {
+    // (the first isn't answering: a second, which must have the word itself, with a meaning, and not as a name)
+    try {
+      const r = await OmniPulse.fetch("https://api.datamuse.com/words?max=1&md=dp&sp=" + encodeURIComponent(word));
+      if (r.status === 200) { const hit = ((await r.json()) || [])[0]; ok = !!(hit && hit.word === word && (hit.defs || []).length && !(hit.tags || []).includes("prop")); }
+    } catch (e) {}
+  }
+  if (ok !== null) { if (cgKnown.size > 5000) cgKnown.clear(); cgKnown.set(word, ok); }
+  return ok;
+}
+// (which games a break plays: the ones switched on; none: Unscramble)
+const CG_GAMES = [
+  ["unscramble", "Unscramble", "gamesUnscramble", cgWord], ["letters", "Longest Word", "gamesLetters", cgLetters], ["missing", "Missing Letters", "gamesMissing", cgMissing],
+  ["vowels", "Missing Vowels", "gamesVowels", cgVowels], ["type", "Typing Race", "gamesType", cgType], ["numbers", "Numbers Game", "gamesNumbers", cgNumbers],
+  ["maths", "Quick Maths", "gamesMaths", cgMaths], ["next", "What Comes Next", "gamesNext", cgNext], ["hilo", "Higher or Lower", "gamesHilo", cgHilo], ["count", "Quick Count", "gamesCount", cgCount],
+  ["trivia", "Trivia", "gamesTrivia", cgTrivia],
+];
+function cgKinds() { const k = CG_GAMES.filter((g) => funOn(g[2])).map((g) => g[0]); return k.length ? k : ["unscramble"]; }
+const cgShuffled = () => String(S().gamesOrder || "shuffle") === "shuffle";
+// (the next game: in turn, or shuffled: every switched-on game once, in a mixed order, before any comes round
+// again, and never the same one twice running)
+function cgNextKind() {
+  const kinds = cgKinds();
+  if (!cgShuffled() || kinds.length < 2) return kinds[cg.n % kinds.length];
+  cg.bag = cg.bag.filter((k) => kinds.includes(k));
+  // (the one just played is next, as when you tried it by hand meanwhile: it goes to the back; it's all that's left: a new mix)
+  if (cg.bag.length < 2 && cg.bag[0] === cg.lastKind) cg.bag = [];
+  if (!cg.bag.length) cg.bag = cgShuffle(kinds.slice());
+  if (cg.bag[0] === cg.lastKind) cg.bag.push(cg.bag.shift());
+  return cg.bag.shift();
+}
+// (the wheel: before a shuffled round, the switched-on games on a wheel that spins and lands on the next one; then
+// its round starts. Not shuffled, the wheel off, or one game only: straight to the round)
+const CG_SPIN = 4200, CG_LAND = 2000;
+function cgSpin(force) {
+  if (cg.round || cg.pick) return;
+  const kinds = cgKinds(), kind = cgNextKind();
+  if (kinds.length < 2 || (!force && (!cgShuffled() || !funOn("gamesWheel")))) return cgStart(kind);
+  if (kind === "trivia") cgTriviaFill();
+  cg.spins++;
+  cg.pick = { names: kinds.map((k) => CG_GAMES.find((g) => g[0] === k)[1]), to: kinds.indexOf(kind), at: Date.now(), ms: CG_SPIN, n: cg.spins };
+  cg.done = null; cg.next = 0;
+  clearTimeout(cg.t);
+  cg.t = setTimeout(() => { cg.pick = null; cgStart(kind); }, CG_SPIN + CG_LAND);
+  suitePush();
+}
+// (what chat's told when a round starts. The Typing Race's words aren't said: they could be copied from chat)
+function cgSay(r, secs) {
+  switch (r.game) {
+    case "unscramble": return "Unscramble: " + r.tiles.join(" ") + ". First to type the word wins!";
+    case "letters": return "Longest Word: " + r.tiles.join(" ") + ". The longest real word in " + secs + " seconds wins!";
+    case "missing": return "Missing Letters: a word of " + r.answer.length + " letters. Type one letter at a time, or the whole word!";
+    case "vowels": return "Missing Vowels: " + r.tiles.map((t) => t || "_").join(" ") + ". First to type the word wins!";
+    case "type": return "Typing Race: type the words on screen. First wins!";
+    case "numbers": return "Numbers Game: make " + r.target + " from " + r.tiles.join(", ") + " with + - x /. Closest in " + secs + " seconds wins!";
+    case "next": return "What Comes Next: " + r.text + " First right answer wins!";
+    case "hilo": return "Higher or Lower: guess the number, from 1 to " + r.view.max + ". Each guess narrows it down!";
+    case "trivia": return "Trivia: " + r.view.q + " " + r.view.opts.map((o, i) => "ABCD"[i] + ": " + o).join(", ") + ". One guess each!";
+    case "count": return "Quick Count: " + r.how.toLowerCase() + " Look at the stream. One guess each!";
+    default: return "Quick Maths: " + r.text + " = ? First right answer wins!";
+  }
+}
+function cgStart(kind) {
+  if (cg.round) return;
+  clearTimeout(cg.t); clearTimeout(cg.hintT);
+  const g = kind || cgNextKind();
+  if (g === "trivia" && !cg.qs.length) {
+    if (cg.asking) return;
+    cg.asking = true;
+    cgTriviaFill().then(() => {
+      cg.asking = false;
+      if (cg.round) return;
+      const other = cgKinds().filter((k) => k !== "trivia");
+      cgStart(cg.qs.length ? "trivia" : other.length ? other[cgRnd(other.length)] : "unscramble");
+    });
+    return;
+  }
+  const r = (CG_GAMES.find((x) => x[0] === g) || CG_GAMES[0])[3]();
+  cg.pick = null; cg.lastKind = r.game;
+  const secs = cgNum("gamesSecs", 45, 15, 180);
+  cg.n++; cg.done = null; cg.next = 0;
+  cg.round = Object.assign(r, { n: cg.n, secs, endsAt: Date.now() + secs * 1000 });
+  if (funOn("gamesChat")) reply(null, cgSay(r, secs), "all");
+  cg.t = setTimeout(() => cgEnd(""), secs * 1000);
+  // (Unscramble, halfway: its first letter given)
+  if (r.game === "unscramble") cg.hintT = setTimeout(() => { if (cg.round === r) { r.hint = "It starts with " + r.show[0]; suitePush(); } }, secs * 500);
+  // (Trivia, halfway: two wrong answers taken away)
+  if (r.game === "trivia") cg.hintT = setTimeout(() => { if (cg.round === r) { cgTriviaHalve(r); r.rev = (r.rev || 0) + 1; suitePush(); } }, secs * 500);
+  // (Missing Vowels, halfway: its first vowel put back)
+  if (r.game === "vowels") cg.hintT = setTimeout(() => { if (cg.round === r) { const i = r.tiles.indexOf(""); if (i >= 0) { r.tiles[i] = r.answer[i].toUpperCase(); r.rev = (r.rev || 0) + 1; suitePush(); } } }, secs * 500);
+  suitePush();
+}
+// (a round over: won, or out of time; the Numbers Game's closest wins then. In a break, the next one follows)
+function cgEnd(winner) {
+  const r = cg.round;
+  if (!r) return;
+  // (Longest Word, out of time while a word's still being looked up: a moment more, once, for its answer)
+  if (!winner && r.game === "letters" && r.waiting > 0 && !r.held) { r.held = true; clearTimeout(cg.t); cg.t = setTimeout(() => cgEnd(""), 2500); return; }
+  clearTimeout(cg.t); clearTimeout(cg.hintT);
+  cg.round = null;
+  const exact = r.game !== "numbers" || (r.best && r.best.off === 0);
+  if (!winner && (r.game === "numbers" || r.game === "letters") && r.best) winner = r.best.user;
+  // (Longest Word says its own: who won and with how many letters; a longer one there was, shown with it)
+  const head = r.game === "letters" ? (winner ? winner + " wins with " + r.best.len + " letters!" : "Time's up!") : r.out ? "Out of tries!" : "";
+  const prize = winner && yes(S().pointsOn) && !channelMode() ? cgNum("gamesPrize", 25, 0, 1000000) : 0;
+  if (winner) { cg.scores[winner] = (cg.scores[winner] || 0) + 1; if (prize) addPoints(winner, prize); }
+  const answer = r.game === "numbers" ? (r.best && r.best.off === 0 ? r.best.text + " = " + r.target : "One way: " + r.way)
+    : r.game === "letters" ? (r.best ? r.best.word.toUpperCase() + (r.best.len < r.seed.length ? " (longer: " + r.show + ")" : "") : "One word: " + r.show)
+    : r.show;
+  cg.done = { game: r.game, name: r.name, winner: winner || "", exact: !!exact, off: (r.best && r.best.off) || 0, head, answer, prize, credit: r.credit || "", at: Date.now(), n: r.n };
+  if (funOn("gamesChat")) reply(null, (head ? head + " " : winner ? (exact ? winner + " got it! " : winner + " was closest, " + r.best.off + " away. ") : "Time's up! ") + answer + (prize ? " (+" + prize + " " + pointsName() + ")" : ""), "all");
+  if (winner) fire("gamewon", { user: winner, amount: String(prize), message: r.name, rawInput: answer, platform: "all", replay: true });
+  if (cg.on) { const gap = cgNum("gamesGap", 15, 5, 300); cg.next = Date.now() + gap * 1000; cg.t = setTimeout(() => cgSpin(), gap * 1000); }
+  suitePush();
+  // (said again when the result's few seconds are up, so a page that has only just opened has the time right)
+  clearTimeout(cg.doneT); cg.doneT = setTimeout(suitePush, 9100);
+}
+// (a break: rounds one after another until it's stopped; its wins counted from its start)
+function cgBreak(on) {
+  on = on === undefined ? !cg.on : !!on;
+  if (on === cg.on) return on ? "A break's running already." : "No break's running.";
+  if (on && !cgLive()) return "Chat Games is switched off. Switch it on in the Suite's Widgets first.";
+  cg.on = on;
+  if (on) {
+    cg.scores = {};
+    if (!cg.round) cgSpin();
+    return "A break's started: games run until you stop it.";
+  }
+  clearTimeout(cg.t); clearTimeout(cg.hintT);
+  cg.round = null; cg.done = null; cg.next = 0; cg.pick = null; cg.asking = false;
+  const top = Object.entries(cg.scores).sort((a, b) => b[1] - a[1])[0];
+  if (funOn("gamesChat")) reply(null, "The break's over. Thanks for playing!" + (top ? " Most wins: " + top[0] + " (" + top[1] + ")." : ""), "all");
+  suitePush();
+  return "The break's stopped.";
+}
+function cgChat(user, text, platform, isMod, id) {
+  const said = text.trim().toLowerCase();
+  // (the break's command: yours and your mods'; it starts one, or stops the one running)
+  const cmd = String(S().gamesCommand === undefined ? "!break" : S().gamesCommand).trim().toLowerCase();
+  if (cmd && said === cmd) { if (isMod) reply(id, cgBreak(), platform); return; }
+  const r = cg.round;
+  if (!r || !cgLive() || said.startsWith("!")) return;
+  if (r.game === "unscramble") {
+    // (the word, or another real one made of the same letters)
+    if (said === r.answer || (said.length === r.answer.length && said !== r.tiles.join("").toLowerCase() && cgSorted(said) === cgSorted(r.answer) && cgPool().includes(said))) { r.show = said.toUpperCase(); cgEnd(user); }
+  } else if (r.game === "maths") {
+    if (said.replace(/\s/g, "") === r.answer) cgEnd(user);
+  } else if (r.game === "next" || r.game === "type") {
+    if (said.replace(/\s+/g, " ") === r.answer) cgEnd(user);
+  } else if (r.game === "vowels") {
+    if (cgVowelsFit(r, said)) { r.show = said.toUpperCase(); cgEnd(user); }
+  } else if (r.game === "missing" || r.game === "hilo") {
+    const got = r.game === "missing" ? cgMissingSay(r, user, said) : cgHiloSay(r, user, said);
+    if (got === "win") cgEnd(user);
+    else if (got === "out") { r.out = true; cgEnd(""); }
+    else if (got === "changed") { r.rev = (r.rev || 0) + 1; suitePush(); }
+  } else if (r.game === "trivia") {
+    if (cgTriviaSay(r, user, said) === "win") cgEnd(user);
+  } else if (r.game === "count") {
+    // (one guess each)
+    const who = String(user).toLowerCase();
+    if (!/^\d{1,3}$/.test(said) || r.said.has(who)) return;
+    r.said.add(who);
+    if (said === r.answer) cgEnd(user);
+  } else if (r.game === "letters") {
+    // (one word, made of the tiles, longer than the longest so far, and not asked about already this round)
+    if (r.held || !/^[a-z]{3,9}$/.test(said) || said.length <= (r.best ? r.best.len : 2) || r.tried.has(said) || !cgFits(said, r.tiles)) return;
+    r.tried.add(said);
+    const at = Date.now();
+    r.waiting++;
+    cgLookup(said).then((ok) => {
+      r.waiting--;
+      if (ok === null) r.tried.delete(said);
+      if (cg.round !== r) return;
+      // (the longest wins; two the same length: whoever typed theirs first. All nine letters: won at once)
+      if (ok && !(r.best && (said.length < r.best.len || (said.length === r.best.len && at >= r.best.at)))) {
+        r.best = { user, len: said.length, word: said, at };
+        if (said.length === r.tiles.length) return cgEnd(user);
+        if (!r.held) suitePush();
+      }
+      if (r.held && r.waiting <= 0) cgEnd("");
+    });
+  } else {
+    const got = cgCalc(text, r.tiles);
+    if (!got) return;
+    const off = Math.abs(r.target - got.value);
+    if (!r.best || off < r.best.off) { r.best = { user, off, text: got.text }; if (off === 0) cgEnd(user); else suitePush(); }
+  }
+}
+// (what the widget's told: never the answer while the round's on)
+function cgState() {
+  const r = cg.round;
+  return {
+    on: cgLive(), brk: cg.on, now: Date.now(), next: cg.next, done: cg.done, pick: cg.pick,
+    round: r ? { game: r.game, name: r.name, how: r.how, tiles: r.tiles, target: r.target || 0, text: r.text || "", hint: r.hint || "", best: r.best ? { user: r.best.user, off: r.best.off || 0, len: r.best.len || 0 } : null, secs: r.secs, endsAt: r.endsAt, n: r.n, view: r.view || null, foot: r.foot || "", rev: r.rev || 0 } : null,
+    scores: Object.entries(cg.scores).sort((a, b) => b[1] - a[1]).slice(0, 5),
+  };
 }
 
 // (the meter: chat and what happens fill it; each level reached, said and celebrated, and actions run)
@@ -3248,6 +3853,41 @@ function suiteTest(kind) {
   if (kind === "hype") {
     if (trainMode()) { if (!fun.train) trainStart(0); trainAdd(hypeStep() * 0.6, "You", "twitch"); return "A test hype train: it ends in " + trainSecs() + " s unless more comes in."; }
     hypeAdd(hypeStep()); return "Added a level's worth of hype.";
+  }
+  // (a special train, a shared one or a record, to see its look: only Twitch starts these for real)
+  if (kind.startsWith("hype") && kind.length > 4) {
+    if (!trainMode()) return "Set it to work as A Hype Train first.";
+    if (!funOn("hypeSpecial")) return "Turn on Give Them Their Own Look first.";
+    const what = kind.slice(4), k = what === "gold" ? "golden_kappa" : what === "treasure" || what === "mythic" ? what : "";
+    if (!fun.train) trainStart(0, k); else if (k) fun.train.kind = k;
+    if (what === "shared") fun.train.shared = 3;
+    if (what === "record") fun.train.record = true;
+    fun.burst++;
+    trainAdd(hypeStep() * 0.6, "You", "twitch");
+    return (k ? "A test " + trainKindName(k) + " Train" : what === "shared" ? "A test shared train" : "A test record") + ": it ends in " + trainSecs() + " s unless more comes in.";
+  }
+  // (Chat Games: a break started or stopped, or one round of a game, to see it)
+  if (kind === "gamesbreak") return cgBreak(true);
+  if (kind === "gamesstop") return cgBreak(false);
+  // (a made-up viewer's message, into the round that's on: for trying a game without a chat)
+  if (kind.startsWith("gamessay ")) { cgChat("PixelPanda", kind.slice(9), "twitch", false, null); return "Said."; }
+  if (kind.startsWith("games")) {
+    if (!cgLive()) return "Chat Games is switched off. Switch it on in the Suite's Widgets first.";
+    if (cg.round || cg.pick) return "A round's on already: it ends by itself.";
+    if (kind === "gameswheel") {
+      if (cgKinds().length < 2) return "Switch on two games at least: a wheel needs something to choose from.";
+      cgSpin(true);
+      return "The wheel's spinning. The game it lands on plays one round.";
+    }
+    const g = kind.slice(5);
+    cgStart(CG_GAMES.some((x) => x[0] === g) ? g : undefined);
+    return cg.round ? "A round of " + cg.round.name + " has started. Type in your own chat to play it." : "Getting a question. The round starts in a moment.";
+  }
+  if (kind === "answers") {
+    const a = qaList().find((q) => String(q.say || "").trim());
+    if (!a) return "Add an answer first.";
+    qaShow("You", a.say, "twitch");
+    return "Showing your first answer.";
   }
   if (kind === "voteskip") { fun.votes.add("test-a"); fun.votes.add("test-b"); suitePush(); return "Two test votes added. The next song clears them."; }
   if (kind === "wheel") { wheelSpin("You", null, "all", true); return "Spinning."; }
@@ -3592,9 +4232,12 @@ async function dockDo(cmd) {
       const term = String(cmd.term || "").trim().slice(0, 100);
       if (cmd.op === "on" || cmd.op === "off") x.abOn = cmd.op === "on";
       if (cmd.op === "add" && term) { if (!terms.some((t) => t.toLowerCase() === term.toLowerCase())) terms.push(term); x.abOn = true; }
-      if (cmd.op === "remove") terms = terms.filter((t) => t.toLowerCase() !== term.toLowerCase());
+      // (a term taken away: its own reason with it)
+      const own = autobanReasons();
+      if (cmd.op === "remove") { terms = terms.filter((t) => t.toLowerCase() !== term.toLowerCase()); delete own[term.toLowerCase()]; }
       x.abTerms = terms.join(" | ");
-      OmniPulse.app.saveSettings({ abOn: !!x.abOn, abTerms: x.abTerms }).catch(() => {});
+      x.abReasons = Object.keys(own).length ? JSON.stringify(own) : "";
+      OmniPulse.app.saveSettings({ abOn: !!x.abOn, abTerms: x.abTerms, abReasons: x.abReasons }).catch(() => {});
       suitePush();
       OmniPulse.log("Auto-Ban from the Chat Dock: " + cmd.op + (term ? " " + term : ""));
       return "";
@@ -3819,6 +4462,7 @@ function stopAll() {
   chat = botChat = events = obs = kick = meld = slobs = null;
   meldReady = slobsReady = false;
   ytStop();
+  ttStop();
   for (const s of tipSockets) { s.onclose = null; s.close(); }
   for (const d of Object.values(duels)) clearTimeout(d.off);
   if (trivia) clearTimeout(trivia.off);
@@ -3833,6 +4477,8 @@ function restart() { start().catch((e) => OmniPulse.log("start: " + e.message));
 OmniPulse.register({
   start() { restart(); return true; },
   dock(cmd) { return dockDo(cmd || {}); },
+  // (what OmniPulse hears on your TikTok LIVE, an event at a time)
+  tiktok(ev) { ttEvent(ev); return true; },
   suiteTest(kind) { return suiteTest(String(kind || "")); },
   suiteShoutout() { return shoutout(); },
   suiteTimer(what) { return timerDo(String(what || "").split(":")[0], num(String(what || "").split(":")[1])) || "Done."; },
@@ -3951,6 +4597,7 @@ OmniPulse.register({
       obs: { on: yes(S().obsOn), up: !!obsReady },
       meld: { on: yes(S().meldOn), up: !!meldReady },
       youtube: { on: ytOn(), up: ytUp },
+      tiktok: { on: ttOn(), up: ttUp },
       slobs: { on: yes(S().slobsOn), up: !!slobsReady },
       streamlabs: { on: !!String(S().streamlabsToken || "").trim(), up: tip("streamlabs") },
       streamelements: { on: !!String(S().streamelementsToken || "").trim(), up: tip("streamelements") },

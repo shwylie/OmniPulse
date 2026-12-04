@@ -334,7 +334,7 @@ export struct ChatSample { name: string, text: string, kick: bool, colour: color
 export struct SocialItem { name: string, handle: string, c1: color, c2: color, d: string, letter: string }
 export struct SocialLook { style: string, coloured: bool, align: string, rounded: bool, all: bool, secs: int, motion: string, sample: bool }
 export struct LyricsLook { color: color, hi: color, own-hi: bool, dim: float, size: float, align: string, style: string, shadow: bool, outline: bool, outline-color: color, boxed: bool, box-color: color, box-opacity: float, title: bool, before: bool, lines: int, upper: bool, place: string, font: string }
-export struct PlugField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, changed: bool }
+export struct PlugField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, changed: bool, cols: [color] }
 // the chatbot's page: a service's tile, a feature's card, a setup step, a line of what it did (or of a try), a sheet's line
 export struct BotTile { id: string, name: string, state: string, line1: string, line2: string }
 export struct BotFeat { id: string, name: string, note: string, on: bool, open: bool, changed: bool }
@@ -347,7 +347,7 @@ export struct Item { name: string, sub: string, art: image, plat: string, on-sc:
 export struct LoadStep { plat: string, name: string, done: bool }
 /// The chatbot's Actions page: one thing a trigger or a step asks for (its kind: text, number, select,
 /// toggle; a select's choices and which is picked)
-export struct FlowField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int }
+export struct FlowField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, tint: color }
 /// A trigger or a step: which kind it is (of the page's list of them), what it says, what it asks for
 export struct FlowNode { kind-at: int, note: string, fields: [FlowField], depth: int, label: string }
 /// A trigger's or a step's menu: a category's heading, or one in it (hit: what's searched for)
@@ -363,6 +363,10 @@ export struct RingPiece { d: string, f: float }
 
 global Icons {
     out property <string> play: "M8 5v14l11-7z";
+    out property <string> bulb: "M12 2a7 7 0 0 0-4 12.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26A7 7 0 0 0 12 2zM9 20h6v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z";
+    out property <string> tiktok: "M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z";
+    // (panes of different sizes: the Combined Dock)
+    out property <string> panes: "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z";
     out property <string> pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
     out property <string> next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z";
     out property <string> prev: "M6 6h2v12H6zm3.5 6l8.5 6V6z";
@@ -1589,7 +1593,34 @@ component FlowFieldsView inherits VerticalLayout {
         }
         if fl.kind == "select": VerticalLayout { alignment: center; Dropdown { options: fl.options; current: fl.at; picked(k) => { root.picked(i, k); } } }
         // (a program: typed, or picked from the ones open now)
-        if fl.kind == "program" || fl.kind == "scene" || fl.kind == "source" || fl.kind == "reward" || fl.kind == "mscene" || fl.kind == "mlayer" || fl.kind == "meffect" || fl.kind == "mtrack" || fl.kind == "sscene" || fl.kind == "ssource": VerticalLayout {
+        // (a colour: typed, or picked with the square (Windows' own colour picker))
+        if fl.kind == "colour": HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Rectangle {
+                clip: true;
+                width: 228px;
+                height: 32px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: fcti.has-focus ? Theme.accent : Theme.line;
+                fcti := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: fl.value; edited => { root.changed(i, self.text); } }
+            }
+            Rectangle {
+                width: 44px;
+                height: 32px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 8px;
+                background: fl.tint;
+                border-width: 1px;
+                border-color: fcta.has-hover ? Theme.accent : Theme.line;
+                fcta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i, 0); } }
+                TipSpot { hover: fcta.has-hover; tip: "Pick a colour"; }
+            }
+        }
+        if fl.kind == "program" || fl.kind == "scene" || fl.kind == "source" || fl.kind == "reward" || fl.kind == "mscene" || fl.kind == "mlayer" || fl.kind == "meffect" || fl.kind == "mtrack" || fl.kind == "sscene" || fl.kind == "ssource" || fl.kind == "light": VerticalLayout {
             alignment: center;
             spacing: 6px;
             Rectangle {
@@ -1604,7 +1635,7 @@ component FlowFieldsView inherits VerticalLayout {
             }
             Dropdown { width: 280px; options: fl.options; current: -1;
                 placeholder: fl.kind == "program" ? (fl.options.length > 0 ? "Pick one that's open now" : "No other programs open") : fl.kind == "reward" ? "Pick a reward, or make one"
-                    : fl.kind == "scene" || fl.kind == "mscene" || fl.kind == "sscene" ? "Pick a scene" : fl.kind == "mlayer" ? "Pick a layer" : fl.kind == "meffect" ? "Pick an effect" : fl.kind == "mtrack" ? "Pick an audio track" : "Pick a source";
+                    : fl.kind == "scene" || fl.kind == "mscene" || fl.kind == "sscene" ? "Pick a scene" : fl.kind == "mlayer" ? "Pick a layer" : fl.kind == "meffect" ? "Pick an effect" : fl.kind == "mtrack" ? "Pick an audio track" : fl.kind == "light" ? (fl.options.length > 1 ? "Pick a light" : "No lights linked yet") : "Pick a source";
                 picked(k) => { root.picked(i, k); } }
         }
         if fl.kind == "toggle": CenterToggle { checked: fl.value == "true"; toggled => { root.changed(i, self.checked ? "true" : "false"); } }
@@ -2577,7 +2608,7 @@ component SuiteHero inherits Rectangle {
     in property <SetRow> r;
     in property <bool> flip;
     in property <string> name: "Stream Suite";
-    in property <string> blurb: "Your chatbot, alerts, goals, timers, widgets and OBS docks, all in one place.";
+    in property <string> blurb: "Your chatbot, alerts, goals, timers, widgets and docks, all in one place.";
     in property <[string]> tags: ["Chatbot", "Song Requests", "Alerts", "Goals and Timers", "Widgets", "Docks"];
     in property <string> d: Icons.robot;
     in property <string> open-label: "Open the Suite";
@@ -2940,7 +2971,7 @@ component StreamTile inherits Rectangle {
             spacing: 2px;
             CenterToggle { checked: root.r.on; toggled => { root.toggle(root.r.key); } }
             Rectangle { horizontal-stretch: 1; }
-            if root.r.on && root.addr != "": IconButton { d: Icons.copy; size: 30px; tip: "Copy the address for a Browser source in OBS"; clicked => { root.copy(root.addr); } }
+            if root.r.on && root.addr != "": IconButton { d: Icons.copy; size: 30px; tip: "Copy the address for a Browser source"; clicked => { root.copy(root.addr); } }
             if root.r.more: IconButton { d: Icons.gear; size: 30px; tip: root.r.label + ": its settings"; clicked => { root.more(root.r.key); } }
         }
     }
@@ -2992,7 +3023,7 @@ component WidgetTile inherits Rectangle {
         VerticalLayout { alignment: center; HorizontalLayout {
             spacing: 2px;
             if root.has-toggle: VerticalLayout { alignment: center; CenterToggle { checked: root.on; toggled => { root.toggle(); } } }
-            if root.has-copy: IconButton { d: Icons.copy; size: 28px; tip: "Copy the address for OBS"; clicked => { root.copy(); } }
+            if root.has-copy: IconButton { d: Icons.copy; size: 28px; tip: "Copy the address"; clicked => { root.copy(); } }
             if root.open-tip != "": IconButton { d: Icons.open; size: 28px; tip: root.open-tip; clicked => { root.open(); } }
             if root.has-gear: IconButton { d: Icons.gear; size: 28px; tip: root.gear-tip; clicked => { root.gear(); } }
         } }
@@ -3167,7 +3198,7 @@ component LiveSpot inherits Rectangle {
 /// Over a preview's drawing while the real page shows on it: the preview's backdrop, so nothing drawn shows
 /// through the page's see-through parts
 component LiveCover inherits Rectangle {
-    in property <string> note: "The real thing, as it will look in OBS.";
+    in property <string> note: "The real thing, as it will look on stream.";
     visible: WLive.live;
     Checker { x: 0; y: 0; width: parent.width; height: parent.height; }
     Caps { r: 14px; outside: Theme.bg; tl: #2a2d36; tr: #2a2d36; bl: #2a2d36; br: #2a2d36; top: true; bottom: true; }
@@ -3240,7 +3271,7 @@ component WidgetPreview inherits Rectangle {
     clip: true;
     Checker { x: 0; y: 0; width: parent.width; height: parent.height; }
     Caps { r: 14px; outside: Theme.bg; tl: #2a2d36; tr: #2a2d36; bl: #2a2d36; br: #2a2d36; top: true; bottom: true; }
-    Text { x: 12px; y: 8px; text: WLive.live ? "The real widget, as it will look in OBS. Pop Out Preview below shows it bigger." : "A preview, near enough. Pop Out Preview below shows it exactly."; color: #ffffffa0; font-size: 11px; }
+    Text { x: 12px; y: 8px; text: WLive.live ? "The real widget, as it will look on stream. Pop Out Preview below shows it bigger." : "A preview, near enough. Pop Out Preview below shows it exactly."; color: #ffffffa0; font-size: 11px; }
     // (where the card is, for the real widget to be put over it)
     property <length> lx: card.absolute-position.x;
     property <length> ly: card.absolute-position.y;
@@ -3534,6 +3565,77 @@ component ThemeSketch inherits VerticalLayout {
     Text { text: root.name; color: root.on ? Theme.text : Theme.muted; font-size: 12px; font-weight: root.on ? 700 : 400; horizontal-alignment: center; }
 }
 
+/// One of the alerts' designs, drawn small: its panel, its icon (or its GIF) and its words as lines. In the order
+/// Settings lists them: 0 Widget, 1 Glass, 2 Neon, 3 Banner, 4 Split, 5 Comic, 6 Minimal, 7 Outline, 8 Ribbon,
+/// 9 Arcade, 10 Sticker, 11 GIF, 12 GIF Pop-Out, 13 Meme, 14 Classic GIF, 15 Classic Card
+component AlertSketch inherits VerticalLayout {
+    in property <int> k;
+    in property <string> name;
+    in property <bool> on;
+    callback clicked();
+    spacing: 5px;
+    // (the GIF over the words; made for a GIF; dark words on a light panel)
+    property <bool> stacked: self.k == 14 || self.k == 15;
+    property <bool> gif: self.k >= 11;
+    property <bool> light: self.k == 5 || self.k == 10;
+    property <color> ink: self.light ? #17131f : #ffffff;
+    Rectangle {
+        height: 68px;
+        border-radius: 10px;
+        background: Theme.bg;
+        border-width: root.on ? 2px : 1px;
+        border-color: root.on ? Theme.accent : Theme.line;
+        clip: true;
+        // (Comic's and Sticker's hard shadow)
+        if root.light: Rectangle { x: pn.x + 3px; y: pn.y + 3px; width: pn.width; height: pn.height; border-radius: pn.border-radius; background: root.k == 5 ? #111111 : Theme.accent; }
+        pn := Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.stacked ? 6px : root.k == 12 ? 28px : 20px;
+            width: root.stacked ? min(parent.width - 20px, 92px) : parent.width - 20px;
+            height: root.stacked ? parent.height - 12px : 28px;
+            border-radius: root.k == 8 || root.k == 9 ? 0px : root.k == 10 ? self.height / 2 : 6px;
+            background: root.k == 0 || root.k == 12 ? Theme.accent.mix(Theme.accent-2, 0.5).mix(#0a0814, 0.4)
+                : root.k == 1 ? #ffffff30 : root.k == 2 ? #080614 : root.k == 3 || root.k == 8 ? Theme.accent.mix(#0a0814, 0.3) : root.k == 4 ? #111520
+                : root.light ? #ffffff : root.k == 7 ? #080614a0 : root.k == 9 ? #0b0b12 : root.k == 11 || root.k == 15 ? #0a0814 : root.k == 13 ? #3a3350 : transparent;
+            border-width: root.k == 2 || root.k == 7 || root.k == 15 ? 1.5px : root.k == 5 || root.k == 9 ? 2px : root.k == 1 ? 1px : 0px;
+            border-color: root.k == 5 ? #111111 : root.k == 9 ? #ffffff : root.k == 1 ? #ffffff60 : Theme.accent;
+            drop-shadow-blur: root.k == 2 ? 8px : 0px;
+            drop-shadow-color: Theme.accent;
+            // (its icon, or its GIF: beside the words, standing out of the panel, filling it, or over the words)
+            Rectangle {
+                x: root.stacked ? (parent.width - self.width) / 2 : root.k == 13 ? 0px : root.k == 8 ? 10px : 4px;
+                y: root.stacked ? 5px : root.k == 12 ? -16px : root.k == 13 ? 0px : 4px;
+                width: root.stacked ? parent.width - 26px : root.k == 11 ? 36px : root.k == 12 ? 26px : root.k == 13 ? parent.width : 20px;
+                height: root.stacked ? parent.height - 27px : root.k == 12 ? 40px : root.k == 13 ? parent.height : 20px;
+                border-radius: root.k == 8 || root.k == 10 ? 10px : root.k == 9 ? 0px : 4px;
+                background: root.gif ? #ffffff38 : root.k == 4 || root.k == 5 || root.k == 9 || root.k == 10 ? Theme.accent : root.k == 2 || root.k == 7 ? transparent : root.k == 6 ? #00000060 : #ffffff50;
+                border-width: root.k == 2 || root.k == 7 ? 1.5px : 0px;
+                border-color: Theme.accent;
+                if root.gif: Text { text: "GIF"; color: #ffffffc8; font-size: 8px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            // (its words: a heading and a name)
+            Rectangle {
+                x: root.stacked || root.k == 13 ? (parent.width - self.width) / 2 : root.k == 11 ? 46px : root.k == 12 ? 36px : root.k == 8 ? 36px : 30px;
+                y: root.stacked ? parent.height - 17px : 8px;
+                width: root.stacked ? parent.width * 0.62 : root.k == 13 ? parent.width * 0.5 : parent.width * 0.4;
+                height: 5px;
+                border-radius: root.k == 9 ? 0px : 2px;
+                background: root.k == 2 || root.k == 7 || root.stacked ? Theme.accent.mix(#ffffff, 0.3) : root.ink.with-alpha(0.9);
+            }
+            Rectangle {
+                x: root.stacked || root.k == 13 ? (parent.width - self.width) / 2 : root.k == 11 ? 46px : root.k == 12 ? 36px : root.k == 8 ? 36px : 30px;
+                y: root.stacked ? parent.height - 9px : 17px;
+                width: root.stacked ? parent.width * 0.4 : root.k == 13 ? parent.width * 0.62 : parent.width * 0.26;
+                height: 3px;
+                border-radius: root.k == 9 ? 0px : 2px;
+                background: root.ink.with-alpha(0.5);
+            }
+        }
+        TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+    }
+    Text { text: root.name; color: root.on ? Theme.text : Theme.muted; font-size: 12px; font-weight: root.on ? 700 : 400; horizontal-alignment: center; }
+}
+
 /// The alerts as they'll look in the Stream Widget: a made-up one every few seconds (a follow, a sub, bits, a
 /// raid), in their theme
 component AlertPreview inherits Rectangle {
@@ -3541,7 +3643,9 @@ component AlertPreview inherits Rectangle {
     in property <length> view-top: -100000px;
     in property <length> view-bottom: 100000px;
     in property <AlertLook> look;
-    height: 190px;
+    // (the designs that stack the GIF over the words, in a source of their own: a taller preview, a taller alert)
+    property <bool> tall: !self.look.in-widget && (self.look.theme == "classic" || self.look.theme == "classiccard");
+    height: self.tall ? 300px : 190px;
     border-radius: 14px;
     border-width: 1px;
     border-color: Theme.line;
@@ -3569,8 +3673,8 @@ component AlertPreview inherits Rectangle {
     // (the way in: in the widget, its transition (Over the Top: its animation); on their own, the animation)
     property <string> tr: root.look.in-widget ? root.look.transition : "overlay";
     property <string> way: root.tr == "overlay" ? root.look.anim : root.tr;
-    property <length> w0: min(self.width - 48px, 520px);
-    property <length> h0: 92px;
+    property <length> w0: self.tall ? min(self.width - 48px, 360px) : min(self.width - 48px, 520px);
+    property <length> h0: self.tall ? 240px : 92px;
     // (each way, as a scale, a shift and a fade)
     property <float> sc: root.way == "pop" ? 0.6 + 0.4 * root.ph : root.way == "elastic" ? (0.4 + 0.6 * root.ph) + sin(root.ph * 540deg) * 0.08 * (1 - root.ph) * 2
         : root.way == "zoom" ? (root.entering ? 1 + (1 - root.ph) * 0.7 : 0.4 + 0.6 * root.ph) : root.way == "spin" ? 0.2 + 0.8 * root.ph : 1;
@@ -3664,7 +3768,7 @@ component AlertPreview inherits Rectangle {
     }
     // (the real page over it: its spot, and the drawing covered)
     LiveSpot { x: (root.width - root.w0) / 2; y: (root.height - root.h0) / 2 + 8px; width: root.w0; height: root.h0; view-top: root.view-top; view-bottom: root.view-bottom; }
-    LiveCover { note: "The real alerts, as they will look in OBS."; }
+    LiveCover { note: "The real alerts, as they will look on stream."; }
 }
 
 /// Game HUD Frames' editor: your screenshot, its frames on it; drag a box for a new one, click one to pick it
@@ -3738,8 +3842,12 @@ component HudFrame inherits Rectangle {
 /// the picked one to move it, or its white corner to size it; click one to pick it
 component HudEditor inherits Rectangle {
     callback act(string);
-    // (big enough to draw round a minimap on: no taller than about half a window, the picked frame's settings under it)
-    height: min(self.width * HudLook.ratio, 540px) + 44px;
+    // (big enough to draw round a minimap on: no taller than about half the window, so the picked frame's settings
+    // under it are in reach on a small window too)
+    property <length> stage-w: min(self.width, min(540px, max(240px, Win.h - 420px)) / HudLook.ratio);
+    // (over the screenshot: the tools, then what can be done now, on as many lines as it takes)
+    property <length> top: 40px + hint.preferred-height + 8px;
+    height: self.stage-w * HudLook.ratio + self.top;
     // (how a part is marked: a box dragged round it ("box": wrapped round what's inside), or its corners clicked
     // one by one ("corners": any shape, however odd, round one part or several)
     property <string> tool: "box";
@@ -3777,34 +3885,36 @@ component HudEditor inherits Rectangle {
     // (what can be done now, over it (not on it: the HUD's parts are at its edges): draw the first; pick one or draw
     // another; or what the picked one takes)
     HorizontalLayout {
-        x: stage.x;
+        x: 0;
         y: 0;
-        width: stage.width;
+        width: root.width;
         height: 36px;
         spacing: 8px;
-        Text {
-            horizontal-stretch: 1;
+        alignment: start;
+        VerticalLayout { alignment: center; Pill { label: "Drag a Box"; on: root.tool == "box"; tip: "Drag a box round a part: the frame wraps round what's inside it"; clicked => { root.tool = "box"; root.drop-outline(); } } }
+        VerticalLayout { alignment: center; Pill { label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click round a part's corners yourself: for odd shapes, or a frame round several parts"; clicked => { root.tool = "corners"; root.drop-outline(); } } }
+        if root.tool == "corners" && root.count >= 3: VerticalLayout { alignment: center; Pill { label: "Finish"; clicked => { root.finish-outline(); } } }
+        if HudLook.has-sel: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one there, right-click a corner to take it away"; clicked => { root.tune = !root.tune; root.tool = "box"; root.drop-outline(); } } }
+    }
+    hint := Text {
+            x: 0;
+            y: 40px;
+            width: root.width;
             text: root.tune && HudLook.has-sel ? "Drag a corner to move it. Click a small dot on an edge to add a corner there. Right-click a corner to take it away. Click Fine-Tune again when you're done."
                 : root.tool == "corners" ? (root.count == 0 ? "Click each corner of the part, going round it. It can be any shape, round one part or several."
                     : root.count < 3 ? "Keep going round it: click the next corner."
                     : "Click the first corner again (or press Enter) to finish. Esc starts over.")
                 : HudLook.frames.length == 0 ? "Drag a box round a part of your HUD, like the minimap, health or ammo. It wraps round what's inside."
-                : HudLook.has-sel ? "Drag the frame to move it, or its white corner to resize it. Arrow keys nudge it (Shift for 10), Delete takes it away, Esc puts it down."
-                : "Click a frame to change it, or drag a box round another part of your HUD.";
+                : HudLook.has-sel ? "Drag the frame to move it, or its white corner to resize it. Click its × to take it away (the Delete key does too). Arrow keys nudge it (Shift for 10). Esc puts it down."
+                : "Click a frame to change it, or drag a box round another part of your HUD. Where frames overlap, click again for the one under it.";
             color: Theme.accent.mix(Theme.text, 0.5);
             font-size: 12px;
             font-weight: 600;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if HudLook.has-sel: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one there, right-click a corner to take it away"; clicked => { root.tune = !root.tune; root.tool = "box"; root.drop-outline(); } } }
-        VerticalLayout { alignment: center; Pill { label: "Drag a Box"; on: root.tool == "box"; tip: "Drag a box round a part: the frame wraps round what's inside it"; clicked => { root.tool = "box"; root.drop-outline(); } } }
-        VerticalLayout { alignment: center; Pill { label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click round a part's corners yourself: for odd shapes, or a frame round several parts"; clicked => { root.tool = "corners"; root.drop-outline(); } } }
-        if root.tool == "corners" && root.count >= 3: VerticalLayout { alignment: center; Pill { label: "Finish"; clicked => { root.finish-outline(); } } }
+            wrap: word-wrap;
     }
     stage := Rectangle {
-        y: 44px;
-        width: min(parent.width, (parent.height - 44px) / HudLook.ratio);
+        y: root.top;
+        width: root.stage-w;
         height: self.width * HudLook.ratio;
         x: (parent.width - self.width) / 2;
         border-radius: 10px;
@@ -3944,6 +4054,19 @@ component HudEditor inherits Rectangle {
                     }
                 }
             }
+        }
+        // (the picked frame's ×, just off its top right corner (kept on the screenshot): takes it away)
+        if HudLook.has-sel && root.mode == "" && !root.tune && root.tool == "box": Rectangle {
+            x: clamp(root.bx + root.bw + 2px, 0px, stage.width - self.width);
+            y: clamp(root.by - self.height - 2px, 0px, stage.height - self.height);
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: xta.has-hover ? #e5484d : #101018e6;
+            border-width: 1px;
+            border-color: #ffffffc0;
+            Text { text: "×"; color: #ffffff; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+            xta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("hud:del"); } }
         }
     }
 }
@@ -4212,7 +4335,9 @@ component CamPlacePick inherits Rectangle {
 /// The webcam overlay, all of it, as OBS will have it: a made-up camera in its frame, each part a stand-in where
 /// it'll go; fitted into this box, as the overlay fits itself into its source
 component CamPreview inherits Rectangle {
-    height: min(520px, self.width * CamLook.ratio);
+    // (no taller than the page has room for: on a small window it's made smaller, not left to run over what's under it)
+    in property <length> max-h: 520px;
+    height: min(self.max-h, self.width * CamLook.ratio);
     border-radius: 14px;
     border-width: 1px;
     border-color: Theme.line;
@@ -4292,10 +4417,17 @@ component SuitePreview inherits Rectangle {
     // (the goals that are on: their names, and their targets, as typed)
     in property <[string]> goal-names;
     in property <[string]> goal-targets;
+    // (the Hype Train's: a special train being tried (its kind, "shared", "record"), shown in the sketch)
+    in property <[string]> special;
+    // (Quick Answers': the first answer, as it'd read)
+    in property <string> answer;
+    property <string> sk: root.which == "hype" && root.look != "meter" && root.special.length > 0 ? root.special[0] : "";
+    property <bool> sk-shared: root.which == "hype" && root.look != "meter" && root.special.length > 1 && root.special[1] == "shared";
+    property <bool> sk-record: root.which == "hype" && root.look != "meter" && root.special.length > 2 && root.special[2] == "record";
     // (how far along each is, made up)
     property <[float]> part: [0.7, 0.45, 0.85, 0.6, 0.5];
     property <bool> many: root.goal-names.length > 3;
-    height: root.which == "raid" || root.which == "wheel" || root.which == "emoterain" || root.which == "credits" ? 220px : root.which == "goals" ? 200px + (root.shapes || root.rings ? 0px : max(0, root.goal-names.length - 3) * 34px) : root.which == "leaderboard" ? 200px : 130px;
+    height: root.which == "raid" || root.which == "wheel" || root.which == "emoterain" || root.which == "credits" ? 220px : root.which == "goals" ? 200px + (root.shapes || root.rings ? 0px : max(0, root.goal-names.length - 3) * 34px) : root.which == "leaderboard" ? 200px : root.which == "answers" || root.which == "games" ? 150px : 130px;
     border-radius: 14px;
     border-width: 1px;
     border-color: Theme.line;
@@ -4307,8 +4439,8 @@ component SuitePreview inherits Rectangle {
     property <bool> comic: root.t == "comic";
     // (the light ones, with dark words)
     property <bool> light: root.comic || root.t == "pastel" || root.t == "y2k" || root.t == "sticker";
-    property <color> c1: root.own-c1.alpha > 0 ? root.own-c1 : Theme.accent;
-    property <color> c2: root.own-c2.alpha > 0 ? root.own-c2 : Theme.accent-2;
+    property <color> c1: root.sk == "golden_kappa" ? #ffd76e : root.sk == "treasure" ? #35e6c0 : root.sk == "mythic" ? #ff5fd2 : root.own-c1.alpha > 0 ? root.own-c1 : Theme.accent;
+    property <color> c2: root.sk == "golden_kappa" ? #ff9f1a : root.sk == "treasure" ? #ffd257 : root.sk == "mythic" ? #7a5cff : root.own-c2.alpha > 0 ? root.own-c2 : Theme.accent-2;
     property <color> ink: root.light ? (root.t == "y2k" ? #2b1b40 : root.t == "pastel" ? #3a2a4a : #111111) : #ffffff;
     // (the goals' bars filling, again and again)
     property <float> fill: Theme.motion ? mod(animation-tick() / 1ms, 6000) / 6000 : 0.6;
@@ -4445,8 +4577,8 @@ component SuitePreview inherits Rectangle {
         border-radius: root.comic ? 6px : root.t == "pastel" ? 20px : root.t == "y2k" ? 6px : root.t == "pixel" ? 0px : root.t == "sticker" ? 18px : 14px;
         background: root.bare ? transparent : root.t == "glass" ? #ffffff24 : root.t == "neon" ? #080614e0 : root.comic || root.t == "sticker" ? #ffffff : root.t == "minimal" ? transparent
             : root.t == "pastel" ? root.c1.mix(#fffafc, 0.12) : root.t == "y2k" ? #fdf6ff : root.t == "pixel" ? #1b1030 : root.t == "edge" ? #0c0a18b3 : #0a0814d1;
-        border-width: root.bare ? 0px : root.t == "glass" ? 1px : root.t == "neon" || root.t == "y2k" ? 2px : root.comic || root.t == "pastel" || root.t == "pixel" ? 3px : root.t == "edge" ? 1.5px : root.t == "sticker" ? 4px : 0px;
-        border-color: root.t == "neon" || root.t == "edge" ? root.c1 : root.comic || root.t == "y2k" ? #2b1b40 : root.t == "pastel" ? root.c1.mix(#ffffff, 0.45) : root.t == "pixel" || root.t == "sticker" ? #f4f0ff : #ffffff48;
+        border-width: root.bare ? 0px : root.sk != "" && root.t != "comic" && root.t != "pastel" && root.t != "pixel" && root.t != "sticker" ? 2px : root.t == "glass" ? 1px : root.t == "neon" || root.t == "y2k" ? 2px : root.comic || root.t == "pastel" || root.t == "pixel" ? 3px : root.t == "edge" ? 1.5px : root.t == "sticker" ? 4px : 0px;
+        border-color: root.sk != "" || root.t == "neon" || root.t == "edge" ? root.c1 : root.comic || root.t == "y2k" ? #2b1b40 : root.t == "pastel" ? root.c1.mix(#ffffff, 0.45) : root.t == "pixel" || root.t == "sticker" ? #f4f0ff : #ffffff48;
         drop-shadow-blur: root.bare ? 0px : root.t == "neon" || root.t == "edge" ? 16px : root.t == "sticker" || root.t == "pastel" ? 12px : 0px;
         drop-shadow-offset-x: root.t == "y2k" ? 3px : 0px;
         drop-shadow-offset-y: root.t == "y2k" ? 3px : 0px;
@@ -4551,6 +4683,47 @@ component SuitePreview inherits Rectangle {
                     Text { font-family: root.font; text: g; color: root.ink; font-size: 11px; horizontal-alignment: center; overflow: elide; }
                 }
             }
+            // (Chat Games: a round of Unscramble, its letters on tiles, its time running down)
+            if root.which == "games": VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    Text { font-family: root.font; text: "UNSCRAMBLE"; color: root.light ? root.ink : root.c1; font-size: 13px; font-weight: 800; letter-spacing: 1px; horizontal-stretch: 1; }
+                    Text { font-family: root.font; text: "Type the word in chat"; color: root.ink.with-alpha(0.8); font-size: 11px; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 5px;
+                    for c[i] in ["T", "R", "A", "I", "N", "S"]: Rectangle {
+                        width: 30px;
+                        height: 34px;
+                        border-radius: 7px;
+                        background: root.c1.mix(root.c2, i / 5);
+                        Text { font-family: root.font; text: c; color: #14101c; font-size: 18px; font-weight: 800; }
+                    }
+                }
+                Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: root.comic ? #0000001f : #ffffff29;
+                    Rectangle { x: 0; width: parent.width * (1 - root.fill); border-radius: 2px; background: root.c1.mix(root.c2, 0.5); }
+                }
+            }
+            // (Quick Answers: who asked, your answer to them, its time running down)
+            if root.which == "answers": VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout { alignment: center; Glyph { d: Icons.twitch; width: 13px; height: 13px; fill: root.light ? root.ink : root.c1; } }
+                    Text { font-family: root.font; text: "@PixelPanda"; color: root.light ? root.ink : root.c1; font-size: 15px; font-weight: 800; horizontal-stretch: 1; }
+                }
+                Text { font-family: root.font; text: root.answer != "" ? root.answer : "Here's how! Type !sr and a song's name or its link."; color: root.ink; font-size: 12px; wrap: word-wrap; }
+                Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: root.comic ? #0000001f : #ffffff29;
+                    Rectangle { x: 0; width: parent.width * (1 - root.fill); border-radius: 2px; background: root.c1.mix(root.c2, 0.5); }
+                }
+            }
             // (Name That Tune: the hint filling in, the time running down)
             if root.which == "tune": VerticalLayout {
                 spacing: 6px;
@@ -4573,19 +4746,43 @@ component SuitePreview inherits Rectangle {
             if root.which == "hype" || root.which == "voteskip": VerticalLayout {
                 spacing: 6px;
                 HorizontalLayout {
-                    Text { font-family: root.font; text: root.which == "hype" ? (root.look == "meter" ? "Hype" : "HYPE TRAIN") : "Skip this song? Type !skip"; color: root.ink; font-size: 14px; font-weight: 700; horizontal-stretch: 1; }
+                    spacing: 6px;
+                    Text {
+                        font-family: root.font;
+                        text: root.which == "hype" ? (root.look == "meter" ? "Hype" : root.sk == "golden_kappa" ? "GOLDEN KAPPA TRAIN" : root.sk == "treasure" ? "TREASURE TRAIN" : root.sk == "mythic" ? "MYTHIC TRAIN" : "HYPE TRAIN") : "Skip this song? Type !skip";
+                        color: root.sk != "" && !root.light ? root.c1 : root.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
                     Text { font-family: root.font; text: root.which == "hype" ? "Level 3" : "3 / 5"; color: root.ink; font-size: 15px; font-weight: 800; }
                 }
                 Rectangle {
                     height: 12px;
                     border-radius: 6px;
                     background: root.comic ? #0000001f : #ffffff29;
-                    Rectangle { x: 0; width: parent.width * (root.which == "hype" ? 0.25 + 0.7 * root.fill : 0.6); border-radius: 6px; background: root.c1.mix(root.c2, 0.4); }
+                    Rectangle { x: 0; width: parent.width * (root.which == "hype" ? 0.25 + 0.7 * root.fill : 0.6); border-radius: 6px; background: root.sk != "" ? @linear-gradient(90deg, root.c1, root.c2) : root.c1.mix(root.c2, 0.4); }
                 }
                 // (the train's: who gave the most, where it's come from, the time it has left)
                 if root.which == "hype" && root.look != "meter": HorizontalLayout {
                     spacing: 6px;
-                    Text { font-family: root.font; text: "Top: PixelPanda"; color: root.ink.with-alpha(0.85); font-size: 11px; horizontal-stretch: 1; }
+                    Text { font-family: root.font; text: "Top: PixelPanda"; color: root.ink.with-alpha(0.85); font-size: 11px; horizontal-stretch: 1; overflow: elide; }
+                    // (a shared train's tag and a record's)
+                    if root.sk-shared: Rectangle {
+                        width: sht.preferred-width + 12px;
+                        height: 16px;
+                        border-radius: 8px;
+                        background: root.light ? #00000018 : #ffffff29;
+                        sht := Text { text: "SHARED \u{d7} 3"; color: root.ink; font-size: 9px; font-weight: 800; }
+                    }
+                    if root.sk-record: Rectangle {
+                        width: rct.preferred-width + 12px;
+                        height: 16px;
+                        border-radius: 8px;
+                        background: @linear-gradient(90deg, root.c1, root.c2);
+                        rct := Text { text: "NEW RECORD"; color: #14101c; font-size: 9px; font-weight: 800; }
+                    }
                     Glyph { d: Icons.twitch; width: 12px; height: 12px; fill: root.ink.with-alpha(0.85); }
                     Glyph { d: Icons.kick; width: 12px; height: 12px; fill: root.ink.with-alpha(0.85); }
                     Text { font-family: root.font; text: (4 - floor(root.fill * 4)) + ":" + (floor(59 - mod(root.fill * 240, 60)) < 10 ? "0" : "") + floor(59 - mod(root.fill * 240, 60)); color: root.ink; font-size: 11px; font-weight: 800; }
@@ -4813,7 +5010,7 @@ component ChatPreview inherits Rectangle {
     }
     // (the real page over it: its spot, and the drawing covered)
     LiveSpot { x: 14px; y: 26px; width: root.width - 28px; height: root.height - 34px; view-top: root.view-top; view-bottom: root.view-bottom; }
-    LiveCover { note: "The real page, as it will look in OBS."; }
+    LiveCover { note: "The real page, as it will look."; }
 }
 
 /// One platform, as the Social Plug draws it (Card, Pill or Minimal; in its colours or not)
@@ -4928,7 +5125,7 @@ component SocialPreview inherits Rectangle {
     }
     // (the real page over it: its spot, and the drawing covered)
     LiveSpot { x: 0; y: 0; width: root.width; height: root.height; view-top: root.view-top; view-bottom: root.view-bottom; }
-    LiveCover { note: "The real page, as it will look in OBS."; }
+    LiveCover { note: "The real page, as it will look."; }
 }
 
 component LyricsPreview inherits Rectangle {
@@ -4936,7 +5133,9 @@ component LyricsPreview inherits Rectangle {
     in property <length> view-top: -100000px;
     in property <length> view-bottom: 100000px;
     in property <LyricsLook> look;
-    height: 190px;
+    // (the shape its source has on stream, 1280 by 400: the real page is drawn at that size and shrunk to fit)
+    height: min(300px, self.width / 3.2);
+    property <length> live-w: min(self.width, self.height * 3.2);
     border-radius: 14px;
     background: #1d2230;
     border-width: 1px;
@@ -4989,8 +5188,8 @@ component LyricsPreview inherits Rectangle {
     }
     Text { x: parent.width - self.width - 10px; y: parent.height - self.height - 8px; text: "Preview"; color: #ffffff70; font-size: 10px; }
     // (the real page over it: its spot, and the drawing covered)
-    LiveSpot { x: 0; y: 0; width: root.width; height: root.height; view-top: root.view-top; view-bottom: root.view-bottom; }
-    LiveCover { note: "The real page, as it will look in OBS."; }
+    LiveSpot { x: (root.width - root.live-w) / 2; y: (root.height - root.live-w / 3.2) / 2; width: root.live-w; height: root.live-w / 3.2; view-top: root.view-top; view-bottom: root.view-bottom; }
+    LiveCover { note: "The real page, at the size it has on stream (1280 × 400)."; }
 }
 
 /// (a line between a group's rows)
@@ -5078,11 +5277,11 @@ global BotLook {
         return Theme.tints.length > 0 ? Theme.tints[mod(n, Theme.tints.length)] : Theme.accent;
     }
     public pure function tint(id: string) -> color {
-        return id == "twitch" || id == "twitchbot" ? #a970ff : id == "kick" || id == "kickbot" ? #53fc18 : id == "youtube" ? #ff3355 : id == "obs" ? Theme.accent : id == "meld" ? #ff7a59 : id == "slobs" ? #80f5d2 : id == "streamlabs" ? #4ad295 : id == "streamelements" ? #5ad1ff : id == "kofi" ? #ff5e5b : id == "throne" ? #b48cff : id == "fourthwall" ? #e6e6ea
+        return id == "twitch" || id == "twitchbot" ? #a970ff : id == "kick" || id == "kickbot" ? #53fc18 : id == "youtube" ? #ff3355 : id == "tiktok" ? #25f4ee : id == "lights" ? #ffd166 : id == "obs" ? Theme.accent : id == "meld" ? #ff7a59 : id == "slobs" ? #80f5d2 : id == "streamlabs" ? #4ad295 : id == "streamelements" ? #5ad1ff : id == "kofi" ? #ff5e5b : id == "throne" ? #b48cff : id == "fourthwall" ? #e6e6ea
             : id == "requests" ? Theme.accent : id == "alerts" ? #ff6b8a : id == "points" ? #ffb547 : id == "games" ? #5ad1ff : Theme.accent-2;
     }
     public pure function icon(id: string) -> string {
-        return id == "twitch" || id == "twitchbot" ? Icons.twitch : id == "kick" || id == "kickbot" ? Icons.kick : id == "youtube" ? Icons.youtube-mark : id == "obs" || id == "meld" || id == "slobs" || id == "software" ? Icons.broadcast : id == "tips" ? Icons.coins : id == "streamlabs" || id == "streamelements" || id == "kofi" || id == "fourthwall" ? Icons.coins : id == "throne" ? Icons.heart-out
+        return id == "twitch" || id == "twitchbot" ? Icons.twitch : id == "kick" || id == "kickbot" ? Icons.kick : id == "youtube" ? Icons.youtube-mark : id == "tiktok" ? Icons.tiktok : id == "lights" ? Icons.bulb : id == "obs" || id == "meld" || id == "slobs" || id == "software" ? Icons.broadcast : id == "tips" ? Icons.coins : id == "streamlabs" || id == "streamelements" || id == "kofi" || id == "fourthwall" ? Icons.coins : id == "throne" ? Icons.heart-out
             : id == "requests" ? Icons.playlist-add : id == "alerts" ? Icons.bell : id == "points" ? Icons.coins : id == "games" ? Icons.dice : id == "moderation" ? Icons.shield
             : id == "hype" ? Icons.broadcast : id == "voteskip" ? Icons.next : id == "wheel" ? Icons.dice : id == "leaderboard" ? Icons.coins : id == "emoterain" ? Icons.chat : id == "tune" ? Icons.lyrics
             : id == "goals" ? Icons.check : id == "timer" ? Icons.refresh : id == "latest" ? Icons.heart-out : id == "raid" ? Icons.broadcast : Icons.actions;
@@ -5345,6 +5544,12 @@ component ThemeGrid inherits Rectangle {
 /// Two colours picked as a pair: each choice with its two colours beside its name (cols: two to a choice)
 component PaletteGrid inherits Rectangle {
     in property <BotField> f;
+    // (on a settings page: its words, choices and swatches given one by one, and the picked one by its place)
+    in property <string> title: f.label;
+    in property <string> sub: f.note;
+    in property <[string]> names: f.opts;
+    in property <[color]> swatches: f.cols;
+    in property <int> at: -1;
     callback set(string, string);
     property <length> tw: 182px;
     property <length> tht: 36px;
@@ -5353,12 +5558,12 @@ component PaletteGrid inherits Rectangle {
     height: pg.preferred-height;
     pg := VerticalLayout {
         spacing: 6px;
-        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
-        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        Text { text: root.title; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.sub != "": Text { text: root.sub; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
         Rectangle {
-            height: ceil(root.f.opts.length / root.cols) * (root.tht + root.gap);
-            for o[i] in root.f.opts: Rectangle {
-                property <bool> on: root.f.value == root.f.opt-ids[i];
+            height: ceil(root.names.length / root.cols) * (root.tht + root.gap);
+            for o[i] in root.names: Rectangle {
+                property <bool> on: root.at >= 0 ? root.at == i : root.f.value == root.f.opt-ids[i];
                 x: mod(i, root.cols) * (root.tw + root.gap);
                 y: floor(i / root.cols) * (root.tht + root.gap);
                 width: root.tw;
@@ -5368,10 +5573,10 @@ component PaletteGrid inherits Rectangle {
                 border-width: self.on ? 2px : 1px;
                 border-color: self.on ? Theme.accent : pta.has-hover ? Theme.muted : Theme.line;
                 // (its two colours, overlapping)
-                Rectangle { x: 8px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: 10px; border-width: 1px; border-color: #00000040; background: root.f.cols.length > 2 * i ? root.f.cols[2 * i] : Theme.accent; }
-                Rectangle { x: 20px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: 10px; border-width: 1px; border-color: #00000040; background: root.f.cols.length > 2 * i + 1 ? root.f.cols[2 * i + 1] : Theme.accent-2; }
+                Rectangle { x: 8px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: 10px; border-width: 1px; border-color: #00000040; background: root.swatches.length > 2 * i ? root.swatches[2 * i] : Theme.accent; }
+                Rectangle { x: 20px; y: (parent.height - 20px) / 2; width: 20px; height: 20px; border-radius: 10px; border-width: 1px; border-color: #00000040; background: root.swatches.length > 2 * i + 1 ? root.swatches[2 * i + 1] : Theme.accent-2; }
                 Text { x: 48px; width: parent.width - 54px; height: parent.height; text: o; vertical-alignment: center; font-size: 12px; color: parent.on ? Theme.text : Theme.muted; font-weight: parent.on ? 700 : 400; overflow: elide; }
-                pta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.set(root.f.key, root.f.opt-ids[i]); } }
+                pta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.set(root.f.key, root.at >= 0 ? "" + i : root.f.opt-ids[i]); } }
             }
         }
     }
@@ -5466,6 +5671,18 @@ component BotFieldRow inherits VerticalLayout {
     spacing: 4px;
     if root.f.kind == "head": VerticalLayout { padding-top: 6px; ArtHead { text: root.f.label; } }
     if root.f.kind == "note": Text { text: root.f.label; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+    // (a QR code for a phone to scan: dark on white whatever the theme, as scanners want it)
+    if root.f.kind == "qr": HorizontalLayout {
+        alignment: start;
+        Rectangle {
+            width: 264px;
+            height: 264px;
+            border-radius: 10px;
+            background: white;
+            clip: true;
+            Image { width: parent.width; height: parent.height; source: root.f.pic; image-fit: contain; }
+        }
+    }
     // (a setup in steps: each step's number and name, the one you're on lit, the ones before it ticked; click
     // one to go to it)
     if root.f.kind == "wizard": wz := Rectangle {
@@ -5634,7 +5851,7 @@ component BotFieldRow inherits VerticalLayout {
             if gtar.text == "": Text { x: 12px; text: root.f.n; color: Theme.muted.with-alpha(0.6); font-size: 13px; vertical-alignment: center; }
         }
         // (this goal alone, as a Browser source of its own: its address copied)
-        VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 32px; tip: "Copy the address for just this goal in OBS"; clicked => { root.act("goaladdr:" + root.f.key); } } }
+        VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 32px; tip: "Copy the address for just this goal"; clicked => { root.act("goaladdr:" + root.f.key); } } }
     }
     // (a list, a row each: typed into, taken out, one more added; kept as "a | b | c")
     if root.f.kind == "list" || root.f.kind == "piclist": VerticalLayout {
@@ -5695,6 +5912,152 @@ component BotFieldRow inherits VerticalLayout {
         spacing: 12px;
         VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
         for c in [{ id: "stream", n: "Each Stream" }, { id: "daily", n: "Each Day" }, { id: "weekly", n: "Each Week" }, { id: "monthly", n: "Each Month" }, { id: "never", n: "Never" }]: VerticalLayout { alignment: center; Chip { label: c.n; on: root.f.value == c.id; clicked => { root.set(root.f.key, c.id); } } }
+    }
+    // (Auto-Ban's terms: one typed and Enter pressed adds it; each on a row of its own, with its × to take it off
+    // the list and a cog for a ban reason of its own)
+    if root.f.kind == "answers": VerticalLayout {
+        spacing: 8px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        if root.f.opts.length == 0: Text { text: "No answers yet. Click Add an Answer."; color: Theme.muted; font-size: 12px; }
+        for say[i] in root.f.opts: Rectangle {
+            height: 96px;
+            border-radius: 10px;
+            background: Theme.elevated;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 104px; text: "When Chat Says"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        clip: true;
+                        height: 34px;
+                        border-radius: 9px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: qask.has-focus ? Theme.accent : Theme.line;
+                        qask := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            font-size: 13px;
+                            single-line: true;
+                            text: root.f.opt-ids[i];
+                            edited => { root.set("qaAsk_" + i, self.text); }
+                        }
+                        if qask.text == "": Text { x: 10px; width: parent.width - 20px; text: "how request, request a song"; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    }
+                    VerticalLayout { alignment: center; IconButton { d: Icons.close; size: 28px; tip: "Take this answer away"; clicked => { root.act("qa:del:" + i); } } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { width: 104px; text: "The Pop-Up Says"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        clip: true;
+                        height: 34px;
+                        border-radius: 9px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: qsay.has-focus ? Theme.accent : Theme.line;
+                        qsay := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            font-size: 13px;
+                            single-line: true;
+                            text: say;
+                            edited => { root.set("qaSay_" + i, self.text); }
+                        }
+                        if qsay.text == "": Text { x: 10px; width: parent.width - 20px; text: "Here's how! Type !sr and a song's name."; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    }
+                    Rectangle { width: 28px; }
+                }
+            }
+        }
+        HorizontalLayout { alignment: start; Pill { label: "Add an Answer"; clicked => { root.act("qa:add"); } } }
+    }
+    if root.f.kind == "terms": VerticalLayout {
+        spacing: 8px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                height: 36px;
+                border-radius: 9px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: tin.has-focus ? Theme.accent : Theme.line;
+                tin := TextInput {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    font-size: 13px;
+                    single-line: true;
+                    accepted => { if (self.text != "") { root.act("term:add:" + self.text); self.text = ""; } }
+                }
+                if tin.text == "": Text { x: 12px; text: "Type a term, then press Enter"; color: Theme.muted.with-alpha(0.6); font-size: 13px; vertical-alignment: center; }
+            }
+            VerticalLayout { alignment: center; Pill { label: "Add"; clicked => { if (tin.text != "") { root.act("term:add:" + tin.text); tin.text = ""; } } } }
+        }
+        if root.f.opts.length == 0: Text { text: "No terms of your own yet."; color: Theme.muted; font-size: 12px; }
+        for t[i] in root.f.opts: VerticalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 36px;
+                border-radius: 9px;
+                background: Theme.elevated;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 4px;
+                    spacing: 10px;
+                    Text { text: t; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                    // (its own reason, if it has one, while that isn't open to type)
+                    Text { horizontal-stretch: 1; text: root.f.opt-ids[i] != "" && root.f.n != i ? "Reason: " + root.f.opt-ids[i] : ""; color: Theme.muted; font-size: 11px; vertical-alignment: center; overflow: elide; }
+                    VerticalLayout { alignment: center; IconButton { d: Icons.gear; size: 28px; filled: root.f.n == i; tip: "Give \u{201c}" + t + "\u{201d} a ban reason of its own"; clicked => { root.act("term:cog:" + i); } } }
+                    VerticalLayout { alignment: center; IconButton { d: Icons.close; size: 28px; tip: "Take \u{201c}" + t + "\u{201d} off the list"; clicked => { root.act("term:del:" + i); } } }
+                }
+            }
+            if root.f.n == i: HorizontalLayout {
+                padding-left: 12px;
+                spacing: 8px;
+                Text { text: "Ban Reason"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    height: 34px;
+                    border-radius: 9px;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: rin.has-focus ? Theme.accent : Theme.line;
+                    rin := TextInput {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        color: Theme.text;
+                        font-size: 13px;
+                        single-line: true;
+                        text: root.f.opt-ids[i];
+                        edited => { root.set("abR_" + i, self.text); }
+                        accepted => { root.act("term:cog:" + i); }
+                    }
+                    if rin.text == "": Text { x: 12px; text: "Shown to them, and in your ban list. Empty: the usual reason"; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; overflow: elide; width: parent.width - 24px; }
+                }
+                VerticalLayout { alignment: center; Pill { label: "Done"; clicked => { root.act("term:cog:" + i); } } }
+            }
+        }
     }
     // (a row of choices, as many as it has)
     if root.f.kind == "chips": VerticalLayout {
@@ -5764,6 +6127,62 @@ component BotFieldRow inherits VerticalLayout {
             if root.f.n == 1 && root.f.value != "": VerticalLayout { alignment: center; Pill { label: "Use the Theme's Own"; clicked => { root.act("colour:" + root.f.key + ":clear"); } } }
         }
     }
+    // (your own two colours, together: how they blend, each one's swatch and code, and swapped with a click)
+    if root.f.kind == "colourpair": VerticalLayout {
+        spacing: 8px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        // (how the two blend, as the widgets do it: the main colour into the second)
+        Rectangle {
+            height: 28px;
+            border-radius: 9px;
+            clip: true;
+            Rectangle { width: parent.width; height: parent.height; background: @linear-gradient(90deg, root.f.c1 0%, root.f.c2 100%); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Main Colour"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    cpa := ColourPick { shown: root.f.c1; picked(h) => { root.set(root.f.key, h); } more => { root.act("colour:" + root.f.key); } }
+                    Rectangle {
+                        width: 96px;
+                        height: 36px;
+                        clip: true;
+                        border-radius: 9px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: hxa.has-focus ? Theme.accent : Theme.line;
+                        hxa := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.value; accepted => { root.set(root.f.key, self.text); } }
+                        if hxa.text == "": Text { x: 10px; text: "#8e9bff"; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+            }
+            VerticalLayout { alignment: end; Pill { label: "\u{21c4} Swap"; tip: "Swap the two colours"; clicked => { root.act("colourswap:" + root.f.key + ":" + root.f.opt-ids[0]); } } }
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Second Colour"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    cpb := ColourPick { shown: root.f.c2; picked(h) => { root.set(root.f.opt-ids[0], h); } more => { root.act("colour:" + root.f.opt-ids[0]); } }
+                    Rectangle {
+                        width: 96px;
+                        height: 36px;
+                        clip: true;
+                        border-radius: 9px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: hxb.has-focus ? Theme.accent : Theme.line;
+                        hxb := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.opts[0]; accepted => { root.set(root.f.opt-ids[0], self.text); } }
+                        if hxb.text == "": Text { x: 10px; text: "#ff7ac8"; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+    }
     if root.f.kind == "hudedit": HudEditor { act(a) => { root.act(a); } }
     // (a widget's real page as its preview: the Visualiser's, as it's saved, moving to what's playing)
     if root.f.kind == "widgetlive": VerticalLayout {
@@ -5803,7 +6222,7 @@ component BotFieldRow inherits VerticalLayout {
             }
         }
     }
-    if root.f.kind == "suiteprev": SuitePreview { which: root.f.value; theme: root.f.extra; font: root.f.note; rain-size: root.f.opts.length > 0 && root.f.value == "emoterain" ? root.f.opts[0] : ""; rain-spin: root.f.value == "emoterain" && root.f.opts.length > 1 && root.f.opts[1] == "spin"; goal-names: root.f.opts; goal-targets: root.f.opt-ids; rings: root.f.label == "rings"; look: root.f.label; own-c1: root.f.c1; own-c2: root.f.c2; gif: root.f.n == 1; spot: root.f.key; }
+    if root.f.kind == "suiteprev": SuitePreview { which: root.f.value; theme: root.f.extra; font: root.f.note; rain-size: root.f.opts.length > 0 && root.f.value == "emoterain" ? root.f.opts[0] : ""; rain-spin: root.f.value == "emoterain" && root.f.opts.length > 1 && root.f.opts[1] == "spin"; goal-names: root.f.opts; goal-targets: root.f.opt-ids; special: root.f.value == "hype" ? root.f.opts : []; answer: root.f.value == "answers" && root.f.opts.length > 0 ? root.f.opts[0] : ""; rings: root.f.label == "rings"; look: root.f.label; own-c1: root.f.c1; own-c2: root.f.c2; gif: root.f.n == 1; spot: root.f.key; }
     if root.f.kind == "chips2": HorizontalLayout {
         spacing: 12px;
         VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
@@ -5891,6 +6310,8 @@ component BotFieldRow inherits VerticalLayout {
                 Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
                 if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             }
+            // (a button of its own, where it has one: to try what it switches on)
+            if root.f.opts.length > 0: VerticalLayout { alignment: center; Pill { label: root.f.opts[0]; clicked => { root.act(root.f.opt-ids[0]); } } }
             CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key, self.checked ? "true" : "false"); } }
         }
     }
@@ -5956,7 +6377,7 @@ component FeatCard inherits Rectangle {
             Text { text: root.c.note; color: Theme.muted; font-size: 12px; overflow: elide; }
         }
         if root.c.open: VerticalLayout { alignment: center; IconButton { d: Icons.gear; size: 32px; tip: root.c.name + ": its settings"; clicked => { root.act("sheet:" + root.c.id); } } }
-        if root.c.id == "games" || root.c.id == "actions": VerticalLayout { alignment: center; IconButton { d: Icons.open; size: 32px; filled: root.c.id == "actions"; tip: root.c.id == "games" ? "Add games from Actions' templates" : "Open your actions"; clicked => { root.act("actions"); } } }
+        if root.c.id == "actions": VerticalLayout { alignment: center; IconButton { d: Icons.open; size: 32px; filled: true; tip: "Open your actions"; clicked => { root.act("actions"); } } }
         if root.c.id != "games" && root.c.id != "actions" && root.c.id != "import": CenterToggle { checked: root.c.on; toggled => { root.set("feat:" + root.c.id, self.checked ? "true" : "false"); } }
     }
                 }
@@ -6175,7 +6596,7 @@ component BotPage inherits Rectangle {
                                     background: root.try-real ? Theme.accent : pva.has-hover ? Theme.elevated.mix(Theme.text, 0.9) : Theme.elevated;
                                     pv := Text { x: 8px; text: root.try-real ? "Running for real" : "Run for real"; color: root.try-real ? Theme.on-accent : Theme.muted; font-size: 10px; font-weight: 700; vertical-alignment: center; }
                                     pva := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.try-real = !root.try-real; } }
-                                    TipSpot { tip: "On: your actions' steps really run (OBS, sounds, alerts, the title...). Replies stay here, and bans, time-outs and points are only described."; hover: pva.has-hover; }
+                                    TipSpot { tip: "On: your actions' steps really run (scenes, sounds, alerts, the title...). Replies stay here, and bans, time-outs and points are only described."; hover: pva.has-hover; }
                                 }
                             }
                             Rectangle {
@@ -6341,7 +6762,7 @@ component BotPage inherits Rectangle {
                                 alignment: center;
                                 spacing: 2px;
                                 Text { text: "Your Docks"; color: Theme.text; font-size: 14px; font-weight: 700; overflow: elide; }
-                                Text { text: "Panels in OBS, just for you: the Chat Dock and the Activity Feed."; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                Text { text: "Panels in your streaming software, just for you: the Chat Dock and the Activity Feed."; color: Theme.muted; font-size: 12px; overflow: elide; }
                             }
                             VerticalLayout { alignment: center; Pill { label: "Open"; clicked => { root.act("docks"); } } }
                         }
@@ -6400,7 +6821,7 @@ component BotPage inherits Rectangle {
                                 padding-top: 7px;
                                 padding-bottom: 7px;
                                 spacing: 10px;
-                                VerticalLayout { alignment: center; Glyph { d: l.platform == "kick" ? Icons.kick : l.platform == "youtube" ? Icons.youtube-mark : Icons.twitch; width: 14px; height: 14px; fill: BotLook.tint(l.platform); } }
+                                VerticalLayout { alignment: center; Glyph { d: l.platform == "kick" ? Icons.kick : l.platform == "youtube" ? Icons.youtube-mark : l.platform == "tiktok" ? Icons.tiktok : Icons.twitch; width: 14px; height: 14px; fill: BotLook.tint(l.platform); } }
                                 Text { text: l.who; width: 120px; color: Theme.text; font-size: 12px; font-weight: 700; overflow: elide; vertical-alignment: center; }
                                 // (what they typed, as a chip)
                                 Rectangle {
@@ -6442,16 +6863,18 @@ component BotPage inherits Rectangle {
                         if r.key == "socials": StreamTile { path: "/socials"; tint: BotLook.tile(2); horizontal-stretch: 1; r: r; d: Icons.link; addr: "http://127.0.0.1:" + root.port + "/socials"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
                     }
                 }
-                if root.widgets-view == "docks": ArtHead { text: "In OBS, Just for You"; }
+                if root.widgets-view == "docks": ArtHead { text: "In Your Streaming Software, Just for You"; }
                 if root.widgets-view == "docks": VerticalLayout {
                     spacing: 10px;
                     for row[ri] in [
-                        [{ n: "Chat Dock", t: "Twitch and Kick chat in OBS, with delete, time-out and ban on every message, and a box to chat back.", p: "/dock/chat", i: Icons.chat, k: "dockchat" },
-                            { n: "Activity Feed", t: "Follows, subs, bits, raids, rewards and the rest in OBS, each alert replayed with a click.", p: "/dock/activity", i: Icons.bell, k: "dockfeed" },
+                        [{ n: "Chat Dock", t: "Twitch and Kick chat beside your stream, with delete, time-out and ban on every message, and a box to chat back.", p: "/dock/chat", i: Icons.chat, k: "dockchat" },
+                            { n: "Activity Feed", t: "Follows, subs, bits, raids, rewards and the rest as they happen, each alert replayed with a click.", p: "/dock/activity", i: Icons.bell, k: "dockfeed" },
                             { n: "Moderation Dock", t: "Pile-Up, Raid Lockdown, chat modes, Shield Mode and Auto-Ban on their own, beside your chat. You change it in the Chat Dock's settings.", p: "/dock/mod", i: Icons.shield, k: "dockchat" }],
                         [{ n: "Stream Info", t: "Your title and category on Twitch and Kick, changed on both at once, without opening their dashboards.", p: "/dock/info", i: Icons.broadcast, k: "dockinfo" },
                             { n: "Viewer List", t: "Who's in your chat, with moderators, VIPs and subscribers first, and a time-out or ban a click away.", p: "/dock/viewers", i: Icons.person, k: "dockviewers" },
                             { n: "Session Stats", t: "Live or not, uptime, viewers, followers and subs, Twitch and Kick each in a block of their own.", p: "/dock/stats", i: Icons.stats, k: "dockstats" }],
+                        // (several of them in one: for an app with room for only a dock or two)
+                        [{ n: "Combined Dock", t: "Several of these docks at one address, stacked and in tabs. Made for apps with room for only a dock or two, like Meld Studio. Works in any other too.", p: "/dock/combined", i: Icons.panes, k: "dockcombined" }],
                     ]: HorizontalLayout {
                         spacing: 10px;
                         for d[di] in row: WidgetTile {
@@ -6475,7 +6898,7 @@ component BotPage inherits Rectangle {
                     // (three across at most, as the Fun ones below, so their names fit)
                     property <int> cols: max(1, min(3, floor((self.width + 8px) / 208px)));
                     property <length> cw: (self.width - (self.cols - 1) * 10px) / self.cols;
-                    height: ceil(6 / self.cols) * 86px - 10px;
+                    height: ceil(8 / self.cols) * 86px - 10px;
                     for w[wi] in [
                         { n: "Goals", k: "goals", p: "/goals", s: "goals", i: Icons.check, h: "127.0.0.1" },
                         { n: "Timer", k: "timer", p: "/timer", s: "timer", i: Icons.refresh, h: "127.0.0.1" },
@@ -6484,6 +6907,10 @@ component BotPage inherits Rectangle {
                         { n: "Raid Shoutout", k: "raid", p: "/raid", s: "raid", i: Icons.broadcast, h: "localhost" },
                         // (chat on stream: a tile like the rest; its settings a page of their own)
                         { n: "Multichat Overlay", k: "multichat", p: "/chat", s: "", i: Icons.chat, h: "127.0.0.1" },
+                        // (a pop-up that answers a viewer's question by name)
+                        { n: "Quick Answers", k: "answers", p: "/answers", s: "answers", i: Icons.bulb, h: "127.0.0.1" },
+                        // (games chat plays by typing, for a break)
+                        { n: "Chat Games", k: "games", p: "/games", s: "games", i: Icons.dice, h: "127.0.0.1" },
                     ]: WidgetTile {
                         x: mod(wi, wgrid.cols) * (wgrid.cw + 10px);
                         y: floor(wi / wgrid.cols) * 86px;
@@ -6531,7 +6958,7 @@ component BotPage inherits Rectangle {
     // is, its name in the page's title and crumbs (Back goes to where it was opened from) -----
     // (Panels and the Webcam Overlay: split down the middle, the settings on the left, the preview (and
     // Panels' Save) on the right, staying put)
-    if root.sheet == "panels" || root.sheet == "cam" || root.sheet-split: Rectangle {
+    if root.sheet == "panels" || root.sheet == "cam" || root.sheet-split: split := Rectangle {
         // (see-through: the page's own gradient behind the settings, as on every page; the preview has its own)
         // (to the page's foot, as the other pages are: the player's room is at the end of what scrolls)
         HorizontalLayout {
@@ -6573,8 +7000,8 @@ component BotPage inherits Rectangle {
                     alignment: start;
                     vertical-stretch: 1;
                     Text { text: "Your overlay, with a made-up camera"; color: Theme.muted; font-size: 11px; }
-                    CamPreview { }
-                    Text { text: "This is the whole overlay, as OBS will show it. It changes as you change the settings. In OBS, you put it over your camera."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                    CamPreview { max-h: clamp(split.height - 84px, 140px, 520px); }
+                    Text { text: "This is the whole overlay, as it will show on stream. It changes as you change the settings. In your streaming software, you put it over your camera."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                 }
                 if root.sheet == "panels": HorizontalLayout {
                     spacing: 10px;
@@ -7522,8 +7949,8 @@ export component AppWindow inherits Window {
     // (Mod View's page: covered by the same, the queue aside (it sits beside the page, not over it))
     out property <bool> mod-covered: root.flow-open || root.setup-open || root.taste-open || root.ks-open || root.tp-open || root.la-open || root.name-open || root.ask-open || root.jam-open || root.viz-full || WEdit.open;
     /// (a dock's settings page: its preview is the real dock)
-    property <bool> pf-dock: root.pf-preview == "dockchat" || root.pf-preview == "dockfeed" || root.pf-preview == "dockviewers" || root.pf-preview == "dockinfo" || root.pf-preview == "dockstats";
-    property <string> pf-dock-name: root.pf-preview == "dockchat" ? "Chat Dock" : root.pf-preview == "dockfeed" ? "Activity Feed" : root.pf-preview == "dockviewers" ? "Viewer List" : root.pf-preview == "dockstats" ? "Session Stats" : "Stream Info";
+    property <bool> pf-dock: root.pf-preview == "dockchat" || root.pf-preview == "dockfeed" || root.pf-preview == "dockviewers" || root.pf-preview == "dockinfo" || root.pf-preview == "dockstats" || root.pf-preview == "dockcombined";
+    property <string> pf-dock-name: root.pf-preview == "dockchat" ? "Chat Dock" : root.pf-preview == "dockfeed" ? "Activity Feed" : root.pf-preview == "dockviewers" ? "Viewer List" : root.pf-preview == "dockstats" ? "Session Stats" : root.pf-preview == "dockcombined" ? "Combined Dock" : "Stream Info";
     out property <bool> covered: root.setup-open || root.taste-open || root.ks-open || root.tp-open || root.la-open || root.name-open || root.ask-open || root.jam-open || root.viz-full || root.queue-open || WEdit.open;
     in property <int> setup-at;
     in property <bool> setup-web;
@@ -9777,9 +10204,9 @@ export component AppWindow inherits Window {
                                             alignment: center;
                                             spacing: 2px;
                                             HiTitle { text: "Activity Feed Dock"; }
-                                            Text { text: "Shows your alerts as they come in, from Streamer.bot, Mix It Up or any bot. Click one to replay it. In OBS, add it under Docks > Custom Browser Docks."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                            Text { text: "Shows your alerts as they come in, from Streamer.bot, Mix It Up or any bot. Click one to replay it. Add it as a custom browser dock in your streaming software."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                         }
-                                        VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 34px; tip: "Copy the address for OBS"; clicked => { root.copy-text(stv.base + "/dock/activity"); } } }
+                                        VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 34px; tip: "Copy the Address"; clicked => { root.copy-text(stv.base + "/dock/activity"); } } }
                                     }
                                 }
                                 // ---- your chat ----
@@ -10154,6 +10581,16 @@ export component AppWindow inherits Window {
                                   for c in 4: DesignSketch { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; k: r * 4 + c; name: f.options[r * 4 + c]; on: f.at == r * 4 + c; opacity: r * 4 + c < f.options.length ? 1 : 0; clicked => { if (r * 4 + c < f.options.length) { root.pf-set(i, "\u{2}" + (r * 4 + c)); } } }
                               }
                              }
+                             // (the alerts' designs: each drawn small, four to a row)
+                             if f.kind == "alertpick": VerticalLayout {
+                              spacing: 8px;
+                              Text { text: f.label; color: Theme.text; font-weight: 700; }
+                              if f.note != "": Text { text: f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                              for r in ceil(f.options.length / 4): HorizontalLayout {
+                                  spacing: 10px;
+                                  for c in 4: AlertSketch { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; k: r * 4 + c; name: f.options[r * 4 + c]; on: f.at == r * 4 + c; opacity: r * 4 + c < f.options.length ? 1 : 0; clicked => { if (r * 4 + c < f.options.length) { root.pf-set(i, "\u{2}" + (r * 4 + c)); } } }
+                              }
+                             }
                              if f.kind == "themepick": VerticalLayout {
                               spacing: 8px;
                               Text { text: f.label; color: Theme.text; font-weight: 700; }
@@ -10162,7 +10599,9 @@ export component AppWindow inherits Window {
                                   for c in 3: ThemeSketch { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; k: r * 3 + c; name: f.options[r * 3 + c]; on: f.at == r * 3 + c; clicked => { root.pf-set(i, "\u{2}" + (r * 3 + c)); } }
                               }
                              }
-                             if f.kind != "note" && f.kind != "info" && f.kind != "output" && f.kind != "wave" && f.kind != "designpick" && f.kind != "themepick": HorizontalLayout {
+                             // (colours picked by eye: your app theme's, a ready-made pair, or your own two)
+                             if f.kind == "palette": PaletteGrid { title: f.label; sub: f.note; names: f.options; swatches: f.cols; at: f.at; set(k, v) => { root.pf-set(i, "\u{2}" + v); } }
+                             if f.kind != "note" && f.kind != "info" && f.kind != "output" && f.kind != "wave" && f.kind != "designpick" && f.kind != "themepick" && f.kind != "alertpick" && f.kind != "palette": HorizontalLayout {
                               spacing: 12px;
                               // (the words take what's left of the row and wrap in it: a long note never pushes the control over)
                               VerticalLayout {
@@ -11659,7 +12098,7 @@ export component AppWindow inherits Window {
                             spacing: 14px;
                             alignment: start;
                             Text { text: "Do You Stream?"; color: Theme.text; font-size: 34px; font-weight: 800; font-family: Theme.head-font; }
-                            Text { text: "OmniPulse has everything for streamers built in: song requests, alerts, goals, a chatbot and OBS widgets. If you don't stream, it all stays out of your way."; color: Theme.muted; font-size: 14px; wrap: word-wrap; }
+                            Text { text: "OmniPulse has everything for streamers built in: song requests, alerts, goals, a chatbot and stream widgets. If you don't stream, it all stays out of your way."; color: Theme.muted; font-size: 14px; wrap: word-wrap; }
                             HorizontalLayout {
                                 spacing: 14px;
                                 alignment: start;

@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OmniPulse Combined Dock</title>
+<style>
+  /* OmniPulse's Combined Dock, for a streaming app with room for only a dock or two (Meld Studio's custom
+     dock; OBS takes it as any other): the docks you pick, stacked in up to three parts, the ones that share a
+     part as tabs. Each is the real dock, in a frame: nothing of theirs is drawn again here. What goes where is
+     set in OmniPulse (the Combined Dock's settings); the parts' sizes, which are folded and which tab is in
+     front are changed here, and kept by OmniPulse.
+       /dock/combined   Combined Dock 1        /dock/combined2   Combined Dock 2 */
+  :root { --bg: #1b1d24; --panel: #23262f; --line: #2e323d; --text: #e6e8ee; --dim: #8b91a1; --accent: #7aa2ff; --accent2: #c08bff; --warn: #ffb547; --bar: 27px; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 12px / 1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  #docks { display: flex; height: 100%; gap: 10px; }
+  .dock { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; height: 100%; }
+  /* (its settings page's preview: both docks, side by side, each named) */
+  body.pv #docks { padding: 8px; }
+  body.pv .dock { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .dname { display: none; flex: none; padding: 3px 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); background: color-mix(in srgb, var(--bg) 70%, #000); border-bottom: 1px solid var(--line); }
+  body.pv .dname { display: block; }
+  .stack { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .part { flex: 1 1 0; min-height: var(--bar); display: flex; flex-direction: column; overflow: hidden; }
+  .part.nobar { min-height: 0; }
+  .part.folded { flex: none !important; }
+  .part.folded .body { display: none; }
+  /* a part's bar: its name, or its tabs; dragged to give the part above more room or less */
+  .bar { flex: none; height: var(--bar); display: flex; align-items: stretch; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); user-select: none; touch-action: none; }
+  .part:first-child > .bar { border-top: 0; }
+  .part:not(:first-child) > .bar { cursor: ns-resize; }
+  .part.nobar > .bar { display: none; }
+  .bar.drag { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); }
+  .ttl { display: flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); white-space: nowrap; overflow: hidden; }
+  .tab { border: 0; background: transparent; display: flex; align-items: center; gap: 5px; padding: 0 9px; color: var(--dim); font-weight: 600; border-bottom: 2px solid transparent; white-space: nowrap; min-width: 0; }
+  .tab:hover { color: var(--text); }
+  .tab.on { color: var(--text); border-bottom-color: var(--accent); }
+  .tab:focus-visible, .fold:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .grab { flex: 1; min-width: 6px; }
+  .fold { border: 0; background: transparent; color: var(--dim); padding: 0 10px; font-size: 15px; line-height: 1; }
+  .fold:hover { color: var(--text); }
+  .part.folded .fold { transform: rotate(-90deg); }
+  /* how many new things a tab you're not looking at has; the Chat Dock's highlighted messages in their colour */
+  .n { display: none; border-radius: 999px; padding: 0 6px; font-size: 10.5px; font-weight: 700; line-height: 15px; background: color-mix(in srgb, var(--dim) 35%, transparent); color: var(--text); letter-spacing: 0; }
+  .n.some { display: inline-block; }
+  .n.hl { background: var(--warn); color: #111; }
+  .body { flex: 1; min-height: 0; position: relative; }
+  /* (a tab behind another is kept its full size, only out of sight: its dock goes on as if it were seen) */
+  .body iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--bg); visibility: hidden; }
+  .body iframe.on { visibility: visible; }
+  body.dragging iframe { pointer-events: none; }
+  .none { margin: auto; padding: 18px; text-align: center; color: var(--dim); max-width: 300px; font-size: 13px; }
+  .none b { display: block; color: var(--text); font-size: 14px; margin-bottom: 4px; }
+  body.light .n.hl { color: #111; }
+</style>
+</head>
+<body>
+<div id="docks"></div>
+<script>
+  // (?preview=1: its settings page's preview in OmniPulse: both docks side by side, as the page has them now,
+  // saved or not; nothing changed here is kept)
+  const PV = /[?&]preview=1/.test(location.search);
+  const WHICH = /2\/?$/.test(location.pathname) ? "2" : "1";
+  // the docks there are: its id (as it's kept), its name on a bar of its own, on a tab, and its address
+  const DOCKS = [
+    ["chat", "Chat", "Chat", "/dock/chat"],
+    ["activity", "Activity Feed", "Activity", "/dock/activity"],
+    ["info", "Stream Info", "Info", "/dock/info"],
+    ["viewers", "Viewer List", "Viewers", "/dock/viewers"],
+    ["stats", "Session Stats", "Stats", "/dock/stats"],
+    ["mod", "Moderation", "Mod", "/dock/mod"],
+  ];
+  const PARTS = ["a", "b", "c"];
+  // (where each dock goes: the Combined Dock, 1 or 2, and its part, a the top, b the middle, c the bottom; "off": nowhere)
+  const DEF = { chat: "1a", activity: "2a", info: "2c", viewers: "1c", stats: "2c", mod: "1c", counts: true, size: {}, folded: [], front: [], look: "app", accent: "app", font: "app" };
+  let opt = Object.assign({}, DEF), appTheme = null, fontOn = "", setN = -1, built = "", dragging = false;
+  const CLASSIC = { bg: "#1b1d24", panel: "#23262f", line: "#2e323d", text: "#e6e8ee", muted: "#8b91a1", accent: "#7aa2ff", accent2: "#c08bff", light: false, font: "" };
+  const PALS = { sunset: ["#ff8a5c", "#ff5c8a"], ocean: ["#3ec7ff", "#5c7cff"], candy: ["#ff8fd8", "#a78bff"], mint: ["#5ef2b8", "#3ec7ff"], fire: ["#ffb03a", "#ff5c3a"], gold: ["#ffd76e", "#ffa53a"], mono: ["#f2f2f2", "#a8a8a8"] };
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  const place = (id) => (/^[12][abc]$/.test(opt[id]) ? opt[id] : "off");
+  // (a part's share of the room, as it's kept; a part with the chat or the feed in it starts with the most)
+  const grow = (key, ids) => { const g = Number(opt.size && opt.size[key]); return g > 0 ? g : ids.some((i) => i === "chat" || i === "activity") ? 3 : 1.4; };
+  const act = (cmd) => (PV ? Promise.resolve() : fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cmd) }).catch(() => {}));
+  // (what's changed here: only those keys sent, the rest stay as OmniPulse has them)
+  const keep = (part) => { Object.assign(opt, part); act({ do: "settings", page: "combined", opt: part }); };
+
+  function applyLook() {
+    const t = opt.look === "classic" || !appTheme ? CLASSIC : appTheme, r = document.documentElement.style, pal = PALS[opt.accent];
+    r.setProperty("--bg", t.bg); r.setProperty("--panel", t.panel); r.setProperty("--line", t.line); r.setProperty("--text", t.text); r.setProperty("--dim", t.muted);
+    r.setProperty("--accent", pal ? pal[0] : t.accent); r.setProperty("--accent2", pal ? pal[1] : t.accent2 || t.accent);
+    document.body.classList.toggle("light", !!t.light);
+    const f = opt.font === "theme" ? t.font || "" : "";
+    if (f && f !== fontOn) { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(f).replace(/%20/g, "+") + ":wght@400;600;700&display=swap"; document.head.append(l); }
+    fontOn = f;
+    document.body.style.fontFamily = f ? '"' + f + '", "Segoe UI", system-ui, sans-serif' : "";
+  }
+
+  // What's in a Combined Dock: its parts in order, each with its docks (in the docks' own order)
+  function partsOf(n) {
+    return PARTS.map((p) => ({ key: n + p, ids: DOCKS.map((d) => d[0]).filter((id) => place(id) === n + p) })).filter((p) => p.ids.length);
+  }
+  const frontOf = (part) => part.ids.find((id) => list(opt.front).includes(id)) || part.ids[0];
+
+  // The docks drawn: only when what goes where has changed (a frame moved is a frame loaded again)
+  function build() {
+    const shown = PV ? ["1", "2"] : [WHICH];
+    const sig = JSON.stringify(shown.map((n) => partsOf(n)));
+    if (sig === built) return sizes();
+    built = sig;
+    const root = document.getElementById("docks");
+    root.textContent = "";
+    for (const n of shown) {
+      const dock = el("div", "dock"); dock.dataset.n = n;
+      dock.append(el("div", "dname", "Combined Dock " + n));
+      const stack = el("div", "stack"), parts = partsOf(n);
+      if (!parts.length) {
+        const none = el("div", "none");
+        none.append(el("b", "", "Nothing is in Combined Dock " + n + " yet."), document.createTextNode("In OmniPulse, open the Combined Dock's settings and choose what goes here."));
+        stack.append(none);
+      }
+      parts.forEach((part, i) => stack.append(partDraw(part, i === 0)));
+      dock.append(stack);
+      root.append(dock);
+    }
+    sizes();
+  }
+
+  function partDraw(part, first) {
+    const s = el("section", "part"); s.dataset.key = part.key;
+    // (the top part with one dock in it needs no bar: the dock says what it is itself)
+    if (first && part.ids.length === 1) s.classList.add("nobar");
+    const bar = el("div", "bar"), body = el("div", "body"), front = frontOf(part);
+    for (const id of part.ids) {
+      const d = DOCKS.find((x) => x[0] === id);
+      const count = el("span", "n"); count.dataset.n = id;
+      if (part.ids.length === 1) { const t = el("span", "ttl", d[1]); t.append(count); bar.append(t); }
+      else {
+        const b = el("button", "tab" + (id === front ? " on" : ""), d[2]); b.type = "button"; b.dataset.id = id; b.title = d[1];
+        b.append(count);
+        b.onclick = () => frontSet(s, part, id);
+        bar.append(b);
+      }
+    }
+    bar.append(el("span", "grab"));
+    const fold = el("button", "fold", "▾"); fold.type = "button";
+    fold.onclick = () => {
+      const now = list(opt.folded).filter((k) => k !== part.key);
+      if (!s.classList.contains("folded")) now.push(part.key);
+      keep({ folded: now }); sizes(); seen();
+    };
+    bar.append(fold);
+    dragSet(bar, s);
+    s.append(bar, body);
+    frameShow(s, front);
+    return s;
+  }
+
+  // A dock's frame: made the first time its tab is in front, and kept from then on
+  function frameShow(s, id) {
+    const body = s.querySelector(".body");
+    let f = body.querySelector('iframe[data-id="' + id + '"]');
+    if (!f) {
+      const d = DOCKS.find((x) => x[0] === id);
+      f = el("iframe"); f.dataset.id = id; f.title = d[1]; f.src = d[3] + (PV ? "?preview=1" : "");
+      body.append(f);
+    }
+    body.querySelectorAll("iframe").forEach((x) => x.classList.toggle("on", x === f));
+  }
+  function frontSet(s, part, id) {
+    s.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.id === id));
+    frameShow(s, id);
+    if (s.classList.contains("folded")) { keep({ folded: list(opt.folded).filter((k) => k !== part.key) }); sizes(); }
+    keep({ front: list(opt.front).filter((x) => !part.ids.includes(x)).concat([id]) });
+    seen();
+  }
+
+  // The parts' sizes and which are folded, as they're kept
+  function sizes() {
+    if (dragging) return;
+    document.querySelectorAll(".part").forEach((s) => {
+      const ids = [...s.querySelectorAll("[data-n]")].map((x) => x.dataset.n);
+      const folded = list(opt.folded).includes(s.dataset.key) && !s.classList.contains("nobar");
+      s.classList.toggle("folded", folded);
+      s.style.flexGrow = String(grow(s.dataset.key, ids));
+      const b = s.querySelector(".fold"); if (b) b.title = folded ? "Open this part again" : "Fold this part away";
+    });
+  }
+
+  // A bar dragged: room moved between its part and the nearest open part above it
+  function dragSet(bar, s) {
+    bar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target.closest("button") || s.classList.contains("folded")) return;
+      let up = s.previousElementSibling;
+      while (up && up.classList.contains("folded")) up = up.previousElementSibling;
+      if (!up) return;
+      const y0 = e.clientY, hu = up.getBoundingClientRect().height, hs = s.getBoundingClientRect().height;
+      const total = (Number(up.style.flexGrow) || 1) + (Number(s.style.flexGrow) || 1), least = 70;
+      if (hu + hs < least * 2) return;
+      dragging = true; document.body.classList.add("dragging"); bar.classList.add("drag");
+      bar.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const nu = Math.max(least, Math.min(hu + hs - least, hu + ev.clientY - y0));
+        up.style.flexGrow = (total * nu / (hu + hs)).toFixed(3);
+        s.style.flexGrow = (total * (hu + hs - nu) / (hu + hs)).toFixed(3);
+      };
+      const done = () => {
+        bar.removeEventListener("pointermove", move); bar.removeEventListener("pointerup", done); bar.removeEventListener("pointercancel", done);
+        dragging = false; document.body.classList.remove("dragging"); bar.classList.remove("drag");
+        const size = Object.assign({}, opt.size && typeof opt.size === "object" ? opt.size : {});
+        size[up.dataset.key] = Number(up.style.flexGrow); size[s.dataset.key] = Number(s.style.flexGrow);
+        keep({ size });
+      };
+      bar.addEventListener("pointermove", move); bar.addEventListener("pointerup", done); bar.addEventListener("pointercancel", done);
+      e.preventDefault();
+    });
+  }
+
+  async function look() {
+    try {
+      const j = await (await fetch("/dock/settings.json?page=combined" + (PV ? "&preview=1" : ""), { cache: "no-store" })).json();
+      const themed = JSON.stringify(j.theme || null) !== JSON.stringify(appTheme);
+      if (themed) appTheme = j.theme || null;
+      if (j.n !== setN && !dragging) { setN = j.n; opt = Object.assign({}, DEF, j.opt && typeof j.opt === "object" ? j.opt : {}); applyLook(); build(); counts(); }
+      else if (themed) applyLook();
+    } catch (e) {}
+    setTimeout(look, PV ? 500 : 3000);
+  }
+
+  // ---- counts: what's new in a dock you're not looking at (behind a tab, or folded away) ----
+  // The chat's new messages (its highlighted ones first, in their colour) and the feed's new events, of the
+  // kinds the feed shows. Counted from when the dock went out of sight; none while it's in sight.
+  const C = { chat: { last: -1, n: 0, hl: 0, hln: -1 }, activity: { last: -1, n: 0, opt: null, at: 0 } };
+  const inSight = (id) => { const f = document.querySelector('iframe.on[data-id="' + id + '"]'); return !!f && !f.closest(".part").classList.contains("folded"); };
+  const placed = (id) => !!document.querySelector('[data-n="' + id + '"]');
+  function seen() { for (const id of ["chat", "activity"]) if (inSight(id)) C[id].n = 0; counts(); }
+  function counts() {
+    for (const id of ["chat", "activity"]) {
+      const b = document.querySelector('.n[data-n="' + id + '"]'); if (!b) continue;
+      const on = opt.counts !== false && !PV && !inSight(id), hl = id === "chat" ? C.chat.hl : 0, n = hl || C[id].n;
+      b.classList.toggle("some", on && n > 0); b.classList.toggle("hl", on && hl > 0);
+      b.textContent = n > 99 ? "99+" : String(n);
+      b.title = hl ? hl + " highlighted" : n + " new";
+    }
+  }
+  async function tally() {
+    try {
+      if (!PV && opt.counts !== false) {
+        if (placed("chat")) {
+          const c = C.chat, j = await (await fetch("/dock/chat.json?after=" + (c.last < 0 ? 999999999 : c.last) + "&hl=" + c.hln, { cache: "no-store" })).json();
+          if (c.last >= 0 && !inSight("chat")) c.n += (j.items || []).filter((m) => !m.self && !m.gone).length;
+          c.last = Number(j.last || 0); c.hln = Number(j.hln || 0);
+          if (Array.isArray(j.hl)) c.hl = j.hl.length;
+        }
+        if (placed("activity")) {
+          const a = C.activity;
+          // (the kinds the feed is set to show: asked for now and then)
+          if (Date.now() - a.at > 10000) { a.at = Date.now(); a.opt = ((await (await fetch("/dock/settings.json?page=activity", { cache: "no-store" })).json()).opt) || {}; }
+          const o = a.opt || {}, hidden = Array.isArray(o.hidden) ? list(o.hidden) : ["firstwords"];
+          const j = await (await fetch("/dock/activity.json?after=" + (a.last < 0 ? 999999999 : a.last), { cache: "no-store" })).json();
+          const shown = (e) => (e.type === "command" ? !!o.cmds : !hidden.includes(e.type)) && (!o.from || o.from === "all" || (e.platform || "twitch") === o.from);
+          if (a.last >= 0 && !inSight("activity")) a.n += (j.items || []).filter(shown).length;
+          a.last = Number(j.last || 0);
+        }
+        seen();
+      }
+    } catch (e) {}
+    setTimeout(tally, 1500);
+  }
+
+  if (PV) document.body.classList.add("pv");
+  look();
+  tally();
+</script>
+</body>
+</html>

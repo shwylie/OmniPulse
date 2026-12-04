@@ -36,7 +36,7 @@ fn outputs_list(prefs: &Value, kind: &str, base: &str) -> Vec<Value> {
         let n = i + 2;
         let url = format!("{base}{n}");
         // (one card: its address, copied; its look; taken away)
-        let mut o = info(&format!("Output {n}"), &url, &url, "A second look, playing the same song. Add this address as another Browser source in OBS.");
+        let mut o = info(&format!("Output {n}"), &url, &url, "A second look, playing the same song. Add this address as another Browser source in your streaming software.");
         o["type"] = json!("output");
         o["key"] = json!(format!("out:{kind}:{n}"));
         f.push(o);
@@ -105,7 +105,7 @@ fn keys(name: &str) -> Vec<(&'static str, Value)> {
         "hidden" => vec![],
         "plugins" => vec![("plugSource", json!(""))],
         "playfrom" => vec![],
-        "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "multichat" => vec![],
+        "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" => vec![],
         _ => vec![("recentWindow", json!("week"))],
     }
 }
@@ -300,6 +300,13 @@ fn design(key: &str, label: &str) -> Value {
     v["type"] = json!("designpick");
     v
 }
+/// The alerts' designs, each drawn small (in the order AlertSketch draws them): the plain ones, then those made for GIFs
+fn alertpick(key: &str, label: &str, note: &str) -> Value {
+    let mut v = sel(key, label, note, &[(json!("widget"), "Widget"), (json!("glass"), "Glass"), (json!("neon"), "Neon"), (json!("banner"), "Banner"), (json!("split"), "Split"), (json!("comic"), "Comic"), (json!("minimal"), "Minimal"), (json!("outline"), "Outline"),
+        (json!("ribbon"), "Ribbon"), (json!("arcade"), "Arcade"), (json!("sticker"), "Sticker"), (json!("gif"), "GIF"), (json!("gifpop"), "GIF Pop-Out"), (json!("meme"), "Meme"), (json!("classic"), "Classic GIF"), (json!("classiccard"), "Classic Card")]);
+    v["type"] = json!("alertpick");
+    v
+}
 /// A widget's theme: picked from sketches of each, in the options' order
 fn themepick(key: &str, label: &str) -> Value {
     let mut v = sel(key, label, "", &[(json!("colours"), "Colours"), (json!("solid"), "Dark"), (json!("paper"), "Light"), (json!("neon"), "Neon"), (json!("frosted"), "Frosted Glass"), (json!("clear"), "No Panel")]);
@@ -329,10 +336,41 @@ fn counts(from: u64, to: u64) -> Vec<(Value, String)> { (from..=to).map(|n| (jso
 fn range(key: &str, label: &str, note: &str, min: f64, max: f64, step: f64, unit: &str, with_box: bool) -> Value {
     json!({ "key": key, "label": label, "note": note, "type": if with_box { "rangenum" } else { "range" }, "min": min, "max": max, "step": step, "unit": unit })
 }
+/// The ready-made pairs of colours, the same ones the Suite's widgets offer
+pub const PALETTES: [(&str, &str, &str); 7] = [("Sunset", "#ff8a5c", "#ff4f8b"), ("Ocean", "#3ec7ff", "#5a6bff"), ("Candy", "#ff8fd8", "#b48eff"), ("Mint", "#5ef2b8", "#3ab0ff"), ("Fire", "#ffb03a", "#ff3d3d"), ("Gold", "#ffd76e", "#ff9f43"), ("Mono", "#f2f2f2", "#9a9aa6")];
+
+/// A widget's two colours, picked by eye from swatches: `auto` (it follows something else: the switch `own` off),
+/// a ready-made pair, or Your Own. A pair or your own are kept in `c1` and `c2`, with `own` on
+fn palette(own: &str, c1: &str, c2: &str, auto: &str, note: &str) -> Value {
+    json!({ "key": own, "type": "palette", "label": "Colours", "note": note, "c1": c1, "c2": c2, "auto": auto })
+}
+
+/// Which of a palette's choices is the one picked: 0 the automatic one, then the ready-made pairs, the last Your Own
+pub fn palette_at(vals: &Map<String, Value>, f: &Value) -> usize {
+    if vals.get(f["key"].as_str().unwrap_or("")).and_then(|v| v.as_bool()) != Some(true) { return 0; }
+    let hex = |k: &str| vals.get(f[k].as_str().unwrap_or("")).and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+    let (a, b) = (hex("c1"), hex("c2"));
+    PALETTES.iter().position(|p| p.1 == a && p.2 == b).map_or(PALETTES.len() + 1, |i| i + 1)
+}
+
+/// A palette's choice picked (by its place): the switch and the two colours it keeps. Your Own starts from the
+/// colours it has, or `from` (what's showing now) if it has none yet
+pub fn palette_pick(vals: &mut Map<String, Value>, f: &Value, at: usize, from: (&str, &str)) {
+    let key = |k: &str| f[k].as_str().unwrap_or("").to_string();
+    vals.insert(key("key"), json!(at > 0));
+    if let Some(p) = at.checked_sub(1).and_then(|i| PALETTES.get(i)) {
+        vals.insert(key("c1"), json!(p.1));
+        vals.insert(key("c2"), json!(p.2));
+    } else if at > 0 {
+        for (k, d) in [("c1", from.0), ("c2", from.1)] {
+            if vals.get(&key(k)).and_then(|v| v.as_str()).is_none_or(|c| c.len() != 7) { vals.insert(key(k), json!(d)); }
+        }
+    }
+}
+
 /// A colour: its swatch, its code, and Windows' colour picker
 fn color(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "color" }) }
 /// A switch with its own settings beside it (`press`: what Configure does)
-fn toggle_cfg(key: &str, label: &str, note: &str, press: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "togglecfg", "press": press }) }
 
 fn sel_owned(key: &str, label: &str, note: &str, opts: Vec<(Value, String)>) -> Value {
     let o: Vec<(Value, &str)> = opts.iter().map(|(v, l)| (v.clone(), l.as_str())).collect();
@@ -404,8 +442,8 @@ pub fn fields(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) -
             f.push(sel("socialSecs", "Each One For", "", &[(json!(5), "5 s"), (json!(8), "8 s"), (json!(12), "12 s"), (json!(20), "20 s"), (json!(30), "30 s")]));
             f.push(sel("socialMotion", "Animation", "How each one comes in and goes out.", &[(json!("rise"), "Rise"), (json!("slide"), "Slide"), (json!("flip"), "Flip"), (json!("pop"), "Pop"), (json!("type"), "Typewriter"), (json!("none"), "None")]));
         }
-        f.push(note("In OBS"));
-        f.push(info("Address", &url, &url, "Add this address as a Browser source in OBS. About 920 × 180 fits one at a time; give it more width for All at Once."));
+        f.push(note("In Your Streaming Software"));
+        f.push(info("Address", &url, &url, "Add this address as a Browser source in your streaming software. About 920 × 180 fits one at a time; give it more width for All at Once."));
         return f;
     }
     if let Some(id) = name.strip_prefix("social:") {
@@ -441,7 +479,7 @@ pub fn fields(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) -
         let mut full = values(kind, prefs);
         for (k, v) in vals { full.insert(k.clone(), v.clone()); }
         let all = fields(kind, &full, prefs, lan);
-        let mut out = vec![info("Address", &url, &url, "Add this address as a Browser source in OBS. It plays the same song as the first, in its own look.")];
+        let mut out = vec![info("Address", &url, &url, "Add this address as a Browser source in your streaming software. It plays the same song as the first, in its own look.")];
         let mut head: Option<Value> = None;
         for f in all {
             let k = f["key"].as_str().unwrap_or("");
@@ -542,8 +580,8 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             let alerts_on = prefs["alertsOn"].as_bool() == Some(true);
             // (in OBS first, then how it looks, the preview above showing it; what it shows; its alerts)
             let mut f = vec![
-                note("In OBS"),
-                info("Address", &format!("http://127.0.0.1:{port}/"), &format!("http://127.0.0.1:{port}/"), "Add this address as a Browser source in OBS."),
+                note("In Your Streaming Software"),
+                info("Address", &format!("http://127.0.0.1:{port}/"), &format!("http://127.0.0.1:{port}/"), "Add this address as a Browser source in your streaming software."),
                 // (its layout: where the cover and words sit; its theme: its panel, colours and animations. Any
                 // theme goes with any layout)
                 note("Layout"),
@@ -555,11 +593,11 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 themepick("widgetTheme", "Panel and Colours"),
                 // (how see-through its panels are: as the theme has them, or solid, or a set amount)
                 sel("widgetBg", "Background", "How see-through its panel is. As Designed keeps each theme's own; Solid hides what's behind it.", &[(json!("theme"), "As Designed"), (json!("100"), "Solid"), (json!("90"), "90%"), (json!("75"), "75%"), (json!("50"), "50%"), (json!("25"), "25%")]),
-                tog("widgetOwnCol", "Own Colours", "When this is off, it uses your app theme's accent colours."),
+                palette("widgetOwnCol", "widgetCol1", "widgetCol2", "Your App Theme's", "Your App Theme's follows OmniPulse's own colours (and the album art, if your theme does). Click a pair to use it, or Your Own to choose both colours yourself."),
             ];
             if vals["widgetOwnCol"].as_bool() == Some(true) {
-                f.push(color("widgetCol1", "Accent Colour", ""));
-                f.push(color("widgetCol2", "Second Colour", ""));
+                f.push(color("widgetCol1", "Main Colour", "The progress bar, the glow and the highlights."));
+                f.push(color("widgetCol2", "Second Colour", "The main colour blends into this one."));
             }
             f.extend([
                 sel("wColor", "Colour Change", "How quickly it changes to new colours.", &[(json!(0), "Instant"), (json!(0.5), "Fast"), (json!(1.2), "Normal"), (json!(2.5), "Slow")]),
@@ -571,10 +609,8 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             f.extend([
                 note("What It Shows"),
                 tog("wRequester", "Who Requested It", "Their name beside the artist, for a requested song."),
-                // Alerts: on the widget, so here: a switch, with Configure beside it
-                note("Alerts"),
-                toggle_cfg("alertsOn", "Alerts", "Follows, subs, bits, raids and more. Click the gear for how they look.", "alertsOpen"),
-                tog("alertInWidget", "Show Alerts in This Widget", "They take Now Playing's place for a moment, then it comes back. When this is off, alerts have their own Browser source (on the Alerts page), so you can place them anywhere."),
+                // (Alerts have a page of their own, in the Suite; only whether they show here is this widget's)
+                tog("alertInWidget", "Show Alerts in This Widget", "Your alerts take Now Playing's place for a moment, then it comes back. When this is off, alerts have their own Browser source, so you can place them anywhere. Alerts are set up on their own page: Suite > Alerts."),
                 num("widgetPort", "Port", "1024 to 65535. Every widget's address uses it."),
             ]);
             f.push(button("widgetHide", "Hide This Track", "Hide", "Until the next track."));
@@ -598,16 +634,18 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 tog("alertsOn", "Alerts", "Follows, subs, bits, raids and more, on stream."),
                 tog("alertInWidget", "Show Them in the Stream Widget", "They take Now Playing's place for a moment. When this is off, they have a Browser source of their own, below, so you can put them anywhere."),
             ];
-            if !in_widget { look.push(info("Alerts Address", &format!("http://127.0.0.1:{port}/alerts"), &format!("http://127.0.0.1:{port}/alerts"), "Add this as a Browser source in OBS, where you'd like your alerts.")); }
+            if !in_widget { look.push(info("Alerts Address", &format!("http://127.0.0.1:{port}/alerts"), &format!("http://127.0.0.1:{port}/alerts"), "Add this as a Browser source in your streaming software, where you'd like your alerts.")); }
             look.extend([
                 button("alList", "Alerts and Their Order", "Open", "Which alerts show and which goes first, and each one's words, picture, GIF and sound."),
                 button("alSlImport", "Import from Streamlabs", "Import", "Copies your Streamlabs Alert Box into these alerts: each one's picture, sound, message, how long it shows and its colours."),
                 note("How They Look"),
-                sel("alertTheme", "Theme", "The preview above plays made-up alerts in it. GIF, GIF Pop-Out and Meme are made for GIFs.", &[(json!("widget"), "Widget"), (json!("glass"), "Glass"), (json!("neon"), "Neon"), (json!("banner"), "Banner"), (json!("split"), "Split"), (json!("comic"), "Comic"), (json!("minimal"), "Minimal"), (json!("gif"), "GIF"), (json!("gifpop"), "GIF Pop-Out"), (json!("meme"), "Meme")]),
+                alertpick("alertTheme", "Design", "Click one to see it in the preview above. The last five are made for GIFs: each alert shows its own GIF or picture, or one you give for them all."),
             ]);
-            if matches!(theme.as_str(), "gif" | "gifpop" | "meme") {
+            if matches!(theme.as_str(), "gif" | "gifpop" | "meme" | "classic" | "classiccard") {
                 look.push(text("alertGif", "Their GIF", "A GIF's address, for the alerts without a picture of their own (each alert's own is in Alerts and Their Order). On GIPHY or Tenor, right-click a GIF and choose Copy Image Address."));
-                if theme == "gifpop" { look.push(note("GIF Pop-Out's GIF stands taller than the alert: leave some room above it in OBS.")); }
+                if theme == "gifpop" { look.push(note("GIF Pop-Out's GIF stands taller than the alert: leave some room above it on your canvas.")); }
+                // (the stacked ones: what they're like, and the shape their source wants)
+                if theme.starts_with("classic") { look.push(note(if in_widget { "Classic GIF and Classic Card put the GIF over the words, the way Streamlabs and StreamElements alerts look. That needs a source of their own: switch off Show Them in the Stream Widget. In the widget, the GIF sits beside the words." } else { "Classic GIF and Classic Card put the GIF over the words, the way Streamlabs and StreamElements alerts look. Make the alerts' source about 600 × 400 for them." })); }
             }
             let mut f = vec![sel("alertBot", "Your Bot", "", &[(json!("streamerbot"), "Streamer.bot"), (json!("mixitup"), "Mix It Up"), (json!("generic"), "Generic")])];
             if bot == "streamerbot" {
@@ -668,14 +706,14 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 f.push(range("alertCAngle", "Angle", "The tiles' tilt, in degrees.", -90.0, 90.0, 5.0, "°", true));
             }
             f.push(note("Colours"));
-            f.push(tog("alertOwnCol", "Their Own Colours", "When this is off, alerts use the album art's colours, like the widget does."));
+            f.push(palette("alertOwnCol", "alertCol1", "alertCol2", "Your App Theme's", "Your App Theme's follows OmniPulse's own colours (and the album art, if your theme does), as Now Playing does. Click a pair to use it, or Your Own to choose both colours yourself."));
             if vals["alertOwnCol"].as_bool() == Some(true) {
-                f.push(color("alertCol1", "Accent Colour", ""));
-                f.push(color("alertCol2", "Second Colour", ""));
+                f.push(color("alertCol1", "Main Colour", "The alert's panel, its icon and its glow."));
+                f.push(color("alertCol2", "Second Colour", "The main colour blends into this one."));
                 f.push(sel("alertDir", "Gradient", "", &[(json!("115deg"), "Diagonal"), (json!("90deg"), "Left to Right"), (json!("180deg"), "Top to Bottom"), (json!("65deg"), "Diagonal, Rising"), (json!("glow"), "Glow")]));
             }
             f.push(note("Time and Sound"));
-            if !matches!(theme.as_str(), "meme") { f.push(stepper("alertIcon", if matches!(theme.as_str(), "gif" | "gifpop") { "GIF Size" } else { "Icon Size" }, "", pct(0.6, 2.0, 0.2))); }
+            if !matches!(theme.as_str(), "meme" | "classic" | "classiccard") || in_widget && theme != "meme" { f.push(stepper("alertIcon", if matches!(theme.as_str(), "gif" | "gifpop") { "GIF Size" } else { "Icon Size" }, "", pct(0.6, 2.0, 0.2))); }
             f.push(sel("alertSecs", "Show For", "Each alert can have its own time too, in Alerts and Their Order.", &[(json!(3), "3 s"), (json!(5), "5 s"), (json!(8), "8 s"), (json!(12), "12 s")]));
             f.push(range("alertVol", "Sound Volume", "", 0.0, 1.0, 0.01, "%", false));
             // (the Stream Suite sends its own: no other bot to set up, so none of this)
@@ -727,8 +765,8 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             let dirs = [(json!("90deg"), "Left to right"), (json!("180deg"), "Top to bottom"), (json!("135deg"), "Diagonal"), (json!("270deg"), "Right to left"), (json!("0deg"), "Bottom to top")];
             let on = |k: &str| vals[k].as_bool() == Some(true);
             let mut f = vec![
-                note("In OBS"),
-                info("Address", &url, &url, "Add this address as a Browser source in OBS. About 1280 × 400 fits 3 lines. It uses the Stream Widget's port."),
+                note("In Your Streaming Software"),
+                info("Address", &url, &url, "Add this address as a Browser source in your streaming software. About 1280 × 400 fits 3 lines. It uses the Stream Widget's port."),
                 button("previewOpen", "Preview", "Pop Out Preview", "Opens a window that shows how it will look. It updates as you change these, before you save."),
                 note("How It Looks"),
                 sel("lyricsTheme", "Theme", "Sets the font, colours, outline and box at once. Change any of them after and it's Custom.", &[(json!("custom"), "Custom"), (json!("neon"), "Neon Karaoke"), (json!("clean"), "Clean White"), (json!("outline"), "Bold Outline"), (json!("glass"), "Glass Box"), (json!("retro"), "Retro"), (json!("minimal"), "Minimal")]),
@@ -752,7 +790,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             if on("lyricsTextGrad") || (on("lyricsOwnHi") && on("lyricsHiGrad")) { f.push(sel("lyricsGradDir", "Gradient Direction", "For the text's and the highlight's.", &dirs)); }
             f.push(range("lyricsDim", "Other Lines", "How bright the lines not being sung are.", 0.0, 1.0, 0.05, "%", false));
             f.push(tog("lyricsShadow", "Shadow", "Keeps it readable over the game."));
-            f.push(tog("lyricsOutline", "Outline", "A line round each letter, as OBS's text outline."));
+            f.push(tog("lyricsOutline", "Outline", "A line round each letter."));
             if on("lyricsOutline") {
                 f.push(stepper("lyricsOutlineSize", "Outline Size", "", (1..=20).map(|x| (json!(x), format!("{x}px"))).collect()));
                 f.push(color("lyricsOutlineColor", "Outline Colour", ""));

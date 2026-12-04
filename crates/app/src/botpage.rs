@@ -36,15 +36,20 @@ thread_local! {
     pub static TIPS_OPEN: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
     /// The webcam overlay's setup: the step it's on
     pub static CAM_STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Auto-Ban's term whose own reason is open to type (its place in the list), -1 for none
+    pub static AB_OPEN: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
+    /// The Hype Train's sheet: the special train being tried, for its preview (its kind, shared, a record). Not
+    /// kept: a plain Try It, or opening a sheet, clears it
+    pub static HYPE_TRY: std::cell::RefCell<(String, bool, bool)> = const { std::cell::RefCell::new((String::new(), false, false)) };
 }
 
 /// The webcam overlay's setup, step by step
-pub const CAM_STEPS: [&str; 3] = ["Frame", "Round Your Camera", "Add to OBS"];
+pub const CAM_STEPS: [&str; 3] = ["Frame", "Round Your Camera", "Add to Your Stream"];
 
 /// A setting that changes only how widgets look or behave: taken by the running Suite as it's saved, no
 /// restart. Anything to do with an account, a connection, a sign-in, commands or actions isn't
 pub fn live_key(k: &str) -> bool {
-    const LIVE: [&str; 25] = ["goal", "timer", "suite", "panel", "cam", "hud", "rain", "wheel", "hype", "skip", "sponsor", "gif", "tune", "leader", "latest", "raid", "theme", "ab", "train", "widgetsOff", "social", "fun", "voteskip", "credits", "vis"];
+    const LIVE: [&str; 27] = ["games", "qa", "goal", "timer", "suite", "panel", "cam", "hud", "rain", "wheel", "hype", "skip", "sponsor", "gif", "tune", "leader", "latest", "raid", "theme", "ab", "train", "widgetsOff", "social", "fun", "voteskip", "credits", "vis"];
     const NEVER: [&str; 12] = ["token", "login", "client", "secret", "relay", "refresh", "kick", "userid", "channel", "botname", "obs", "url"];
     let low = k.to_lowercase();
     LIVE.iter().any(|p| k.starts_with(p)) && !NEVER.iter().any(|n| low.contains(n))
@@ -52,6 +57,91 @@ pub fn live_key(k: &str) -> bool {
 
 #[cfg(test)]
 mod live_tests {
+    #[test]
+    fn auto_ban_terms_are_added_taken_away_and_given_reasons() {
+        use super::*;
+        let kept = ab_term_add("", "buy free views").unwrap();
+        let kept = ab_term_add(&kept, "stream.ai | Cheap Followers").unwrap();
+        assert_eq!(ab_terms(&kept), ["buy free views", "stream.ai", "Cheap Followers"]);
+        assert!(ab_term_add(&kept, "STREAM.AI").is_err(), "there already, whatever its capitals");
+        assert!(ab_term_add(&kept, "a.").is_err(), "too short to ever be looked for");
+        assert!(ab_term_add(&kept, "  ").is_err());
+        // (a reason of its own for one, kept by the term; emptied, the usual one again)
+        let own = ab_reason_set(&kept, "", 1, " Bot seller ");
+        assert_eq!(ab_reasons(&own).get("stream.ai").map(String::as_str), Some("Bot seller"));
+        assert_eq!(ab_reason_set(&kept, &own, 1, ""), "");
+        // (taken away: its reason goes with it, the others keep theirs)
+        let own = ab_reason_set(&kept, &own, 2, "Follower seller");
+        let (kept, own) = ab_term_del(&kept, &own, 1);
+        assert_eq!(ab_terms(&kept), ["buy free views", "Cheap Followers"]);
+        assert_eq!(ab_reasons(&own).len(), 1);
+        assert_eq!(ab_reasons(&own).get("cheap followers").map(String::as_str), Some("Follower seller"));
+    }
+
+    #[test]
+    fn a_points_game_switched_on_makes_its_own_action_and_keeps_it_when_off() {
+        use super::*;
+        let mut actions: Vec<Value> = vec![json!({ "name": "Slots", "on": true, "trigger": { "type": "command", "command": "!hello" }, "steps": [{ "type": "say", "text": "hi" }] })];
+        assert!(pgames_on(&actions).is_empty());
+        // (switched on: its action made, in the Games group, with a name that's free)
+        pgame_switch(&mut actions, "slots", true);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[1]["name"], "Slots 2");
+        assert_eq!(actions[1]["group"], "Games");
+        assert_eq!(actions[1]["trigger"]["command"], "!slots");
+        assert_eq!(pgames_on(&actions), vec!["Slots"]);
+        // (its command and a number set from the page; words in a number's place, or an empty command, change nothing)
+        pgame_set(&mut actions, "slots", "command", " !spin ");
+        pgame_set(&mut actions, "slots", "three", "25");
+        pgame_set(&mut actions, "slots", "two", "lots");
+        pgame_set(&mut actions, "slots", "command", "  ");
+        assert_eq!(actions[1]["trigger"]["command"], "!spin");
+        assert_eq!(actions[1]["steps"][0]["three"], 25.0);
+        assert_eq!(actions[1]["steps"][0]["two"], 2.0);
+        // (switched off: kept, off, as it was set; on again: the same one, not another)
+        pgame_switch(&mut actions, "slots", false);
+        assert_eq!(actions.len(), 2);
+        assert!(pgames_on(&actions).is_empty());
+        pgame_switch(&mut actions, "slots", true);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[1]["trigger"]["command"], "!spin");
+        // (each of the five has a template of its own to be made from)
+        for (kind, name, _) in PGAMES { let mut a = Vec::new(); pgame_switch(&mut a, kind, true); assert_eq!(a.len(), 1, "{name}"); assert_eq!(pgames_on(&a), vec![*name]); }
+    }
+    #[test]
+    fn quick_answers_start_with_two_and_are_added_changed_and_taken_away() {
+        use super::*;
+        // (nothing kept: the two it starts with)
+        assert_eq!(qa_list("").len(), 2);
+        assert!(qa_list("")[0].1.contains("!sr"));
+        // (one added, filled in, another refused while it's empty, then taken away)
+        let kept = qa_add("").unwrap();
+        assert_eq!(qa_list(&kept).len(), 3);
+        assert!(qa_add(&kept).is_err());
+        let kept = qa_set(&kept, 2, "ask", "discord, server link");
+        let kept = qa_set(&kept, 2, "say", "Join us: discord.gg/example");
+        assert_eq!(qa_list(&kept)[2], ("discord, server link".to_string(), "Join us: discord.gg/example".to_string()));
+        assert!(qa_add(&kept).is_ok());
+        let kept = qa_del(&kept, 0);
+        assert_eq!(qa_list(&kept).len(), 2);
+        assert_eq!(qa_list(&kept)[1].0, "discord, server link");
+        // (all taken away: none, not the starting two again)
+        let none = qa_del(&qa_del(&kept, 0), 0);
+        assert_eq!(none, "[]");
+        assert!(qa_list(&none).is_empty());
+        // (an answer's kept to 200 characters)
+        assert_eq!(qa_list(&qa_set(&kept, 0, "say", &"x".repeat(500)))[0].1.len(), 200);
+    }
+    #[test]
+    fn auto_ban_leaves_vips_and_subscribers_alone_each_by_its_own_switch() {
+        use super::ab_spare_set as set;
+        assert_eq!(set("mods", "vips", true), "vips");
+        assert_eq!(set("vips", "subs", true), "vips,subs");
+        assert_eq!(set("vips,subs", "vips", false), "subs");
+        assert_eq!(set("subs", "subs", false), "mods");
+        assert_eq!(set("", "subs", false), "mods");
+    }
+
     #[test]
     fn looks_are_live_and_accounts_restart() {
         for k in ["goalStyle", "suiteTheme", "panelTheme", "camBorder", "rainDir", "wheelColors", "hypeShow", "timerLabel", "widgetsOff"] { assert!(super::live_key(k), "{k}"); }
@@ -84,7 +174,11 @@ pub fn current(saved: &Map<String, Value>, edit: &Map<String, Value>, orig: &Map
 
 fn s<'a>(cur: &'a Map<String, Value>, k: &str) -> &'a str { cur.get(k).and_then(|v| v.as_str()).unwrap_or("").trim() }
 fn on(cur: &Map<String, Value>, k: &str, dflt: bool) -> bool { match cur.get(k) { Some(Value::Bool(b)) => *b, Some(Value::String(x)) => x == "true", _ => dflt } }
-fn n(cur: &Map<String, Value>, k: &str) -> String { cur.get(k).map(|v| match v { Value::String(x) => x.clone(), Value::Null => String::new(), x => x.to_string() }).unwrap_or_default() }
+fn n(cur: &Map<String, Value>, k: &str) -> String { cur.get(k).map(|v| match v { Value::String(x) => x.clone(), Value::Null => String::new(), Value::Number(x) => num_text(x), x => x.to_string() }).unwrap_or_default() }
+/// A number as it reads in a box: a whole one without its ".0" (16, not 16.0)
+fn num_text(x: &serde_json::Number) -> String {
+    match x.as_f64() { Some(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{}", n as i64), _ => x.to_string() }
+}
 
 fn skipped(cur: &Map<String, Value>) -> Vec<String> {
     cur.get("setupSkip").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
@@ -484,8 +578,8 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let (title, mut v) = sheet_of(id, cur);
     // (Colours, wherever it is: "Yours" is the app theme's own two, and Your Own shows its two boxes)
     for x in v.iter_mut().filter(|x| x.key == "suiteColors") {
-        x.extra = x.extra.replace("accent=Yours", "accent=Your Theme's");
-        x.note = "Your Theme's means the two colours of your app theme (App & Look), not the album art.".into();
+        x.extra = x.extra.replace("accent=Yours", "accent=Your App Theme's");
+        x.note = "Shared by all the Suite's widgets. Your App Theme's means the two colours of OmniPulse's own theme (App & Look), not the album art. Click a pair to use it, or Your Own to choose both colours yourself.".into();
     }
     if s(cur, "suiteColors") == "custom" && !v.iter().any(|x| x.key == "suiteC1") {
         if let Some(at) = v.iter().position(|x| x.key == "suiteColors") {
@@ -510,7 +604,7 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let gif = match id { "goals" => "gifGoals", "timer" => "gifTimer", "latest" => "gifLatest", "raid" => "gifRaid", "hype" => "gifHype", "voteskip" => "gifVoteskip", "wheel" => "gifWheel", "leaderboard" => "gifLeaderboard", "tune" => "gifTune", _ => "" };
     if let Some(at) = v.iter().position(|x| x.key == "suiteTheme") {
         let pal = if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") };
-        let mut more = vec![f("chips", "suiteColors", "Colours", "For all of the Suite's widgets. Yours follows the app's accent (or the album art's).", pal, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own")];
+        let mut more = vec![f("chips", "suiteColors", "Colours", "Shared by all the Suite's widgets. Your App Theme's follows OmniPulse's own colours (and the album art, if your theme does). Click a pair to use it, or Your Own to choose both colours yourself.", pal, "accent=Your App Theme's|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own")];
         if pal == "custom" {
             more.push(f("text", "suiteC1", "First colour", "As hex, like #8e9bff.", s(cur, "suiteC1"), "#8e9bff"));
             more.push(f("text", "suiteC2", "Second colour", "", s(cur, "suiteC2"), "#ff7ac8"));
@@ -526,14 +620,14 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     }
     // (a widget's page, the same order on each: In OBS (its address, and its Try buttons) at the top, under
     // its preview; then its own settings; then the look every widget shares; then its Timing and Motion)
-    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis") {
+    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "answers" | "games") {
         let obs = |x: &Field| x.kind == "addr" || (x.kind == "link" && x.label.starts_with("Try"));
         let (mut top, rest): (Vec<Field>, Vec<Field>) = std::mem::take(&mut v).into_iter().partition(|x| obs(x));
         // (its address first, then its Try buttons)
         top.sort_by_key(|x| x.kind != "addr");
         let (prev, rest): (Vec<Field>, Vec<Field>) = rest.into_iter().partition(|x| x.kind == "suiteprev");
         v = prev;
-        if !top.is_empty() { v.push(f("head", "", "In OBS", "", "", "")); v.extend(top); }
+        if !top.is_empty() { v.push(f("head", "", "In Your Streaming Software", "", "", "")); v.extend(top); }
         if !rest.is_empty() && rest.first().is_some_and(|x| x.kind != "head") { v.push(f("head", "", "Settings", "", "", "")); }
         v.extend(rest);
         let shared = |k: &str| matches!(k, "suiteTheme" | "suiteColors" | "suiteC1" | "suiteC2" | "fontPick" | "fontCustom" | "gifPlace" | "gifSize") || k.starts_with("gif");
@@ -575,7 +669,23 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let has_gif = !gif.is_empty() && !s(cur, gif).trim().is_empty();
     for x in v.iter_mut().filter(|x| x.kind == "suiteprev") { x.note = col.clone(); x.n = if has_gif { 1 } else { 0 }; }
     looks_shown(cur, &mut v);
-    (title, v)
+    (title, colour_pairs(v))
+}
+
+/// Your own two colours (a first and a second, one after the other) as one card: how they blend, each one's swatch
+/// and code, and a button that swaps them. The first's key is the card's; the second's key and code are in extra
+fn colour_pairs(v: Vec<Field>) -> Vec<Field> {
+    let mut out: Vec<Field> = Vec::with_capacity(v.len());
+    for x in v {
+        let second = x.kind == "colour" && x.key.ends_with("C2") && out.last().is_some_and(|a| a.kind == "colour" && a.key.ends_with("C1") && a.key[..a.key.len() - 1] == x.key[..x.key.len() - 1]);
+        if !second { out.push(x); continue; }
+        let Some(a) = out.last_mut() else { continue };
+        a.kind = "colourpair";
+        a.label = "Your Two Colours".into();
+        a.note = "Click a colour to change it, or type its code.".into();
+        a.extra = format!("{}={}", x.key, x.value);
+    }
+    out
 }
 
 /// Colours and themes as you'd pick them by eye: a palette's choices each with its two colours beside it, your own
@@ -677,6 +787,102 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("note", "", "The Chat Dock can split by stream (its settings, Split by Stream), a column for you and one for each guest, and its send-to list offers each account. The bot answers commands in the chat they came from. Session Stats shows your numbers; the guests' follow in a later update.", "", "", ""));
             }
             v }),
+        "tiktok" => ("TikTok (WIP)".into(), vec![
+            f("toggle", "ttOn", "Read your TikTok LIVE chat", "TikTok chat shows in your Chat Dock and the Multichat Overlay, its commands start your actions, and gifts and follows become alerts.", if on(cur, "ttOn", false) { "true" } else { "false" }, ""),
+            f("text", "ttUser", "Your TikTok name", "Your @name, like @yourname, or your profile's link. OmniPulse connects once you're live.", s(cur, "ttUser"), "@yourname"),
+            f("note", "", "Still being built (WIP). No sign-in needed: it reads your LIVE's chat by your name. TikTok has no official way for apps to read chat, so this can miss messages, and it can stop working when TikTok changes something. It's read only, so the Suite doesn't post replies in TikTok's chat.", "", "", ""),
+        ]),
+        "lights" => ("Lights (WIP)".into(), {
+            let st = lights_now();
+            let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+            let mut v = vec![
+                f("note", "", "Your actions can change your lights: a colour, a flash or a pulse for a gifted sub, a raid, or anything else. Link your lights here. Then add a Set the Lights step to an action (Actions, then Add a Step > Lights). OmniPulse reaches them on your home network. Still being built (WIP).", "", "", ""),
+                f("note", "", "Don't have Hue, Govee or Nanoleaf? Most low-cost Wi-Fi bulbs and strips are Smart Life (Tuya) lights, whatever the brand on the box. Home Assistant, at the bottom, reaches most of the rest.", "", "", ""),
+                f("head", "", "Philips Hue (WIP)", "", "", ""),
+            ];
+            match &st.hue {
+                Some(h) => {
+                    v.push(f("status", "", &format!("Linked to your Hue Bridge: {}{}.", count(h.lights.len(), "light", "lights"), if h.rooms.is_empty() { String::new() } else { format!(" in {}", count(h.rooms.len(), "room", "rooms")) }), "ok", "", ""));
+                    v.push(f("buttons", "", "", "Look for New Lights also picks up lights and rooms you've renamed in the Hue app.", "", "lights:hue:refresh=Look for New Lights|lights:hue:forget=Unlink"));
+                }
+                None => {
+                    v.push(step(1, "Click Find My Bridge. You need a Hue Bridge on your home network: bulbs set up over Bluetooth alone can't be reached.", "", "", ""));
+                    v.push(step(2, "Press the round button on top of the bridge.", "", "", ""));
+                    v.push(step(3, "Click Link. You have 30 seconds from when you press the button.", "", "", ""));
+                    v.push(f("text", "hueAddress", "Bridge Address", "Find My Bridge fills this in. Or type it: the Hue app shows it under Settings > My Hue System, then your bridge.", s(cur, "hueAddress"), "192.168.1.20"));
+                    v.push(f("buttons", "", "", "", "", "lights:hue:find=Find My Bridge|lights:hue:link=Link"));
+                }
+            }
+            v.push(f("head", "", "Govee (WIP)", "", "", ""));
+            if !st.govee.is_empty() { v.push(f("status", "", &format!("{} found.", count(st.govee.len(), "Govee light", "Govee lights")), "ok", "", "")); }
+            v.push(step(1, "In the Govee Home app, open a light, tap the gear, and switch on LAN Control. Do this for each light. A light with no LAN Control switch can't be reached.", "", "", ""));
+            v.push(step(2, "Click Find My Govee Lights.", "", "", ""));
+            v.push(f("buttons", "", "", "A Govee light is listed by its model and the end of its ID. Use Try Them below to see which is which.", "", if st.govee.is_empty() { "lights:govee:find=Find My Govee Lights" } else { "lights:govee:find=Find My Govee Lights|lights:govee:forget=Forget Them" }));
+            v.push(f("head", "", "Nanoleaf (WIP)", "", "", ""));
+            if !st.nanoleaf.is_empty() { v.push(f("status", "", &format!("Linked: {}.", st.nanoleaf.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")), "ok", "", "")); }
+            v.push(step(1, "Click Find My Nanoleaf. This works for panels with their own controller (Light Panels, Canvas, Shapes, Elements, Lines). Bulbs and strips that only pair over Bluetooth or Thread can't be reached.", "", "", ""));
+            v.push(step(2, "On the controller, hold the power button for 5 to 7 seconds, until its light starts flashing.", "", "", ""));
+            v.push(step(3, "Click Link. You have 30 seconds.", "", "", ""));
+            v.push(f("text", "nanoAddress", "Panels' Address", "Find My Nanoleaf fills this in. Or type it: the Nanoleaf app shows it in the device's settings, as its IP address.", s(cur, "nanoAddress"), "192.168.1.30"));
+            v.push(f("buttons", "", "", "", "", if st.nanoleaf.is_empty() { "lights:nano:find=Find My Nanoleaf|lights:nano:link=Link" } else { "lights:nano:find=Find My Nanoleaf|lights:nano:link=Link|lights:nano:forget=Unlink" }));
+            v.push(f("head", "", "Smart Life and Tuya (WIP)", "", "", ""));
+            let ready = omnipulse_core::lights::counts(&st).4;
+            let waiting = st.tuya.len() - ready.min(st.tuya.len());
+            if ready > 0 { v.push(f("status", "", &format!("{} linked.", count(ready, "Smart Life light", "Smart Life lights")), "ok", "", "")); }
+            if waiting > 0 { v.push(f("status", "", &format!("{} found on your home network yet. Switch {} on at the wall, then click Look for Them Again.", if waiting == 1 { "1 more device hasn't been".to_string() } else { format!("{waiting} more devices haven't been") }, if waiting == 1 { "it" } else { "them" }), "", "warn", "")); }
+            if !st.tuya.is_empty() { v.push(f("buttons", "", "", "Look for Them Again finds lights that were switched off, or that have moved on your home network.", "", "lights:tuya:refresh=Look for Them Again|lights:tuya:forget=Forget Them")); }
+            match if cfg!(test) { None } else { omnipulse_core::lights_tuya::qr_waiting() } {
+                Some(code) => {
+                    v.push(step(1, "Open the Smart Life app on your phone. Tap the scan icon at the top right (or +, then Scan) and scan this code.", "", "", ""));
+                    v.push(f("qr", "", "", "", &code, ""));
+                    v.push(step(2, "Tap Confirm on your phone. Then click I've Scanned It.", "", "", ""));
+                    v.push(f("buttons", "", "", "Your lights need to be switched on at the wall. OmniPulse listens for them for about 10 seconds.", "", "lights:tuya:done=I've Scanned It|lights:tuya:cancel=Cancel"));
+                }
+                None => {
+                    v.push(f("note", "", "For lights you set up in the Smart Life or Tuya Smart app. You sign in once, with a QR code. OmniPulse reads each light's own key, signs out again, and from then on talks to your lights on your home network. It's the same sign-in Home Assistant uses.", "", "", ""));
+                    v.push(step(1, "In the Smart Life app, tap Me, then the gear at the top right, then Account and Security. Your User Code is on that page.", "", "", ""));
+                    v.push(step(2, "Type your User Code below. Then click Show My QR Code.", "", "", ""));
+                    v.push(f("text", "tuyaCode", "User Code", "Capital and small letters matter.", s(cur, "tuyaCode"), "Type your User Code here"));
+                    v.push(f("buttons", "", "", if st.tuya.is_empty() { "" } else { "Added a light in the Smart Life app? Sign in again to link it." }, "", "lights:tuya:qr=Show My QR Code"));
+                    v.push(f("note", "", "Another way, if the QR code ever stops working: make a free account at iot.tuya.com, create a cloud project, and link your Smart Life app to it (Devices, then Link Tuya App Account). Then paste the project's Access ID and Access Secret here. OmniPulse uses them once and doesn't keep them.", "", "", ""));
+                    v.push(f("text", "tuyaId", "Access ID", "", s(cur, "tuyaId"), "From your project's Overview"));
+                    v.push(f("password", "tuyaSecret", "Access Secret", "", s(cur, "tuyaSecret"), "From your project's Overview"));
+                    v.push(f("buttons", "", "", "", "", "lights:tuya:dev=Find My Lights With These"));
+                }
+            }
+            v.push(f("head", "", "Home Assistant (WIP)", "", "", ""));
+            match &st.ha {
+                Some(a) => {
+                    v.push(f("status", "", &format!("Linked to Home Assistant: {}.", count(a.lights.len(), "light", "lights")), "ok", "", ""));
+                    v.push(f("buttons", "", "", "Look for New Lights also picks up lights you've renamed in Home Assistant.", "", "lights:ha:refresh=Look for New Lights|lights:ha:forget=Unlink"));
+                }
+                None => {
+                    v.push(f("note", "", "Home Assistant is a free program you run at home. It reaches most lights, including ones that otherwise only work through their maker's app (Kasa, Wyze and more).", "", "", ""));
+                    v.push(step(1, "In Home Assistant, click your name (bottom left) and open the Security tab. Under Long-Lived Access Tokens, click Create Token. Copy the token.", "", "", ""));
+                    v.push(step(2, "Paste the token below, with Home Assistant's address. Then click Link.", "", "", ""));
+                    v.push(f("text", "haAddress", "Address", "Where you open Home Assistant in your browser.", s(cur, "haAddress"), "homeassistant.local:8123"));
+                    v.push(f("password", "haToken", "Token", "", s(cur, "haToken"), "Paste the token here"));
+                    v.push(f("buttons", "", "", "", "", "lights:ha:link=Link"));
+                }
+            }
+            v.push(f("head", "", "Try Them", "", "", ""));
+            let names = omnipulse_core::lights::names(&st);
+            if names.is_empty() { v.push(f("note", "", "Nothing's linked yet. Once a light is, you can try it here.", "", "", "")); }
+            else {
+                v.push(f("note", "", "Each one flashes green for 3 seconds, then goes back to how it was.", "", "", ""));
+                // (a few to a row, by how wide their names are, so a row never runs off the page)
+                let (mut row, mut wide) = (Vec::new(), 0usize);
+                for (i, n) in names.iter().enumerate().take(60) {
+                    let w = n.chars().count() * 8 + 46;
+                    if !row.is_empty() && wide + w > 700 { v.push(f("buttons", "", "", "", "", &row.join("|"))); row.clear(); wide = 0; }
+                    row.push(format!("lights:try:{i}={}", n.replace(['|', '='], " ")));
+                    wide += w;
+                }
+                if !row.is_empty() { v.push(f("buttons", "", "", "", "", &row.join("|"))); }
+            }
+            v.push(f("head", "", "Other Lights", "", "", ""));
+            v.push(f("note", "", "Lights that only work through Google Home, Alexa or their maker's own app can't be reached directly yet. If yours were set up in the Smart Life or Tuya Smart app, use Smart Life and Tuya above. Home Assistant can reach most others.", "", "", ""));
+            v }),
         "obs" => ("OBS".into(), vec![
             f("toggle", "obsOn", "Connect to OBS", "Your actions can switch scenes, show or hide sources, and more.", if on(cur, "obsOn", false) { "true" } else { "false" }, ""),
             step(1, "In OBS, open Tools, then WebSocket Server Settings. Tick Enable WebSocket server.", "", "", ""),
@@ -734,7 +940,11 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             // (each frame, to pick it here as well as on the picture)
             if !frames.is_empty() {
                 let opts = frames.iter().enumerate().map(|(i, fr)| { let l = fr["label"].as_str().filter(|l| !l.is_empty()).map(|l| format!(": {l}")).unwrap_or_default(); format!("{i}=Frame {}{}", i + 1, l.replace(['|', '='], " ")) }).collect::<Vec<_>>().join("|");
-                v.push(f("chips", "hudPick", "Your frames", "Click one here or on the screenshot to change it.", &sel.to_string(), &opts));
+                v.push(f("chips", "hudPick", "Your Frames", "Click one here or on the screenshot to change it.", &sel.to_string(), &opts));
+            }
+            // (the picked one taken away from right here too, not only from the end of its settings)
+            if usize::try_from(sel).ok().is_some_and(|i| i < frames.len()) {
+                v.push(f("buttons", "", "", "", "", &format!("hud:del=Take Frame {} Away|hud:none=Done With It", sel + 1)));
             }
             if let Some(fr) = usize::try_from(sel).ok().and_then(|i| frames.get(i)) {
                 let g = |k: &str, d: &str| fr[k].as_str().map(String::from).unwrap_or_else(|| d.to_string());
@@ -752,11 +962,11 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("head", "", &format!("Frame {}: Where It Is", sel + 1), "", "", ""));
                 v.push(f("buttons", "", "", "Move it a pixel at a time. On the screenshot, the arrow keys do the same (with Shift, 10 at a time).", "", "hudn:left=← Left|hudn:right=→ Right|hudn:up=↑ Up|hudn:down=↓ Down"));
                 v.push(f("buttons", "", "", "Make it bigger or smaller, from its middle.", "", "hudn:wider=Wider|hudn:narrower=Narrower|hudn:taller=Taller|hudn:shorter=Shorter"));
-                v.push(f("buttons", "", "", "Fit It Again wraps it round the part inside it again, after you've moved it. Same Look for All gives every frame this one's style, animation and line.", "", "hud:snap=Fit It Again|hud:same=Same Look for All|hud:del=Take It Away|hud:none=Done"));
+                v.push(f("buttons", "", "", "Fit It Again wraps it round the part inside it again, after you've moved it. Same Look for All gives every frame this one's style, animation and line.", "", "hud:snap=Fit It Again|hud:same=Same Look for All"));
             }
             v.push(f("head", "", "Look", "", "", ""));
             v.push(f("chips", "suiteColors", "Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
-            v.push(f("head", "", "In OBS", "", "", ""));
+            v.push(f("head", "", "In Your Streaming Software", "", "", ""));
             v.push(addr("/hud", "Add it as a Browser source the size of your canvas, above your game. It lines up while the game runs at the screenshot's resolution and HUD scale; if you change either, take a new screenshot."));
             v.push(f("link", "", "Paste a new screenshot", "Your frames stay; move them if the HUD's moved.", "", "hud:paste"));
             v.push(f("link", "", "Choose a new screenshot", "", "", "hud:shot"));
@@ -845,8 +1055,8 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             match at {
                 // (1: the frame; where it goes is OBS's to say, as any source's)
                 0 => {
-                    v.push(f("note", "", "This is the frame that goes round your camera. You place it in OBS, where you can move and resize it like any source.", "", "", ""));
-                    v.push(f("chips", "camRatio", "Your Camera's Shape", "Pick the shape your camera has in OBS, so the frame fits it.", &or("camRatio", "wide"), &CAM_RATIOS.iter().map(|r| format!("{}={}", r.0, r.1)).collect::<Vec<_>>().join("|")));
+                    v.push(f("note", "", "This is the frame that goes round your camera. You place it in your streaming software, where you can move and resize it like any source.", "", "", ""));
+                    v.push(f("chips", "camRatio", "Your Camera's Shape", "Pick the shape your camera has on stream, so the frame fits it.", &or("camRatio", "wide"), &CAM_RATIOS.iter().map(|r| format!("{}={}", r.0, r.1)).collect::<Vec<_>>().join("|")));
                     v.push(f("chips", "camShape", "Frame Shape", "", &or("camShape", "rounded"), "rounded=Rounded|square=Square|circle=Circle|hex=Hexagon|arch=Arch"));
                     v.push(f("chips", "camBorder", "Border", "", &or("camBorder", "glow"), "thin=Thin|thick=Thick|double=Double|glow=Glow|neon=Neon Tube|gradient=Gradient|duo=Two-Tone|brackets=Corner Brackets|edge=Edge Light|dashed=Dashed|dotted=Dotted|comic=Comic|glass=Glass"));
                     v.push(f("chips", "camThick", "Line", "How heavy the border is.", &or("camThick", "normal"), "thin=Thin|normal=Normal|thick=Thick|heavy=Heavy"));
@@ -863,7 +1073,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                     if !a.overlaps.is_empty() {
                         let mut said: Vec<String> = a.overlaps.iter().filter(|(_, y)| !y.is_empty()).map(|(x, y)| format!("{x} is over {y}")).collect();
                         said.dedup();
-                        if !said.is_empty() { v.push(f("status", "", &format!("{}. Move one somewhere else, or make it smaller.", names(&said)), "warn", "", "")); }
+                        if !said.is_empty() { v.push(f("status", "", &format!("{}. Move one somewhere else, or make it smaller.", names(&said)), "", "warn", "")); }
                     }
                     v.push(f("note", "", "Switch on what you'd like round your camera. Then click where it goes on its little picture of your camera, and pick a size. The live ones (Alerts, Chat and the rest) are your widgets, as you've set them up on their own pages.", "", "", ""));
                     for (id, name, dflt, place, size) in CAM_PARTS {
@@ -891,14 +1101,14 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 _ => {
                     let (w, h) = (a.w.round() as i64, a.h.round() as i64);
                     let url = addr("/cam/main", "").value;
-                    v.push(f("note", "", "Add it to OBS once. After that, what you change here shows there by itself.", "", "", ""));
-                    v.push(step(1, "In OBS, click + under Sources and choose Browser. Give it a name, like Webcam Overlay.", "", "", ""));
+                    v.push(f("note", "", "Add it to your streaming software once. After that, what you change here shows there by itself.", "", "", ""));
+                    v.push(step(1, "In your streaming software, add a Browser source. Give it a name, like Webcam Overlay.", "", "", ""));
                     v.push(step(2, &format!("Paste this address. Set Width to {w} and Height to {h}, then click OK."), &url, "", ""));
                     v.push(step(3, "Drag it to where you want your camera. Resize it by its corners, like any source.", "", "", ""));
-                    v.push(step(4, "Put your camera under it in the Sources list. Drag your camera's corners until it fills the frame. To trim a side, hold Alt while you drag it.", "", "", ""));
+                    v.push(step(4, "Put your camera under it in your list of sources. Drag your camera's corners until it fills the frame. To trim a side, most streaming software lets you hold Alt while you drag it.", "", "", ""));
                     v.push(step(5, "To move the two together later, click one, hold Ctrl and click the other, then drag.", "", "", ""));
                     v.push(f("status", "", &format!("The overlay is {w} × {h} with the parts you have on now. If you add or take away parts, come back for the new size and set it in the source's Properties. Until you do, it shrinks to fit."), "ok", "", ""));
-                    v.push(f("link", "", "See It in a Window", "The real overlay, moving as it will in OBS.", "", "realprev:cam"));
+                    v.push(f("link", "", "See It in a Window", "The real overlay, moving as it will on stream.", "", "realprev:cam"));
                 }
             }
             let last = CAM_STEPS.len() - 1;
@@ -1078,7 +1288,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             f("number", "raidMin", "Smallest raid", "Raids with fewer viewers than this aren't remembered for a shoutout.", &n(cur, "raidMin"), "1"),
             f("number", "raidSecs", "Shown for (seconds)", "Longer if their clip is.", &n(cur, "raidSecs"), "20"),
             f("toggle", "raidChat", "Shout out in chat too", "Said when you show the shoutout.", if on(cur, "raidChat", true) { "true" } else { "false" }, ""),
-            f("text", "raidMessage", "Shoutout message", "{user} is the raider, {login} their channel name, {viewers} how many came.", s(cur, "raidMessage"), "Thanks for the raid, {user}!"),
+            f("text", "raidMessage", "Shoutout message", "{user} is the raider, {viewers} how many came.", s(cur, "raidMessage"), "Thanks for the raid, {user}!"),
             f("toggle", "raidClip", "Play one of their clips", "A random clip of theirs from the last 60 days (Twitch only).", if on(cur, "raidClip", false) { "true" } else { "false" }, ""),
             f("link", "", "Show shoutout", "Your latest raider, now.", "", "call:suiteShoutout"),
             f("link", "", "Try it", "A pretend raider, to see how it looks.", "", "call:suiteTest:raid"),
@@ -1089,16 +1299,29 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let mut v = vec![
                 f("head", "", "Auto-Ban", "", "", ""),
                 f("toggle", "abOn", "Take down spam at once", "A message with one of the terms below is deleted, and its sender dealt with as you choose. You and your moderators are never affected.", if on(cur, "abOn", false) { "true" } else { "false" }, ""),
-                f("text", "abTerms", "Your terms", "With | between them, like: buy free views | stream.ai. Shorter catches more: the address alone catches every message with it.", s(cur, "abTerms"), ""),
+                {
+                    // (each term on a row of its own, its reason (if it has one of its own) beside it: the reasons as a
+                    // list in extra, in the terms' order)
+                    let reasons = ab_reasons(s(cur, "abReasons"));
+                    let own: Vec<String> = ab_terms(s(cur, "abTerms")).iter().map(|t| reasons.get(&t.to_lowercase()).cloned().unwrap_or_default()).collect();
+                    let mut t = f("terms", "abTerms", "Your Terms", "Type a word, a phrase or an address, then press Enter. Shorter catches more: an address alone catches every message with it. Click a term's × to take it off the list, or its cog to give it a ban reason of its own.", s(cur, "abTerms"), &serde_json::json!(own).to_string());
+                    t.n = AB_OPEN.with(|c| c.get());
+                    t
+                },
                 f("toggle", "abPack", "Common spam too", "Phrases viewer-bot and follower sellers use, like buy followers and best viewers on.", if on(cur, "abPack", true) { "true" } else { "false" }, ""),
                 f("toggle", "abLoose", "Match loosely", "Capitals, spaces, dots and symbols don't count, nor numbers for letters, so stream . ai and STR3AM.ai are both caught.", if on(cur, "abLoose", true) { "true" } else { "false" }, ""),
                 f("chips", "abDo", "What happens", "", what, "ban=Ban|timeout=Time Out|delete=Delete the Message"),
             ];
             if what == "timeout" { v.push(f("number", "abSecs", "Time-out length (seconds)", "600 is 10 minutes.", &n(cur, "abSecs"), "600")); }
-            if what != "delete" { v.push(f("text", "abReason", "Reason", "Shown to them, and in your ban list.", s(cur, "abReason"), "Spam (auto-ban)")); }
+            if what != "delete" { v.push(f("text", "abReason", "Reason", "Shown to them, and in your ban list. A term with a reason of its own (its cog) uses that one.", s(cur, "abReason"), "Spam (auto-ban)")); }
+            let spare = s(cur, "abSpare");
             v.extend([
-                f("chips", "abSpare", "Never affects", "You and your moderators always. VIPs and subscribers too, if you choose.", if s(cur, "abSpare").is_empty() { "mods" } else { s(cur, "abSpare") }, "mods=Moderators|vips=VIPs Too|subs=Subscribers Too"),
-                f("toggle", "abFirstOnly", "First-time chatters only", "Most spam is someone's first message. With this on, regulars are never checked.", if on(cur, "abFirstOnly", false) { "true" } else { "false" }, ""),
+                // (who's left alone: a switch each, not one choice out of three that read as if each included the last)
+                f("head", "", "Who It Never Affects", "", "", ""),
+                f("note", "", "You and your moderators are never checked. Switch on anyone else you'd like left alone.", "", "", ""),
+                f("toggle", "abSpare_vips", "Your VIPs", "A VIP's messages are never checked.", if spare.contains("vips") { "true" } else { "false" }, ""),
+                f("toggle", "abSpare_subs", "Your Subscribers", "A subscriber's messages are never checked.", if spare.contains("subs") { "true" } else { "false" }, ""),
+                f("toggle", "abFirstOnly", "Anyone Who's Chatted Before", "Only someone's first message is checked. Most spam is a first message, so your regulars are left alone.", if on(cur, "abFirstOnly", false) { "true" } else { "false" }, ""),
                 f("note", "", "Each one taken down is said in your Chat Dock with the term that caught it, and kept in the Activity Feed.", "", "", ""),
                 f("head", "", "Other rules", "", "", ""),
                 f("note", "", "Links, too many capitals or emotes, too long, or words of your own: make an action with A Rule Broken (in Chat), then choose what happens, like deleting the message or a time-out.", "", "", ""),
@@ -1111,7 +1334,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let mode = if s(cur, "hypeMode").is_empty() { "train" } else { s(cur, "hypeMode") };
             let train = mode == "train";
             let mut v = vec![
-                f("suiteprev", "", mode, "", "hype", &theme_of(cur)),
+                f("suiteprev", &hype_try_key(train && on(cur, "hypeSpecial", true)), mode, "", "hype", &theme_of(cur)),
                 theme_field(cur),
                 f("link", "", "Try it", if train { "Starts a test train." } else { "Adds a level's worth of hype." }, "", "call:suiteTest:hype"),
                 f("chips", "hypeMode", "It works as", if train { "A hype train for every platform at once: subs, gifts, bits, Kicks, donations and Super Chats from Twitch, Kick and YouTube all keep it going. Twitch's own hype train starts it too." } else { "A meter that's always there: chat, follows, subs, bits, donations and raids fill it, and it cools slowly while things are quiet." }, mode, "train=A Hype Train|meter=An Always-On Meter"),
@@ -1129,17 +1352,96 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             }
             v.push(f("toggle", "hypeRace", "Platforms race", if train { "With hype from more than one of Twitch, Kick and YouTube, each gets a lane and its own train, racing the others." } else { "With hype from more than one of Twitch, Kick and YouTube, they fight over the meter: two pull it like a tug of war, three take squares from each other." }, if on(cur, "hypeRace", true) { "true" } else { "false" }, ""));
             v.push(f("text", "hypeLabel", "Title", "Shown on the meter.", s(cur, "hypeLabel"), if train { "Hype Train" } else { "Hype" }));
+            if train {
+                v.push(f("head", "", "Special Trains", "", "", ""));
+                v.push(f("toggle", "hypeSpecial", "Give Them Their Own Look", "Twitch sometimes starts a special train: a Golden Kappa Train, a Treasure Train or a Mythic Train. The widget takes that train's colours and names it in its title. A train shared with other channels gets a Shared tag, and one that passes your best level gets a New Record tag. A kind Twitch adds later is named and lit up too.", if on(cur, "hypeSpecial", true) { "true" } else { "false" }, ""));
+                if on(cur, "hypeSpecial", true) {
+                    v.push(f("buttons", "", "", "", "", "call:suiteTest:hypegold=Try Golden Kappa|call:suiteTest:hypetreasure=Try Treasure|call:suiteTest:hypemythic=Try Mythic"));
+                    v.push(f("buttons", "", "", "Only Twitch starts these for real. Click one to see how it looks on the preview and on your stream. Try It, at the top, goes back to a regular train.", "", "call:suiteTest:hypeshared=Try Shared|call:suiteTest:hyperecord=Try a Record"));
+                }
+            }
             v.push(f("head", "", "In chat", "", "", ""));
             v.push(f("toggle", "hypeChat", "Say it in chat", if train { "When a train starts, at each level, and when it ends." } else { "At each level." }, if on(cur, "hypeChat", true) { "true" } else { "false" }, ""));
             if on(cur, "hypeChat", true) {
                 if train { v.push(f("text", "hypeStartMessage", "When it starts", "", s(cur, "hypeStartMessage"), "🚂 A hype train's started! Subs, bits, Kicks and donations on any platform keep it going.")); }
+                if train && on(cur, "hypeSpecial", true) { v.push(f("text", "hypeSpecialMessage", "When a special one starts", "{kind} is its name, like Golden Kappa.", s(cur, "hypeSpecialMessage"), "✨ A {kind} Train's started! Keep it going.")); }
                 v.push(f("text", "hypeMessage", "Each level", "{level} is the level reached.", s(cur, "hypeMessage"), "Hype level {level}! 🔥"));
                 if train { v.push(f("text", "hypeEndMessage", "When it ends", "{level} is the level it got to, {top} who gave the most.", s(cur, "hypeEndMessage"), "The hype train ended at level {level}. Thank you!{top}")); }
             }
-            v.push(f("note", "", "Actions can run on these: Fun > A Hype Level Reached, A Hype Train Starting and A Hype Train Ending.", "", "", ""));
+            v.push(f("note", "", "Actions can run on these: Fun > A Hype Level Reached, A Hype Train Starting and A Hype Train Ending. In A Hype Train Starting, %message% is a special train's name.", "", "", ""));
             v.push(addr("/hype", "About 1040 × 260."));
             v
         }),
+        "games" => ("Games".into(), {
+            let yes = |k: &str| if on(cur, k, true) { "true" } else { "false" };
+            let mut v = vec![
+                f("suiteprev", "", "", "", "games", &theme_of(cur)),
+                f("head", "", "Chat Games on Stream", "", "", ""),
+                f("note", "", "Games your chat plays by typing, shown on your stream. Start a break when you step away and they run one after another until you stop it. The first right answer wins a round. In Longest Word and the Numbers Game, the best try wins when time runs out.", "", "", ""),
+                f("buttons", "", "", "A break keeps going until you stop it.", "", "call:suiteTest:gamesbreak=Start a Break|call:suiteTest:gamesstop=Stop the Break"),
+                addr("/games", "About 1040 × 600. One source for every game and the wheel. It only shows while a game's on."),
+                f("head", "", "Which Game Is Next", "", "", ""),
+                f("chips", "gamesOrder", "The Order", "Shuffled plays every game once before any comes round again.", if s(cur, "gamesOrder") == "turn" { "turn" } else { "shuffle" }, "shuffle=Shuffled|turn=In Turn"),
+                f("toggle", "gamesWheel", "Spin a Wheel for the Next Game", "Before each shuffled round, a wheel of your games spins and lands on the next one.", yes("gamesWheel"), "call:suiteTest:gameswheel=Try"),
+                f("head", "", "The Games", "", "", ""),
+                f("note", "", "Switch on the ones you want. Try plays one round: type in your own chat to play it.", "", "", ""),
+                f("toggle", "gamesUnscramble", "Unscramble", "A word with its letters mixed up. Halfway through, its first letter is given.", yes("gamesUnscramble"), "call:suiteTest:gamesunscramble=Try"),
+                f("toggle", "gamesLetters", "Longest Word", "Nine letters. The longest real word made from them wins. Words are checked with a free online dictionary: only the word is sent, never who typed it.", yes("gamesLetters"), "call:suiteTest:gamesletters=Try"),
+                f("toggle", "gamesMissing", "Missing Letters", "A hidden word. Chat finds it a letter at a time, with six misses to spare.", yes("gamesMissing"), "call:suiteTest:gamesmissing=Try"),
+                f("toggle", "gamesVowels", "Missing Vowels", "A word with its vowels taken out. Halfway through, one is put back.", yes("gamesVowels"), "call:suiteTest:gamesvowels=Try"),
+                f("toggle", "gamesType", "Typing Race", "Three words to type exactly. They're only on stream, never in chat.", yes("gamesType"), "call:suiteTest:gamestype=Try"),
+                f("toggle", "gamesNumbers", "Numbers Game", "Six numbers and a target. Chat types a sum like (100 + 4) x 7 - 3, using each number once at most.", yes("gamesNumbers"), "call:suiteTest:gamesnumbers=Try"),
+                f("toggle", "gamesMaths", "Quick Maths", "A sum to work out.", yes("gamesMaths"), "call:suiteTest:gamesmaths=Try"),
+                f("toggle", "gamesNext", "What Comes Next", "Five numbers that follow a rule. Chat types the sixth.", yes("gamesNext"), "call:suiteTest:gamesnext=Try"),
+                f("toggle", "gamesHilo", "Higher or Lower", "A hidden number from 1 to 100. Each guess narrows where it can be.", yes("gamesHilo"), "call:suiteTest:gameshilo=Try"),
+                f("toggle", "gamesCount", "Quick Count", "Circles, squares and triangles. Chat counts one kind. One guess each.", yes("gamesCount"), "call:suiteTest:gamescount=Try"),
+                f("toggle", "gamesTrivia", "Trivia", "A question and four answers on stream, from the Open Trivia Database. One guess each. Halfway through, two wrong answers go. It needs the internet.", yes("gamesTrivia"), "call:suiteTest:gamestrivia=Try"),
+                f("chips", "gamesTriviaLevel", "Trivia Questions", "How hard they are.", match s(cur, "gamesTriviaLevel") { "easy" => "easy", "medium" => "medium", "hard" => "hard", _ => "any" }, "any=Any|easy=Easy|medium=Medium|hard=Hard"),
+                f("head", "", "Rounds and Prizes", "", "", ""),
+                f("number", "gamesSecs", "A round lasts", "Seconds.", &n(cur, "gamesSecs"), "45"),
+                f("number", "gamesGap", "Between rounds", "Seconds. The break's wins show meanwhile.", &n(cur, "gamesGap"), "15"),
+                f("number", "gamesPrize", "Points for a win", "Given when Points and Ranks is on. 0 for none.", &n(cur, "gamesPrize"), "25"),
+                f("text", "gamesCommand", "Break command", "For you and your mods. It starts a break, or stops the one running.", s(cur, "gamesCommand"), "!break"),
+                f("text", "gamesWords", "Your own words", "For Unscramble, added to the words it has: your in-jokes, the games you play. Commas between, letters only, 4 to 12 long.", s(cur, "gamesWords"), "speedrun, checkpoint"),
+                f("toggle", "gamesChat", "Say rounds in chat", "One message when a round starts and one when it ends.", yes("gamesChat"), ""),
+                f("note", "", "Actions can run on a win: Fun > A Chat Game Won. In it, %user% is the winner and %message% is the game.", "", "", ""),
+                f("head", "", "Games on Points", "", "", ""),
+                f("note", "", "Viewers bet the points they've earned. Switch a game on and it makes its own action, with its command. Switch it off and the action is kept, switched off, with what you set.", "", "", ""),
+            ];
+            if !on(cur, "pointsOn", false) { v.push(f("status", "", "These need Points and Ranks switched on (Suite > Points and Ranks).", "", "warn", "")); }
+            let actions = pgames_actions();
+            for (kind, name, note) in PGAMES {
+                let at = pgame_at(&actions, kind);
+                let live = at.is_some_and(|i| actions[i]["on"].as_bool() != Some(false));
+                v.push(f("toggle", &format!("pg_{kind}"), name, note, if live { "true" } else { "false" }, ""));
+                let (Some(i), true) = (at, live) else { continue };
+                v.push(f("text", &format!("pgc_{kind}"), &format!("{name}: command"), "", actions[i]["trigger"]["command"].as_str().unwrap_or(""), ""));
+                let step = actions[i]["steps"].as_array().and_then(|st| st.iter().find(|x| x["type"] == *kind)).cloned().unwrap_or(Value::Null);
+                for fl in crate::flows::kind_of(crate::flows::STEPS, kind).map(|k| k.fields).unwrap_or(&[]).iter().filter(|fl| fl.kind == "number") {
+                    let val = match &step[fl.key] {
+                        Value::Number(x) => num_text(x),
+                        Value::String(x) => x.clone(),
+                        _ => String::new(),
+                    };
+                    v.push(f("number", &format!("pgf_{kind}_{}", fl.key), &format!("{name}: {}", fl.label.to_lowercase()), fl.note, &val, fl.default));
+                }
+            }
+            v.push(f("link", "", "Open Actions", "Each game's messages, cooldowns and who can use it are in its action.", "", "actions"));
+            v.push(theme_field(cur));
+            v
+        }),
+        "answers" => ("Quick Answers".into(), vec![
+            f("suiteprev", &qa_list(s(cur, "qaList")).first().map(|a| a.1.replace("{user}", "PixelPanda").replace("{song}", "A Song You Love by Your Favourite Artist")).unwrap_or_default(), "", "", "answers", &theme_of(cur)),
+            theme_field(cur),
+            f("note", "", "A pop-up on your stream that answers a viewer by name. When a message has the words you list, it shows @their name and your answer. It never hides or skips a message: your chat stays as it is.", "", "", ""),
+            f("note", "", "When Chat Says: the words to listen for, with a comma between each way of asking. A message matches when it has all the words of one of them, in any order, so \u{201c}how request\u{201d} matches \u{201c}how do I request a song?\u{201d}. In the answer, {user} is their name and {song} is what's playing.", "", "", ""),
+            f("answers", "qaList", "Your Answers", "", if s(cur, "qaList").trim().is_empty() { QA_DEFAULT } else { s(cur, "qaList") }, ""),
+            f("number", "qaSecs", "How long it shows", "Seconds. If more are waiting, each takes its turn.", &n(cur, "qaSecs"), "10"),
+            f("number", "qaCool", "Before the same answer again", "Seconds. So a busy chat doesn't get the same pop-up over and over.", &n(cur, "qaCool"), "30"),
+            f("toggle", "qaChat", "Answer in chat too", "The same words, sent as a reply to them.", if on(cur, "qaChat", false) { "true" } else { "false" }, ""),
+            addr("/answers", "About 1040 × 400. It only shows while it's answering someone."),
+            f("link", "", "Try it", "Your first answer, to you.", "", "call:suiteTest:answers"),
+        ]),
         "voteskip" => ("Vote Skip".into(), vec![
             f("suiteprev", "", "", "", "voteskip", &theme_of(cur)),
             theme_field(cur),
@@ -1154,7 +1456,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             // its colours in its look)
             f("suiteprev", &wheel_slices(s(cur, "wheelPrizes")).iter().map(|(n, a)| format!("{}={a}", n.replace(['|', '='], " "))).collect::<Vec<_>>().join("|"), if s(cur, "wheelColors").is_empty() { "theme" } else { s(cur, "wheelColors") }, "", "wheel", &theme_of(cur)),
             theme_field(cur),
-            f("link", "", "Try it", "A free spin, to see it on the preview's widget in OBS.", "", "call:suiteTest:wheel"),
+            f("link", "", "Try it", "A free spin, to see it on the preview and on your stream.", "", "call:suiteTest:wheel"),
             f("chips", "wheelColors", "Colours", "", if s(cur, "wheelColors").is_empty() { "theme" } else { s(cur, "wheelColors") }, "theme=Your Colours|alternate=Two Colours|rainbow=Rainbow|pastel=Pastel"),
             f("chips", "wheelSecs", "How long it spins", "", if s(cur, "wheelSecs").is_empty() { "6" } else { s(cur, "wheelSecs") }, "3=3 s|6=6 s|9=9 s|12=12 s"),
             f("toggle", "wheelHide", "Only show it while it spins", "Hidden the rest of the time, and for a few seconds after it lands.", if on(cur, "wheelHide", false) { "true" } else { "false" }, ""),
@@ -1183,14 +1485,14 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let path = "/vis".to_string();
             let mut v = vec![
                 f("widgetlive", "", "", "", "vis", ""),
-                f("note", "", "The app's visualisers on stream, drawn by OBS. The GPU scenes are still being built, so they may change, and some may not look right yet.", "", "", ""),
-                addr(&path, "Add it as a Browser source the size of your canvas, like 1920 × 1080. What you pick below shows in OBS once you click Save. The app's own styles lay over your stream as they are; a GPU scene fills its source."),
+                f("note", "", "The app's visualisers on stream, drawn by your streaming software. The GPU scenes are still being built, so they may change, and some may not look right yet.", "", "", ""),
+                addr(&path, "Add it as a Browser source the size of your canvas, like 1920 × 1080. What you pick below shows on stream once you click Save. The app's own styles lay over your stream as they are; a GPU scene fills its source."),
                 f("chips", "visScene", "Style", "The app's own styles, drawn see-through so they lay straight over your stream.", &scene, "bars=Bars|mirror=Mirror|peaks=Peaks|blocks=Blocks|dots=Dots|wave=Wave|solid=Solid Wave|centre=Centre|halo=Halo"),
             ];
             let flat = !matches!(scene.as_str(), "smoke" | "swarm" | "ink");
             if flat {
                 let pal = if s(cur, "visColors").is_empty() { "accent" } else { s(cur, "visColors") };
-                v.push(f("chips", "visColors", "Colours", "Your Theme's means the two colours of your app theme (App & Look), never the album art's.", pal, "accent=Your Theme's|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
+                v.push(f("chips", "visColors", "Colours", "Your App Theme's means the two colours of OmniPulse's own theme (App & Look), never the album art's. Click a pair to use it, or Your Own to choose both colours yourself.", pal, "accent=Your App Theme's|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
                 if pal == "custom" {
                     v.push(f("text", "visC1", "First colour", "As hex, like #8e9bff.", s(cur, "visC1"), "#8e9bff"));
                     v.push(f("text", "visC2", "Second colour", "", s(cur, "visC2"), "#ff7ac8"));
@@ -1202,7 +1504,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("chips", "visScale", "Detail", "Lower draws it smaller and stretches it to fit, for less work on your graphics card.", &scale, "0.5=Low|0.75=Medium|1=Full"),
                 f("chips", "visFps", "Frame rate", "", &fps, "30=30 a second|60=60 a second"),
                 f("toggle", "visOffset", "Keep in time with OmniPulse Offset", "Holds it back by the Offset's delay, so it lands with what viewers hear. This only applies while OmniPulse Offset is on.", if on(cur, "visOffset", true) { "true" } else { "false" }, ""),
-                f("note", "", "It rests while nothing's playing, and the app only reads the music while OBS has it open.", "", "", ""),
+                f("note", "", "It rests while nothing's playing, and the app only reads the music while your streaming software has it open.", "", "", ""),
             ]);
             ("Visualiser".into(), v)
         }
@@ -1322,6 +1624,7 @@ pub fn steps(cur: &Map<String, Value>) -> Vec<(&'static str, String, String, boo
     let tw = s(cur, "login");
     let kk = s(cur, "kickLogin");
     let yt = on(cur, "ytOn", false) && !s(cur, "ytChannel").is_empty();
+    let tt = on(cur, "ttOn", false) && !s(cur, "ttUser").is_empty();
     // (the streaming apps connected, by name)
     let app = [("OBS", on(cur, "obsOn", false)), ("Meld Studio", on(cur, "meldOn", false)), ("Streamlabs Desktop", on(cur, "slobsOn", false) && !s(cur, "slobsToken").is_empty())].iter().filter(|x| x.1).map(|x| x.0).collect::<Vec<_>>().join(" and ");
     vec![
@@ -1330,6 +1633,7 @@ pub fn steps(cur: &Map<String, Value>) -> Vec<(&'static str, String, String, boo
         ("kick", "Kick".into(), if kk.is_empty() { "Optional. Connect your Kick chat too.".into() } else { format!("Signed in as {kk}") }, !kk.is_empty(), true),
         ("kickbot", "A bot account for Kick".into(), if s(cur, "kickBotLogin").is_empty() { "Optional. A second Kick account that posts the replies.".into() } else { format!("{} posts the replies", s(cur, "kickBotLogin")) }, !s(cur, "kickBotLogin").is_empty(), true),
         ("youtube", "YouTube".into(), if yt { format!("Reading {}'s live chat", s(cur, "ytChannel")) } else { "Optional. Read your YouTube live chat too. No sign-in needed.".into() }, yt, true),
+        ("tiktok", "TikTok (WIP)".into(), if tt { format!("Reading {}'s LIVE chat", s(cur, "ttUser")) } else { "Optional. Read your TikTok LIVE chat too. No sign-in needed.".into() }, tt, true),
         // (kept as "obs": what's skipped is remembered by it)
         ("obs", "Your streaming software".into(), if app.is_empty() { "Optional. OBS, Meld Studio or Streamlabs Desktop. Lets your actions change scenes and sources.".into() } else { format!("Connected to {app}.") }, !app.is_empty(), true),
         ("import", "Coming from another bot?".into(), if on(cur, "imported", false) { "Your commands and actions came across.".into() } else { "Optional. Bring your commands and actions from Streamer.bot or Mix It Up.".into() }, on(cur, "imported", false), true),
@@ -1349,6 +1653,7 @@ pub fn step_fields(id: &str, cur: &Map<String, Value>) -> Vec<Field> {
             v
         }
         "youtube" => sheet("youtube", cur).1,
+        "tiktok" => sheet("tiktok", cur).1,
         "obs" => sheet("software", cur).1,
         "import" => sheet("import", cur).1,
         "features" => vec![
@@ -1384,7 +1689,9 @@ pub fn tiles(cur: &Map<String, Value>, st: &Value, running: bool) -> Vec<(&'stat
         ("twitch", "Twitch".into(), light(!tw.is_empty(), "twitch"), if tw.is_empty() { "Not signed in".into() } else if up("twitch") { tw.to_string() } else { format!("{tw}: {}", wait.to_lowercase()) }, if s(cur, "botLogin").is_empty() { "No bot account".into() } else { format!("Bot: {}", s(cur, "botLogin")) }),
         ("kick", "Kick".into(), light(on(cur, "kickOn", false) && !kk.is_empty(), "kick"), if !on(cur, "kickOn", false) { "Off".into() } else if kk.is_empty() { "Not signed in".into() } else if up("kick") { kk.to_string() } else { format!("{kk}: {}", wait.to_lowercase()) }, if s(cur, "kickBotLogin").is_empty() { "No bot account".into() } else { format!("Bot: {}", s(cur, "kickBotLogin")) }),
         ("youtube", "YouTube".into(), light(on(cur, "ytOn", false) && !s(cur, "ytChannel").is_empty(), "youtube"), if !on(cur, "ytOn", false) { "Off".into() } else if s(cur, "ytChannel").is_empty() { "Needs your channel".into() } else if up("youtube") { "Reading your live chat".into() } else { "Waiting for you to go live".into() }, "Chat, Super Chats, members".into()),
+        ("tiktok", "TikTok (WIP)".into(), light(on(cur, "ttOn", false) && !s(cur, "ttUser").is_empty(), "tiktok"), if !on(cur, "ttOn", false) { "Off".into() } else if s(cur, "ttUser").is_empty() { "Needs your TikTok name".into() } else if up("tiktok") { "Reading your LIVE chat".into() } else { "Waiting for you to go live".into() }, "Chat, gifts, follows".into()),
         software(cur, st),
+        lights_tile(),
         tips(cur, st),
         shared(cur, st),
     ]
@@ -1417,6 +1724,17 @@ fn software(cur: &Map<String, Value>, st: &Value) -> (&'static str, String, &'st
     ("software", "Streaming Software".into(), if ok { "ok" } else { "warn" }, line, "Scenes, sources and more".into())
 }
 
+/// What's linked in Lights (nothing, in a test: a test doesn't read this PC's own)
+fn lights_now() -> omnipulse_core::lights::Store { if cfg!(test) { Default::default() } else { omnipulse_core::lights::store() } }
+
+/// Your lights, in one tile: how many are linked, by make
+fn lights_tile() -> (&'static str, String, &'static str, String, String) {
+    let (h, g, n, a, t) = omnipulse_core::lights::counts(&lights_now());
+    if h + g + n + a + t == 0 { return ("lights", "Lights (WIP)".into(), "off", "Not set up".into(), "Hue, Govee, Nanoleaf, Smart Life, Home Assistant".into()); }
+    let line = [(h, "Hue"), (g, "Govee"), (n, "Nanoleaf"), (t, "Smart Life"), (a, "Home Assistant")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", ");
+    ("lights", "Lights (WIP)".into(), "ok", line, "For your actions".into())
+}
+
 /// Tips and donations, in one tile: Streamlabs' and StreamElements'
 fn tips(cur: &Map<String, Value>, st: &Value) -> (&'static str, String, &'static str, String, String) {
     let up = |k: &str| st[k]["up"].as_bool().unwrap_or(false);
@@ -1443,7 +1761,10 @@ pub fn feats(cur: &Map<String, Value>, st: &Value) -> Vec<(&'static str, String,
             let own = s(cur, "abTerms").split(['|', '\n']).filter(|x| !x.trim().is_empty()).count();
             format!("Auto-Ban on: {own} of your terms{}", if on(cur, "abPack", true) { ", and common spam" } else { "" })
         } else { "Auto-Ban spam and anything you name".into() }, on(cur, "abOn", false), true),
-        ("games", "Games".into(), "Slots, duels, heists and trivia. Add them from Actions.".into(), false, false),
+        ("games", "Games".into(), {
+            let on = pgames_on(&pgames_actions());
+            if on.is_empty() { "Chat games on stream for your breaks, and games on points".into() } else { format!("Chat games on stream, and on points: {}", on.join(", ")) }
+        }, false, true),
         ("actions", "Actions".into(), match (all, live) { (Some(a), Some(l)) => format!("{a} made, {l} on"), _ => "Commands, timers, events".into() }, true, false),
     ]
 }
@@ -1478,6 +1799,163 @@ pub fn examples(cur: &Map<String, Value>) -> Vec<String> {
     if out.len() < 3 && on(cur, "pointsOn", false) { out.push("!points".into()); }
     if out.len() < 3 && on(cur, "requests", true) { out.push("!song".into()); }
     out
+}
+
+/// A special hype train tried from the sheet (the plugin's suiteTest's kind: "hype", "hypegold", "hypeshared"…):
+/// what its preview shows from then on. A plain "hype" is a regular train again
+pub fn hype_try(kind: &str) {
+    HYPE_TRY.with(|t| {
+        let mut t = t.borrow_mut();
+        match kind.strip_prefix("hype").unwrap_or("") {
+            "gold" => t.0 = "golden_kappa".into(),
+            "treasure" => t.0 = "treasure".into(),
+            "mythic" => t.0 = "mythic".into(),
+            "shared" => t.1 = true,
+            "record" => t.2 = true,
+            _ => *t = Default::default(),
+        }
+    });
+}
+/// What the Hype Train's preview is told: "kind|shared|record", each empty when it isn't
+fn hype_try_key(on: bool) -> String {
+    if !on { return String::new(); }
+    HYPE_TRY.with(|t| { let t = t.borrow(); if t.0.is_empty() && !t.1 && !t.2 { String::new() } else { format!("{}|{}|{}", t.0, if t.1 { "shared" } else { "" }, if t.2 { "record" } else { "" }) } })
+}
+
+/// The games on points, each an action step's kind: its name and what it is
+pub const PGAMES: &[(&str, &str, &str)] = &[
+    ("slots", "Slots", "Viewers bet points on a spin of three reels."),
+    ("gamble", "Gamble", "Viewers bet points on a roll, for a chance at several times the bet."),
+    ("duel", "Duel", "Two viewers bet points against each other."),
+    ("heist", "Heist", "Chat pools its points for a heist. Each one makes it out, or gets caught."),
+    ("trivia", "Trivia", "A question in chat, with points for the first right answer."),
+];
+/// The chatbot's actions, as kept
+pub fn pgames_actions() -> Vec<Value> {
+    crate::SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().and_then(|a| a.web.prefs["pluginSettings"][BOT]["actions"].as_array().cloned()))).unwrap_or_default()
+}
+/// The action that is a points game (the first with that game's step), if there's one
+pub fn pgame_at(actions: &[Value], kind: &str) -> Option<usize> {
+    actions.iter().position(|a| a["steps"].as_array().is_some_and(|st| st.iter().any(|x| x["type"] == kind)))
+}
+/// The points games switched on, by name
+pub fn pgames_on(actions: &[Value]) -> Vec<&'static str> {
+    PGAMES.iter().filter(|g| pgame_at(actions, g.0).is_some_and(|i| actions[i]["on"].as_bool() != Some(false))).map(|g| g.1).collect()
+}
+/// A points game switched on or off, from the Games page: its action switched with it; with none yet and it
+/// going on, one made (the Actions template of that game, in a Games group, its name free)
+pub fn pgame_switch(actions: &mut Vec<Value>, kind: &str, on: bool) {
+    match pgame_at(actions, kind) {
+        Some(i) => actions[i]["on"] = json!(on),
+        None if on => {
+            let Some((_, mut a)) = crate::flows::templates().into_iter().find(|t| t.1["steps"].as_array().is_some_and(|st| st.len() == 1 && st[0]["type"] == kind)) else { return };
+            let want = a["name"].as_str().unwrap_or("Game").to_string();
+            let taken = |n: &str| actions.iter().any(|x| x["name"].as_str().is_some_and(|y| y.eq_ignore_ascii_case(n)));
+            let name = if !taken(&want) { want.clone() } else { (2..).map(|k| format!("{want} {k}")).find(|n| !taken(n)).unwrap_or(want) };
+            a["name"] = json!(name);
+            a["on"] = json!(true);
+            a["group"] = json!("Games");
+            actions.push(a);
+        }
+        None => {}
+    }
+}
+/// A points game's command, or one of its numbers, as typed on the Games page: into its action
+pub fn pgame_set(actions: &mut [Value], kind: &str, field: &str, text: &str) {
+    let Some(i) = pgame_at(actions, kind) else { return };
+    if field == "command" {
+        let c = text.trim();
+        if !c.is_empty() { actions[i]["trigger"]["command"] = json!(c); }
+        return;
+    }
+    let Ok(x) = text.trim().parse::<f64>() else { return };
+    if let Some(step) = actions[i]["steps"].as_array_mut().and_then(|st| st.iter_mut().find(|x| x["type"] == kind)) { step[field] = json!(x); }
+}
+
+/// Quick Answers' own, until you change them (the plugin starts with the same)
+pub const QA_DEFAULT: &str = r#"[{"ask":"how request, how song request, request a song","say":"Here's how! Type !sr and a song's name or its link."},{"ask":"what song, song name, whats playing","say":"This is {song}."}]"#;
+/// Quick Answers as kept (a list of what to listen for and what to say); nothing kept yet: the ones it starts with
+pub fn qa_list(kept: &str) -> Vec<(String, String)> {
+    let kept = if kept.trim().is_empty() { QA_DEFAULT } else { kept };
+    serde_json::from_str::<Vec<Value>>(kept).unwrap_or_default().iter().map(|a| (a["ask"].as_str().unwrap_or("").to_string(), a["say"].as_str().unwrap_or("").to_string())).collect()
+}
+fn qa_keep(list: &[(String, String)]) -> String {
+    Value::Array(list.iter().map(|(ask, say)| json!({ "ask": ask, "say": say })).collect()).to_string()
+}
+/// An empty answer added at the end, to fill in (30 at most; one still empty isn't added to)
+pub fn qa_add(kept: &str) -> Result<String, String> {
+    let mut list = qa_list(kept);
+    if list.len() >= 30 { return Err("That's 30 answers, the most there can be. Take one away first.".into()); }
+    if list.last().is_some_and(|a| a.0.trim().is_empty() && a.1.trim().is_empty()) { return Err("Fill in the empty one first.".into()); }
+    list.push((String::new(), String::new()));
+    Ok(qa_keep(&list))
+}
+/// One taken away
+pub fn qa_del(kept: &str, i: usize) -> String {
+    let mut list = qa_list(kept);
+    if i < list.len() { list.remove(i); }
+    qa_keep(&list)
+}
+/// One's words to listen for ("ask") or its answer ("say"), as typed: 200 characters at most
+pub fn qa_set(kept: &str, i: usize, part: &str, text: &str) -> String {
+    let mut list = qa_list(kept);
+    if let Some(a) = list.get_mut(i) {
+        let t: String = text.chars().take(200).collect();
+        if part == "ask" { a.0 = t } else { a.1 = t }
+    }
+    qa_keep(&list)
+}
+
+/// Auto-Ban's own terms, as kept ("a | b", or a line each)
+pub fn ab_terms(kept: &str) -> Vec<String> {
+    kept.split(['|', '\n']).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()
+}
+
+/// Auto-Ban's terms' own reasons, as kept: each by its term, in small letters
+pub fn ab_reasons(kept: &str) -> std::collections::BTreeMap<String, String> {
+    serde_json::from_str(kept).unwrap_or_default()
+}
+
+/// Terms added to Auto-Ban's (one typed, or several pasted with | or a line between them): the terms to keep, or
+/// why not. One there already (whatever its capitals) isn't added twice; one under three letters and numbers is
+/// refused, as it would never be looked for
+pub fn ab_term_add(kept: &str, typed: &str) -> Result<String, String> {
+    let mut terms = ab_terms(kept);
+    let new = ab_terms(typed);
+    if new.is_empty() { return Err("Type a term first.".into()); }
+    let before = terms.len();
+    for t in new {
+        let t: String = t.chars().take(100).collect();
+        if t.chars().filter(|c| c.is_alphanumeric()).count() < 3 { return Err(format!("\"{t}\" is too short: a term needs at least 3 letters or numbers.")); }
+        if !terms.iter().any(|x| x.to_lowercase() == t.to_lowercase()) { terms.push(t); }
+    }
+    if terms.len() == before { return Err("That term is on your list already.".into()); }
+    Ok(terms.join(" | "))
+}
+
+/// A term taken off Auto-Ban's list, its own reason with it: the terms and the reasons to keep
+pub fn ab_term_del(kept: &str, reasons: &str, i: usize) -> (String, String) {
+    let mut terms = ab_terms(kept);
+    let mut own = ab_reasons(reasons);
+    if i < terms.len() { own.remove(&terms.remove(i).to_lowercase()); }
+    (terms.join(" | "), if own.is_empty() { String::new() } else { serde_json::json!(own).to_string() })
+}
+
+/// A term's own reason set (empty: the usual one again): the reasons to keep
+pub fn ab_reason_set(kept: &str, reasons: &str, i: usize, reason: &str) -> String {
+    let mut own = ab_reasons(reasons);
+    if let Some(t) = ab_terms(kept).get(i) {
+        let reason: String = reason.trim().chars().take(200).collect();
+        if reason.is_empty() { own.remove(&t.to_lowercase()); } else { own.insert(t.to_lowercase(), reason); }
+    }
+    if own.is_empty() { String::new() } else { serde_json::json!(own).to_string() }
+}
+
+/// Who Auto-Ban leaves alone besides you and your moderators ("mods": no one else, "vips", "subs", "vips,subs"),
+/// with VIPs or subscribers switched on or off
+pub fn ab_spare_set(kept: &str, who: &str, on: bool) -> String {
+    let has = |w: &str| if w == who { on } else { kept.contains(w) };
+    match (has("vips"), has("subs")) { (true, true) => "vips,subs", (true, false) => "vips", (false, true) => "subs", (false, false) => "mods" }.into()
 }
 
 /// A page key as the settings have it (a feature's switch: its setting's own name)
@@ -1620,11 +2098,11 @@ mod tests {
         let st = steps(&cur);
         assert_eq!(step_state(&cur, "twitch", st[0].3, "kick"), "done");
         assert_eq!(step_state(&cur, "twitchbot", st[1].3, "kick"), "skipped");
-        assert_eq!(step_state(&cur, "obs", st[5].3, "kick"), "todo");
-        assert_eq!(st[5].0, "obs");
+        assert_eq!(step_state(&cur, "obs", st[6].3, "kick"), "todo");
+        assert_eq!((st[5].0, st[6].0), ("tiktok", "obs"));
         // (any of the streaming apps counts, and YouTube once it has a channel)
         let st = steps(&m(json!({ "meldOn": true, "ytOn": true, "ytChannel": "@me" })));
-        assert!(st[4].3 && st[5].3 && st[5].2.contains("Meld Studio"));
+        assert!(st[4].3 && !st[5].3 && st[5].0 == "tiktok" && st[6].3 && st[6].2.contains("Meld Studio"));
     }
 
     #[test]
@@ -1664,7 +2142,7 @@ mod tests {
         let cur = m(json!({ "login": "Me", "kickOn": true, "kickLogin": "", "obsOn": true }));
         let t = tiles(&cur, &json!({ "twitch": { "up": true }, "obs": { "up": false } }), true);
         let light = |id: &str| t.iter().find(|x| x.0 == id).map(|x| x.2).unwrap_or("");
-        assert_eq!((light("twitch"), light("kick"), light("software"), light("youtube"), light("tips")), ("ok", "off", "warn", "off", "off"));
+        assert_eq!((light("twitch"), light("kick"), light("software"), light("youtube"), light("tiktok"), light("tips")), ("ok", "off", "warn", "off", "off", "off"));
         assert_eq!(t[0].3, "Me");
         assert!(method("link:kick:bot") == Some("signInKickBotCopy") && method("out:twitch:channel") == Some("signOutChannel"));
     }

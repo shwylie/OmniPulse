@@ -32,7 +32,7 @@ const fn pick(key: &'static str, label: &'static str, options: &'static [(&'stat
     Field { key, label, kind: "select", options, default, note }
 }
 
-const FROM: &[(&str, &str)] = &[("any", "Any Platform"), ("twitch", "Twitch"), ("kick", "Kick"), ("youtube", "YouTube")];
+const FROM: &[(&str, &str)] = &[("any", "Any Platform"), ("twitch", "Twitch"), ("kick", "Kick"), ("youtube", "YouTube"), ("tiktok", "TikTok")];
 /// (where a channel change goes: where the action came from, or a platform, or both)
 const WHERE: &[(&str, &str)] = &[("here", "Where It Came From"), ("twitch", "Twitch"), ("kick", "Kick"), ("both", "Twitch and Kick")];
 const GROUP_DO: &[(&str, &str)] = &[("on", "Turn On"), ("off", "Turn Off"), ("toggle", "Switch")];
@@ -45,6 +45,7 @@ const EVENTS: &[(&str, &str)] = &[
     ("hypetrainend", "A Hype Train Ending"), ("charity", "A Charity Donation"), ("shoutoutin", "A Shoutout to You"),
     ("vip", "A New VIP"), ("mod", "A New Moderator"), ("watchstreak", "A Watch Streak"), ("donation", "A Donation (Streamlabs, StreamElements)"), ("online", "Going Live"), ("offline", "Going Offline"), ("adbreak", "An Ad Break"),
     ("hypelevel", "A Hype Level Reached"), ("wheel", "The Wheel Landing"), ("voteskip", "Chat Skipping a Song"), ("tunewin", "Name That Tune Won"), ("suitetrain", "A Hype Train Starting (Every Platform)"), ("suitetrainend", "A Hype Train Ending (Every Platform)"),
+    ("gamewon", "A Chat Game Won"),
 ];
 const OBS_WHEN: &[(&str, &str)] = &[
     ("scene", "The Scene Changes"), ("streamstart", "Streaming Starts"), ("streamstop", "Streaming Stops"),
@@ -86,6 +87,7 @@ const TESTS: &[(&str, &str)] = &[
     ("is", "Is"), ("isnt", "Isn't"), ("contains", "Contains"), ("more", "Is More Than"), ("less", "Is Less Than"),
     ("empty", "Is Empty"), ("notempty", "Isn't Empty"), ("oneof", "Is One Of"),
 ];
+const LIGHT_DO: &[(&str, &str)] = &[("colour", "Change Colour"), ("flash", "Flash"), ("pulse", "Pulse"), ("strobe", "Strobe"), ("on", "Turn On"), ("off", "Turn Off")];
 const FILE_DO: &[(&str, &str)] = &[("replace", "Replace What's There"), ("append", "Add a Line to the End")];
 const ALERTS: &[(&str, &str)] = &[
     ("follow", "Follow"), ("sub", "Sub"), ("gift", "Gifted Subs"), ("bits", "Bits"), ("donation", "Donation"),
@@ -425,6 +427,13 @@ pub const STEPS: &[Kind] = &[
         f("url", "Address", "text", "https://", "%rawInputUrlEncoded% is what came after the command, made safe for an address."),
         f("into", "As", "text", "reply", "The variable it's kept in: %reply%, or whatever you name it."),
     ] },
+    Kind { id: "lights", label: "Set the Lights (WIP)", note: "Philips Hue, Govee, Nanoleaf and Smart Life (Tuya) lights on your home network, and lights in Home Assistant. Link them first: Settings > Streaming > Suite > Lights (WIP). Strobe is kept to 3 flashes a second: faster can set off seizures in people with photosensitive epilepsy. Still being built (WIP).", fields: &[
+        f("lights", "Lights", "light", "", "Pick them, or type a name. Leave it empty for all your lights. For several, put commas between the names."),
+        pick("what", "", LIGHT_DO, "flash", ""),
+        f("colour", "Colour", "colour", "#a970ff", "Click the square to pick one. Or type it, like #ff0000 or red."),
+        f("brightness", "Brightness", "number", "100", "From 1 to 100."),
+        f("for", "For", "number", "5", "Seconds, then back as they were (0: they stay)."),
+    ] },
     Kind { id: "run", label: "Run Another Action", note: "", fields: &[f("action", "Action", "text", "", "The action's name.")] },
     // (Meld Studio's: switched on in the Suite's Connections)
     Kind { id: "meldscene", label: "Meld: Switch Scene", note: "", fields: &[f("scene", "Scene", "mscene", "", "Pick it, or type its name as Meld shows it.")] },
@@ -495,7 +504,7 @@ pub fn trigger_menu() -> Vec<MenuItem> {
         item("Chat", "A Rule Broken", "filter", json!({})),
     ];
     // (the Suite's fun: its own events, any platform)
-    const FUN: [&str; 6] = ["hypelevel", "wheel", "voteskip", "tunewin", "suitetrain", "suitetrainend"];
+    const FUN: [&str; 7] = ["hypelevel", "wheel", "voteskip", "tunewin", "suitetrain", "suitetrainend", "gamewon"];
     for (e, l) in EVENTS.iter().filter(|e| e.0 != "donation" && !FUN.contains(&e.0)) { m.push(item("Twitch", &bare(l), "event", json!({ "event": e, "from": "twitch" }))); }
     for (e, l) in EVENTS.iter().filter(|e| FUN.contains(&e.0)) { m.push(item("Fun", &bare(l), "event", json!({ "event": e, "from": "any" }))); }
     for (e, l) in [("follow", "Follow"), ("sub", "New Sub"), ("resub", "Resub"), ("gift", "Gifted Subs"), ("raid", "Host"), ("reward", "Channel Points Reward"), ("online", "Going Live"), ("offline", "Going Offline")] {
@@ -537,6 +546,7 @@ pub fn step_menu() -> Vec<MenuItem> {
         ("OmniPulse", &["request", "wrongsong", "nowplaying", "skip", "playpause", "alert", "overlay", "speak", "sound", "status", "credits"]),
         ("Points and Games", &["points", "gamble", "slots", "duel", "heist", "trivia", "strike", "quote", "quoteadd", "giveenter", "givepick"]),
         ("Fun", &["spin", "hypeadd", "emoterain", "tune"]),
+        ("Lights (WIP)", &["lights"]),
         ("This PC and the Web", &["keys", "open", "writefile", "fetch", "discord"]),
     ];
     let mut m = Vec::new();

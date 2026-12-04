@@ -360,6 +360,8 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     p if p == "/chat" || p.strip_prefix("/chat/").is_some_and(|n| !n.is_empty() && n.len() < 4 && n.bytes().all(|b| b.is_ascii_digit())) => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::MULTICHAT_HTML.as_bytes()),
                     "/dock/activity" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::ACTIVITY_HTML.as_bytes()),
                     "/dock/info" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::INFO_HTML.as_bytes()),
+                    // (the Combined Dock, 1 and 2: the docks you pick in one, for an app with room for a dock or two)
+                    "/dock/combined" | "/dock/combined2" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::COMBINED_HTML.as_bytes()),
                     "/dock/stats" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::STATS_HTML.as_bytes()),
                     "/dock/viewers" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::VIEWERS_HTML.as_bytes()),
                     "/dock/viewers.json" => reply_own(&mut stream, "200 OK", "application/json", crate::docks::viewers_json().to_string().as_bytes()),
@@ -407,7 +409,7 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     p if p == "/cam" || p.starts_with("/cam/") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAM_HTML.as_bytes()),
                     "/socials" | "/socials.html" | "/sponsors" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SOCIALS_HTML.as_bytes()),
                     p if p.starts_with("/goals/") && p.len() < 24 => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
-                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
+                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
                     // (the GPU visualiser for OBS: its page, its scenes, the sound's latest frame (asking for it
                     // keeps the app reading the sound), and the cover)
                     p if p == "/vis" || p.strip_prefix("/vis/").is_some_and(|n| !n.is_empty() && n.len() < 20 && n.bytes().all(|b| b.is_ascii_lowercase())) => {

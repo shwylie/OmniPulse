@@ -39,6 +39,11 @@ pub mod addons;
 #[cfg(feature = "desktop")]
 pub mod cast;
 #[cfg(feature = "desktop")]
+pub mod lights;
+#[cfg(feature = "desktop")]
+pub mod lights_tuya;
+pub mod qr;
+#[cfg(feature = "desktop")]
 pub mod omni_input;
 #[cfg(feature = "desktop")]
 pub mod main_out;
