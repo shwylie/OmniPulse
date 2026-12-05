@@ -43,14 +43,14 @@ fn defaults(page: &str) -> Map<String, Value> {
         // (the Combined Dock: where each dock goes, "1a" Combined Dock 1's top part, "2c" Combined Dock 2's bottom,
         // "off" nowhere; and what's changed in the dock itself: the parts' sizes, the folded, the tabs in front)
         "combined" => json!({ "chat": "1a", "activity": "2a", "info": "2c", "viewers": "1c", "stats": "2c", "mod": "1c", "counts": true, "size": {}, "folded": [], "front": [], "follow": true, "look": "app", "accent": "app", "font": "app" }),
-        "activity" => json!({ "hidden": ["firstwords"], "newest": true, "compact": false, "platform": true, "msg": true, "cmds": false, "size": "13", "from": "all", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
+        "activity" => json!({ "hidden": ["firstwords"], "newest": true, "space": "tight", "platform": true, "msg": true, "cmds": false, "size": "13", "from": "all", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         _ => json!({ "from": "all", "cmds": false, "bot": true, "badges": true, "marks": true, "style": "plain", "size": 20, "bg": "0", "shadow": true, "dir": "bottom", "align": "left", "flow": "stack", "out": "fade", "speed": "normal", "rcol": "sunset", "ricon": "chat", "rdots": true, "rglow": false, "rshine": false, "fade": 0, "max": 30, "bttv": true, "ffz": true, "stv": true, "name": "beside", "anim": "rise", "events": false, "pronouns": false, "first": true }),
     };
     let mut m = v.as_object().cloned().unwrap_or_default();
     // (the Chat Dock's catching up: grouping, folded repeats, where commands go, the highlighted and their
     // sound and keys. Apart from the rest: one list of them all is more than the json macro takes)
     if page == "chat" {
-        let more = json!({ "group": false, "fold": true, "cmds": "chat", "prioOn": true, "prio": "", "flags": false, "hlTop": true,
+        let more = json!({ "gifs": true, "once": true, "group": false, "fold": true, "cmds": "chat", "prioOn": true, "prio": "", "flags": false, "hlTop": true,
             "hlKey": "", "hlKeyAll": "", "hlSound": false, "hlTone": "chime", "hlVol": "0.6", "hlDevice": "" });
         if let Some(o) = more.as_object() { for (k, x) in o { m.insert(k.clone(), x.clone()); } }
     }
@@ -173,12 +173,14 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             tog("twitch", "Twitch Chat", ""),
             tog("kick", "Kick Chat", ""),
             tog("badges", "Badges", "Subscriber, moderator and VIP badges next to names."),
+            tog("gifs", "GIFs", "GIFs sent in Twitch chat show as pictures. Off, you see each GIF's name in words."),
             tog("time", "Times", "When each message was sent."),
             tog("split", "Split by Stream", "Co-Stream only: your channels' chat on the left, the guest's on the right. Off, it's one chat, the guest's messages marked with their channel."),
             sel("size", "Text Size", "", &[(json!("12"), "Small"), (json!("13"), "Normal"), (json!("15"), "Large"), (json!("17"), "Larger")]),
             note("Catching Up in a Fast Chat"),
             tog("group", "Group Each Person's Messages", "Messages someone sends one after another join into one, so you answer them once. Each line keeps its own delete button."),
             tog("fold", "Fold Repeats", "When several viewers send the same thing, it shows once: the message, then \"sent by 3 viewers\". Point at the count to see who sent it. Click it to see each message with its buttons."),
+            tog("once", "Show the Bot's Messages Once", "When the bot (or you) sends the same message to Twitch and Kick, it shows once, with each platform's mark beside it."),
             sel("cmds", "Commands", "Messages starting with !, like !sr. In Their Own Column takes them out of your chat and shows them beside it, so you can still moderate them. Hidden keeps them out of sight.", &[(json!("chat"), "In Chat"), (json!("column"), "In Their Own Column"), (json!("hide"), "Hidden")]),
             note("Highlighted Messages"),
             tog("prioOn", "Highlight Priority Viewers", "Messages from the viewers you name below stay highlighted until you dismiss them."),
@@ -314,7 +316,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 tog("cmds", "Chat Commands", "Each command someone uses that runs one of your actions, like !discord, with who used it."),
                 note("How It Looks"),
                 tog("newest", "Newest at the Top", ""),
-                tog("compact", "Compact", "Smaller rows, so more fit."),
+                sel("space", "Spacing", "How much room each event gets. Smallest puts each one on a single line.", &[(json!("tiny"), "Smallest"), (json!("tight"), "Tight"), (json!("normal"), "Normal"), (json!("roomy"), "Roomy")]),
                 sel("size", "Text Size", "", &[(json!("12"), "Small"), (json!("13"), "Normal"), (json!("15"), "Large")]),
             ];
             f.extend(look(false));

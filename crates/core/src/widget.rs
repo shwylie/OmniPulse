@@ -35,6 +35,8 @@ const CAM_HTML: &str = include_str!("../widget/cam.html");
 const PANELS_HTML: &str = include_str!("../widget/panels.html");
 /// Frames round a game's HUD (/hud), as marked on a screenshot of it
 const HUD_HTML: &str = include_str!("../widget/hud.html");
+/// A whole scene (/scene), put together in the app from your pictures and the widgets: one source for all of it
+const SCENE_HTML: &str = include_str!("../widget/scene.html");
 /// The GPU visualiser scenes, for OBS (/vis/<scene>), run in WebGL2
 const VIS_HTML: &str = include_str!("../widget/vis.html");
 
@@ -121,6 +123,30 @@ pub fn overlay_push(fields: &serde_json::Map<String, Value>) -> Result<Value, St
     q.push_back(a.clone());
     while q.len() > ALERTS_KEPT { q.pop_front(); }
     Ok(a)
+}
+
+/// A quote's media: a GIF or picture ("pic"), a video ("video") or a sound ("audio"), copied in as the rest are;
+/// its address and what it is
+pub fn quote_media(path: &str) -> Result<(String, &'static str), String> {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let kind = match ext.as_str() {
+        "gif" | "png" | "jpg" | "jpeg" | "webp" => "pic",
+        "mp4" | "webm" => "video",
+        "mp3" | "wav" | "ogg" | "m4a" => "audio",
+        _ => return Err("That isn't a GIF, picture, video or sound OmniPulse can play (GIF, PNG, JPG, WebP, MP4, WebM, MP3, WAV, OGG, M4A).".into()),
+    };
+    if kind != "audio" { return overlay_media(path, kind == "video").map(|u| (u, kind)); }
+    let bytes = std::fs::read(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
+    if bytes.len() > 50 * 1024 * 1024 { return Err("that sound's too big (50 MB at most)".into()); }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    let name = format!("{:016x}.{ext}", h.finish());
+    let dir = crate::data_dir()?.join("overlay-media");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let to = dir.join(&name);
+    if !to.exists() { std::fs::write(&to, &bytes).map_err(|e| e.to_string())?; }
+    Ok((format!("/overlay/{name}"), kind))
 }
 
 /// A picture or video of yours, for something shown on stream: copied into the widget's own folder (by what's
@@ -405,11 +431,12 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                         reply_own(&mut stream, status, "application/json", v.to_string().as_bytes());
                     }
                     "/hud" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", HUD_HTML.as_bytes()),
+                    "/scene" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SCENE_HTML.as_bytes()),
                     "/panels" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", PANELS_HTML.as_bytes()),
                     p if p == "/cam" || p.starts_with("/cam/") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAM_HTML.as_bytes()),
                     "/socials" | "/socials.html" | "/sponsors" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SOCIALS_HTML.as_bytes()),
                     p if p.starts_with("/goals/") && p.len() < 24 => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
-                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
+                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" | "/quotes" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
                     // (the GPU visualiser for OBS: its page, its scenes, the sound's latest frame (asking for it
                     // keeps the app reading the sound), and the cover)
                     p if p == "/vis" || p.strip_prefix("/vis/").is_some_and(|n| !n.is_empty() && n.len() < 20 && n.bytes().all(|b| b.is_ascii_lowercase())) => {

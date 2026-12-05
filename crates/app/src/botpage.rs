@@ -41,6 +41,53 @@ thread_local! {
     /// The Hype Train's sheet: the special train being tried, for its preview (its kind, shared, a record). Not
     /// kept: a plain Try It, or opening a sheet, clears it
     pub static HYPE_TRY: std::cell::RefCell<(String, bool, bool)> = const { std::cell::RefCell::new((String::new(), false, false)) };
+    /// Quotes' list: what it's narrowed to (a number, or words in it) and the page of it shown. Not kept
+    pub static QUOTE_VIEW: std::cell::RefCell<(String, usize)> = const { std::cell::RefCell::new((String::new(), 0)) };
+}
+
+/// Quotes, each with its number (as the chatbot's quotesAll has them: its own number, kept with it; one kept
+/// before numbers were, its place in the list; one whose place is taken, the next after the highest)
+pub fn quotes_of(cur: &Map<String, Value>) -> Vec<Value> {
+    let raw = match cur.get("quotes") { Some(Value::Array(a)) => a.clone(), Some(Value::String(t)) => serde_json::from_str::<Vec<Value>>(t).unwrap_or_default(), _ => Vec::new() };
+    let mut list: Vec<Value> = raw.into_iter().filter(|q| q.is_object() && q["text"].as_str().is_some_and(|t| !t.trim().is_empty())).collect();
+    let mut used = std::collections::BTreeSet::new();
+    let mut ns = vec![0u64; list.len()];
+    for (i, q) in list.iter().enumerate() {
+        let n = q["n"].as_f64().or_else(|| q["n"].as_str().and_then(|x| x.trim().parse().ok())).map(f64::floor).filter(|n| *n > 0.0).map(|n| n as u64).unwrap_or(0);
+        if n > 0 && used.insert(n) { ns[i] = n; }
+    }
+    for i in 0..list.len() {
+        if ns[i] > 0 { continue; }
+        let mut n = i as u64 + 1;
+        if used.contains(&n) { n = used.iter().max().copied().unwrap_or(0) + 1; }
+        used.insert(n);
+        ns[i] = n;
+    }
+    for (q, n) in list.iter_mut().zip(ns) { q["n"] = json!(n); }
+    list
+}
+
+/// A quote's media, said: "GIF: party.gif", "Sound, 0:04", "Video, 0:12"
+pub fn quote_media_said(m: &Value) -> String {
+    let secs = m["secs"].as_f64().unwrap_or(0.0).round() as u64;
+    let len = if secs > 0 { format!(", {}:{:02}", secs / 60, secs % 60) } else { String::new() };
+    let name = m["name"].as_str().filter(|x| !x.is_empty()).map(|x| format!(": {x}")).unwrap_or_default();
+    match m["kind"].as_str().unwrap_or("") { "audio" => format!("Sound{len}{name}"), "video" => format!("Video{len}{name}"), "pic" => format!("GIF or picture{name}"), _ => String::new() }
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::*;
+    #[test]
+    fn quotes_keep_their_numbers_as_the_chatbot_gives_them() {
+        let of = |v: Value| quotes_of(v.as_object().unwrap()).iter().map(|q| q["n"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(of(json!({ "quotes": [{ "text": "one" }, { "text": "two", "n": 7 }, { "text": "  " }, { "text": "three", "n": 7 }] })), [1, 7, 3]);
+        assert_eq!(of(json!({ "quotes": [{ "text": "one", "n": 2 }, { "text": "two" }] })), [2, 3]);
+        assert_eq!(of(json!({ "quotes": "[{\"text\":\"a\",\"n\":\"5\"}]" })), [5]);
+        assert_eq!(of(json!({})), Vec::<u64>::new());
+        assert_eq!(quote_media_said(&json!({ "kind": "audio", "secs": 4.2 })), "Sound, 0:04");
+        assert_eq!(quote_media_said(&json!({ "kind": "pic", "name": "party.gif" })), "GIF or picture: party.gif");
+    }
 }
 
 /// The webcam overlay's setup, step by step
@@ -49,7 +96,7 @@ pub const CAM_STEPS: [&str; 3] = ["Frame", "Round Your Camera", "Add to Your Str
 /// A setting that changes only how widgets look or behave: taken by the running Suite as it's saved, no
 /// restart. Anything to do with an account, a connection, a sign-in, commands or actions isn't
 pub fn live_key(k: &str) -> bool {
-    const LIVE: [&str; 27] = ["games", "qa", "goal", "timer", "suite", "panel", "cam", "hud", "rain", "wheel", "hype", "skip", "sponsor", "gif", "tune", "leader", "latest", "raid", "theme", "ab", "train", "widgetsOff", "social", "fun", "voteskip", "credits", "vis"];
+    const LIVE: [&str; 30] = ["quote", "scene", "look", "games", "qa", "goal", "timer", "suite", "panel", "cam", "hud", "rain", "wheel", "hype", "skip", "sponsor", "gif", "tune", "leader", "latest", "raid", "theme", "ab", "train", "widgetsOff", "social", "fun", "voteskip", "credits", "vis"];
     const NEVER: [&str; 12] = ["token", "login", "client", "secret", "relay", "refresh", "kick", "userid", "channel", "botname", "obs", "url"];
     let low = k.to_lowercase();
     LIVE.iter().any(|p| k.starts_with(p)) && !NEVER.iter().any(|n| low.contains(n))
@@ -131,6 +178,15 @@ mod live_tests {
         assert!(qa_list(&none).is_empty());
         // (an answer's kept to 200 characters)
         assert_eq!(qa_list(&qa_set(&kept, 0, "say", &"x".repeat(500)))[0].1.len(), 200);
+        // (each answer's own "post it in chat too": till it's chosen, as the old switch for all of them was;
+        // switched over, it's its own, and typing in it or taking another away keeps it)
+        assert_eq!((qa_chats("", false), qa_chats("", true)), (vec![false, false], vec![true, true]));
+        let one = qa_chat("", 1, false);
+        assert_eq!((qa_chats(&one, false), qa_chats(&one, true)), (vec![false, true], vec![true, true]));
+        assert_eq!(qa_chats(&qa_set(&one, 1, "say", "This is {song}!"), false), vec![false, true]);
+        assert_eq!(qa_chats(&qa_del(&one, 0), false), vec![true]);
+        assert_eq!(qa_chats(&qa_chat(&one, 1, false), true), vec![true, false]);
+        assert_eq!(qa_chats(&qa_add(&one).unwrap(), true), vec![true, true, false]);
     }
     #[test]
     fn auto_ban_leaves_vips_and_subscribers_alone_each_by_its_own_switch() {
@@ -576,6 +632,11 @@ pub fn theme_font(cur: &Map<String, Value>, theme: &str) -> String {
 /// A Suite widget's sheet, with its look's choices after its theme: the colours, and a GIF with it
 pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let (title, mut v) = sheet_of(id, cur);
+    // (One Look for All Your Widgets on: a widget that follows it says so, before its own settings)
+    if matches!(id, "panels" | "cam" | "sponsors" | "vis") && crate::lookall::of(cur).is_some_and(|l| l.takes(id)) {
+        let at = v.iter().position(|x| !matches!(&*x.kind, "wizard" | "suiteprev")).unwrap_or(0);
+        v.insert(at, f("note", "", crate::lookall::NOTE, "", "", ""));
+    }
     // (Colours, wherever it is: "Yours" is the app theme's own two, and Your Own shows its two boxes)
     for x in v.iter_mut().filter(|x| x.key == "suiteColors") {
         x.extra = x.extra.replace("accent=Yours", "accent=Your App Theme's");
@@ -620,7 +681,7 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     }
     // (a widget's page, the same order on each: In OBS (its address, and its Try buttons) at the top, under
     // its preview; then its own settings; then the look every widget shares; then its Timing and Motion)
-    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "answers" | "games") {
+    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "answers" | "games" | "quotes") {
         let obs = |x: &Field| x.kind == "addr" || (x.kind == "link" && x.label.starts_with("Try"));
         let (mut top, rest): (Vec<Field>, Vec<Field>) = std::mem::take(&mut v).into_iter().partition(|x| obs(x));
         // (its address first, then its Try buttons)
@@ -636,6 +697,7 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         if !look.is_empty() {
             v.push(f("head", "", "Look, for every widget", "", "", ""));
             v.push(f("note", "", "The theme, colours and font are shared by all the Suite's widgets, so they match on stream.", "", "", ""));
+            v.push(f("link", "", "One Look for All Your Widgets", if on(cur, "lookAll", false) { "On: Now Playing, alerts, lyrics, panels and the rest take this look too." } else { "Make Now Playing, alerts, lyrics, panels and the rest take this look too." }, "", "sheet:look"));
             v.extend(look);
         }
     }
@@ -772,19 +834,51 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("toggle", "sharedOn", "Co-Stream", "Two of you streaming from this PC, one feed, each on your own channel. The guest's chat, follows, subs, gifts, bits and raids come in with yours, marked with their channel. Switching it off signs the guest's accounts out and forgets them.", if on_now { "true" } else { "false" }, ""),
             ];
             if on_now {
-                v.push(f("head", "", "The guests' sign-ins", "", "", ""));
-                v.push(f("note", "", "Each guest signs in with their own accounts, here on this PC, as many as are streaming with you. Their sign-ins are kept only while Co-Stream is on.", "", "", ""));
+                v.push(f("head", "", "Your Guests", "", "", ""));
+                v.push(f("note", "", "Add as many guests as are streaming with you, each on Twitch, Kick or YouTube, whether or not you stream there yourself. They're kept only while Co-Stream is on.", "", "", ""));
                 for g in shared_guests(cur) {
-                    let (plat, name) = (g["plat"].as_str().unwrap_or(""), if g["plat"] == "kick" { g["login"].as_str().filter(|x| !x.is_empty()).or(g["slug"].as_str()).unwrap_or("") } else { g["login"].as_str().unwrap_or("") });
-                    if name.is_empty() || !matches!(plat, "twitch" | "kick") { continue; }
-                    let key = format!("{plat}:guest:{}", if plat == "kick" { g["slug"].as_str().unwrap_or(name) } else { name });
-                    v.push(account(&key, &format!("Guest's {} channel", if plat == "kick" { "Kick" } else { "Twitch" }), name, false, plat));
+                    let plat = g["plat"].as_str().unwrap_or("");
+                    if !matches!(plat, "twitch" | "kick" | "youtube") { continue; }
+                    // (shown by their name; told apart by their login on Twitch, their short name elsewhere)
+                    let name = g["login"].as_str().filter(|x| !x.is_empty()).or(g["slug"].as_str()).unwrap_or("");
+                    let id = if plat == "twitch" { name } else { g["slug"].as_str().filter(|x| !x.is_empty()).unwrap_or(name) };
+                    if name.is_empty() { continue; }
+                    let signed = g["token"].as_str().is_some_and(|t| !t.is_empty());
+                    let label = format!("Guest's {} Channel", match plat { "kick" => "Kick", "youtube" => "YouTube", _ => "Twitch" });
+                    // (one added by name: its row says so, and its last button takes it away)
+                    v.push(f("account", &format!("{plat}:guest:{id}"), &label, if signed { "channel" } else { "name" }, name, plat));
                 }
-                v.push(account("twitch:guest", "Add a guest's Twitch channel", "", false, "twitch"));
-                v.push(account("kick:guest", "Add a guest's Kick channel", "", false, "kick"));
-                v.push(f("note", "", "To sign in as a guest, copy the link instead and open it in a private window, so your own sign-in stays as it is.", "", "", ""));
+                v.push(f("head", "", "Sign a Guest In", "", "", ""));
+                v.push(f("note", "", "You get their chat and alerts, and you can send messages as them. To sign in as a guest, copy the link (the second button) and open it in a private window, so your own sign-in stays as it is. Add another guest the same way.", "", "", ""));
+                v.push(account("twitch:guest", "Add a Guest's Twitch Channel", "", false, "twitch"));
+                v.push(account("kick:guest", "Add a Guest's Kick Channel", "", false, "kick"));
+                v.push(f("guestadd", "", "Or Add a Channel by Its Name", "No sign-in. You get their chat (and their alerts on Kick and YouTube), but you can't send messages as them. YouTube guests are added this way.", "", ""));
                 v.push(f("head", "", "While it's on", "", "", ""));
                 v.push(f("note", "", "The Chat Dock can split by stream (its settings, Split by Stream), a column for you and one for each guest, and its send-to list offers each account. The bot answers commands in the chat they came from. Session Stats shows your numbers; the guests' follow in a later update.", "", "", ""));
+            }
+            v }),
+        // (One Look for All Your Widgets: the Suite's shared look, taken by every widget on stream)
+        "look" => ("Look for All Widgets".into(), {
+            let on_now = on(cur, "lookAll", false);
+            let mut v = vec![
+                f("toggle", "lookAll", "One Look for All Your Widgets", "Every widget on your stream takes the theme, colours and font you pick below, so they all match. A widget with no theme of that name gets its nearest. Each widget's own look is kept, and comes back when you switch this off.", if on_now { "true" } else { "false" }, ""),
+                f("head", "", "The Look", "", "", ""),
+                theme_field(cur),
+            ];
+            if on_now {
+                v.push(f("head", "", "Widgets That Keep Their Own Look", "", "", ""));
+                v.push(f("note", "", "Switch one on and that widget uses the look set on its own page. The Suite's own widgets (goals, the timer, the wheel and the rest) always share the look above.", "", "", ""));
+                for (id, name) in crate::lookall::WIDGETS {
+                    let key = format!("lookOwn_{id}");
+                    v.push(f("toggle", &key, name, match id {
+                        "np" => "Its theme and its two colours. Its design (Card, Ticker and the rest) is always its own.",
+                        "alerts" => "Their theme and colours. An alert built round a GIF keeps its look either way.",
+                        "lyrics" => "The colour of the line being sung.",
+                        "chat" => "Its design.",
+                        "vis" => "Its colours.",
+                        _ => "",
+                    }, if on(cur, &key, false) { "true" } else { "false" }, ""));
+                }
             }
             v }),
         "tiktok" => ("TikTok (WIP)".into(), vec![
@@ -921,6 +1015,38 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.extend(sheet_of(app, cur).1);
             v
         }),
+        // (the Scene Creator: a whole scene from your pictures and the widgets, shown by one page)
+        "scene" => ("Scene Creator (WIP)".into(), {
+            let items = crate::scene::items(s(cur, "sceneItems"));
+            let sel = n(cur, "sceneSel").parse::<f64>().unwrap_or(-1.0) as i64;
+            let name_of = |it: &Value| it["name"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or("Picture").replace(['|', '='], " ");
+            let mut v = vec![
+                f("note", "", "Put a whole scene together here from your own pictures and OmniPulse's widgets, then add it to your streaming software as one Browser source, in place of a source for each. It's new and still being built (WIP).", "", "", ""),
+                f("sceneedit", "", "", "", "", ""),
+                f("link", "", "Add a Picture", "A PNG, JPG, GIF or WebP from your PC: a background, a frame, your logo. See-through parts stay see-through.", "", "scene:addimg"),
+                f("chips", "sceneAdd", "Add a Widget", "Click one and it lands in the middle of your scene, at the size it's made for. Each widget keeps the settings on its own page. One that only shows when something happens, like an alert, is an empty box until then.", "", &crate::scene::WIDGETS.iter().map(|w| format!("{}={}", w.0, w.2)).collect::<Vec<_>>().join("|")),
+            ];
+            if !items.is_empty() {
+                // (the one on top first, as they're stacked)
+                let opts = items.iter().enumerate().rev().map(|(i, it)| format!("{i}={}", name_of(it))).collect::<Vec<_>>().join("|");
+                v.push(f("chips", "scenePick", "What's in Your Scene", "Click one here or on the scene to pick it. The first is on top, the last at the back.", &sel.to_string(), &opts));
+            }
+            if let Some(it) = usize::try_from(sel).ok().and_then(|i| items.get(i)) {
+                let (x, y, w, h) = crate::scene::rect(it);
+                v.push(f("head", "", &format!("Picked: {}", name_of(it)), "", "", ""));
+                // (where it is, said under the buttons: in the row's value too, so the row's drawn again when it moves)
+                let place = format!("It's {w} × {h} now, {x} from the left and {y} from the top. The scene is 1920 × 1080.");
+                v.push(f("buttons", "", "", &place, &place, "scene:fill=Fill the Scene|scene:inside=Fit Inside|scene:real=Real Size|scene:centre=Centre It"));
+                v.push(f("buttons", "", "", "The ones higher up cover the ones under them.", "", "scene:front=Bring to Front|scene:up=Up One|scene:down=Down One|scene:back=Send to Back"));
+                v.push(f("buttons", "", "", "", "", "scene:del=Take It Away|scene:none=Done With It"));
+            }
+            v.push(f("head", "", "Add It to Your Stream", "", "", ""));
+            let mut a = addr("/scene", "Click Save first: your stream shows the scene as it was last saved. Then add this address as a Browser source the size of your canvas, 1920 × 1080. A widget in it doesn't need a source of its own any more.");
+            // (the raid's clip plays only from localhost: Twitch's player checks where it's opened)
+            if crate::scene::has_raid(&items) { a.value = a.value.replace("127.0.0.1", "localhost"); }
+            v.push(a);
+            v.push(f("link", "", "See It in a Window", "The real scene, on a checked ground, with each widget showing a sample.", "", "realprev:scene"));
+            v }),
         "hud" => ("Game HUD Frames (WIP)".into(), {
             let frames = crate::hud::frames(s(cur, "hudFrames"));
             let sel = n(cur, "hudSel").parse::<f64>().unwrap_or(-1.0) as i64;
@@ -1379,6 +1505,8 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("head", "", "Chat Games on Stream", "", "", ""),
                 f("note", "", "Games your chat plays by typing, shown on your stream. Start a break when you step away and they run one after another until you stop it. The first right answer wins a round. In Longest Word and the Numbers Game, the best try wins when time runs out.", "", "", ""),
                 f("buttons", "", "", "A break keeps going until you stop it.", "", "call:suiteTest:gamesbreak=Start a Break|call:suiteTest:gamesstop=Stop the Break"),
+                f("toggle", "gamesAlways", "Always On", "Games run one after another all the time. There's no break to start.", if on(cur, "gamesAlways", false) { "true" } else { "false" }, ""),
+                f("link", "", "Start Them From a Key or a Scene", "In Actions, add the step Chat Games: Start or Stop a Break to the action your Stream Deck key, scene change or command runs.", "", "actions"),
                 addr("/games", "About 1040 × 600. One source for every game and the wheel. It only shows while a game's on."),
                 f("head", "", "Which Game Is Next", "", "", ""),
                 f("chips", "gamesOrder", "The Order", "Shuffled plays every game once before any comes round again.", if s(cur, "gamesOrder") == "turn" { "turn" } else { "shuffle" }, "shuffle=Shuffled|turn=In Turn"),
@@ -1403,7 +1531,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("number", "gamesPrize", "Points for a win", "Given when Points and Ranks is on. 0 for none.", &n(cur, "gamesPrize"), "25"),
                 f("text", "gamesCommand", "Break command", "For you and your mods. It starts a break, or stops the one running.", s(cur, "gamesCommand"), "!break"),
                 f("text", "gamesWords", "Your own words", "For Unscramble, added to the words it has: your in-jokes, the games you play. Commas between, letters only, 4 to 12 long.", s(cur, "gamesWords"), "speedrun, checkpoint"),
-                f("toggle", "gamesChat", "Say rounds in chat", "One message when a round starts and one when it ends.", yes("gamesChat"), ""),
+                f("chips", "gamesTalk", "In Chat", "What the games post in your chat. Nothing keeps them on screen only.", match s(cur, "gamesTalk") { "all" => "all", "wins" => "wins", "none" => "none", _ => if on(cur, "gamesChat", true) { "all" } else { "none" } }, "all=Rounds and Results|wins=Only Who Won|none=Nothing"),
                 f("note", "", "Actions can run on a win: Fun > A Chat Game Won. In it, %user% is the winner and %message% is the game.", "", "", ""),
                 f("head", "", "Games on Points", "", "", ""),
                 f("note", "", "Viewers bet the points they've earned. Switch a game on and it makes its own action, with its command. Switch it off and the action is kept, switched off, with what you set.", "", "", ""),
@@ -1430,15 +1558,66 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(theme_field(cur));
             v
         }),
+        // (Quotes: !addquote keeps one, !quote says one, !quote 549 that one; each can have a sound, video or GIF)
+        "quotes" => ("Quotes".into(), {
+            let list = quotes_of(cur);
+            let (find, page) = QUOTE_VIEW.with(|v| v.borrow().clone());
+            let sample = list.last().map(|q| format!("#{}{}\t{}", q["n"], q["date"].as_str().filter(|d| !d.is_empty()).map(|d| format!("   {d}")).unwrap_or_default(), q["text"].as_str().unwrap_or("")))
+                .unwrap_or_else(|| "#1   2026-12-04\tIt works on my machine.".into());
+            let or = |k: &str, d: &str| if s(cur, k).is_empty() { d.to_string() } else { s(cur, k).to_string() };
+            let mut v = vec![
+                f("suiteprev", &sample, "", "", "quotes", &theme_of(cur)),
+                theme_field(cur),
+                f("note", "", "Your chat's best lines, kept. !addquote keeps one, !quote says one at random, and !quote 549 says that one alone. Any quote can have a sound, a video or a GIF with it, which plays on your stream when that quote comes up.", "", "", ""),
+                f("toggle", "quotesOn", "Quotes", "Off, the two commands do nothing. If one of your actions uses the same command, the action runs instead (and still shows the quote on stream).", if on(cur, "quotesOn", true) { "true" } else { "false" }, ""),
+                f("text", "quoteCommand", "Command to Say One", "On its own, a quote at random. With a number, like !quote 12, that one alone. With words, one with those words in it.", s(cur, "quoteCommand"), "!quote"),
+                f("text", "quoteAddCommand", "Command to Add One", "The command and the words, like !addquote It works on my machine. It gets the next number.", s(cur, "quoteAddCommand"), "!addquote"),
+                f("chips", "quoteAddWho", "Who Can Add Quotes", "", &or("quoteAddWho", "mods"), "everyone=Everyone|subscribers=Subscribers|vips=VIPs|mods=Moderators"),
+                f("toggle", "quoteChat", "Say It in Chat", "The quote goes to chat as well as on your stream.", if on(cur, "quoteChat", true) { "true" } else { "false" }, ""),
+                f("number", "quoteSecs", "How Long It Shows", "Seconds. A quote with a sound or a video shows until that ends, if it's longer (90 seconds at most).", &n(cur, "quoteSecs"), "8"),
+                f("number", "quoteVolume", "Media Volume", "0 to 100, for the sounds and videos with your quotes.", &n(cur, "quoteVolume"), "80"),
+                addr("/quotes", "About 1040 × 400 (more if your quotes have videos). It only shows while a quote is up. The sounds and videos play through this source, so leave its audio on in your streaming software."),
+                f("link", "", "Try It", "A quote at random on your stream, with its media.", "", "call:suiteTest:quotes"),
+                f("head", "", &format!("Your Quotes ({})", list.len()), "", "", ""),
+                f("quoteadd", "", "Add a Quote", "Type it and press Enter, or click Add Quote. It gets the next number. To add a sound, video or GIF, click Add Media on it below.", "", ""),
+            ];
+            if list.len() > 8 || !find.is_empty() { v.push(f("quotefind", "", "Find a Quote", "Its number, or words in it.", &find, "")); }
+            // (newest first; narrowed to a number, or to the words; twenty at a time)
+            let want: Vec<String> = find.to_lowercase().split_whitespace().map(String::from).collect();
+            let num = find.trim().trim_start_matches('#').parse::<u64>().ok();
+            let shown: Vec<&Value> = list.iter().rev().filter(|q| match num {
+                Some(k) => q["n"].as_u64() == Some(k),
+                None => { let t = q["text"].as_str().unwrap_or("").to_lowercase(); want.iter().all(|w| t.contains(w.as_str())) }
+            }).collect();
+            const PER: usize = 20;
+            let pages = shown.len().div_ceil(PER).max(1);
+            let page = page.min(pages - 1);
+            if shown.is_empty() {
+                v.push(f("note", "", if list.is_empty() { "No quotes yet. Add one above, or let your moderators add them in chat." } else { "No quote matches that. Click Show All to see them all again." }, "", "", ""));
+            }
+            for q in shown.iter().skip(page * PER).take(PER) {
+                let m = &q["media"];
+                let kind = m["kind"].as_str().filter(|k| matches!(*k, "pic" | "video" | "audio") && m["src"].as_str().is_some_and(|x| x.starts_with("/overlay/"))).unwrap_or("");
+                let by = q["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!("Added by {b}")).unwrap_or_else(|| "Added".into());
+                let day = q["date"].as_str().filter(|d| !d.is_empty()).map(|d| format!(" on {d}")).unwrap_or_default();
+                let media = if kind.is_empty() { String::new() } else { format!("{}\t{}", m["src"].as_str().unwrap_or(""), quote_media_said(m)) };
+                // (its words as the row's note, as they are: a label is cut at a "|")
+                v.push(f("quoterow", &q["n"].to_string(), &format!("{by}{day}"), q["text"].as_str().unwrap_or(""), kind, &media));
+            }
+            if pages > 1 {
+                let mut b = Vec::new();
+                if page > 0 { b.push("quote:page:prev=Newer"); }
+                if page + 1 < pages { b.push("quote:page:next=Older"); }
+                v.push(f("buttons", "", "", &format!("Page {} of {}.", page + 1, pages), "", &b.join("|")));
+            }
+            v }),
         "answers" => ("Quick Answers".into(), vec![
             f("suiteprev", &qa_list(s(cur, "qaList")).first().map(|a| a.1.replace("{user}", "PixelPanda").replace("{song}", "A Song You Love by Your Favourite Artist")).unwrap_or_default(), "", "", "answers", &theme_of(cur)),
             theme_field(cur),
             f("note", "", "A pop-up on your stream that answers a viewer by name. When a message has the words you list, it shows @their name and your answer. It never hides or skips a message: your chat stays as it is.", "", "", ""),
-            f("note", "", "When Chat Says: the words to listen for, with a comma between each way of asking. A message matches when it has all the words of one of them, in any order, so \u{201c}how request\u{201d} matches \u{201c}how do I request a song?\u{201d}. In the answer, {user} is their name and {song} is what's playing.", "", "", ""),
-            f("answers", "qaList", "Your Answers", "", if s(cur, "qaList").trim().is_empty() { QA_DEFAULT } else { s(cur, "qaList") }, ""),
+            f("answers", "qaList", "Your Answers", "", if s(cur, "qaList").trim().is_empty() { QA_DEFAULT } else { s(cur, "qaList") }, if on(cur, "qaChat", false) { "1" } else { "0" }),
             f("number", "qaSecs", "How long it shows", "Seconds. If more are waiting, each takes its turn.", &n(cur, "qaSecs"), "10"),
             f("number", "qaCool", "Before the same answer again", "Seconds. So a busy chat doesn't get the same pop-up over and over.", &n(cur, "qaCool"), "30"),
-            f("toggle", "qaChat", "Answer in chat too", "The same words, sent as a reply to them.", if on(cur, "qaChat", false) { "true" } else { "false" }, ""),
             addr("/answers", "About 1040 × 400. It only shows while it's answering someone."),
             f("link", "", "Try it", "Your first answer, to you.", "", "call:suiteTest:answers"),
         ]),
@@ -1876,29 +2055,44 @@ pub fn pgame_set(actions: &mut [Value], kind: &str, field: &str, text: &str) {
 pub const QA_DEFAULT: &str = r#"[{"ask":"how request, how song request, request a song","say":"Here's how! Type !sr and a song's name or its link."},{"ask":"what song, song name, whats playing","say":"This is {song}."}]"#;
 /// Quick Answers as kept (a list of what to listen for and what to say); nothing kept yet: the ones it starts with
 pub fn qa_list(kept: &str) -> Vec<(String, String)> {
-    let kept = if kept.trim().is_empty() { QA_DEFAULT } else { kept };
-    serde_json::from_str::<Vec<Value>>(kept).unwrap_or_default().iter().map(|a| (a["ask"].as_str().unwrap_or("").to_string(), a["say"].as_str().unwrap_or("").to_string())).collect()
+    qa_full(kept).into_iter().map(|a| (a.0, a.1)).collect()
 }
-fn qa_keep(list: &[(String, String)]) -> String {
-    Value::Array(list.iter().map(|(ask, say)| json!({ "ask": ask, "say": say })).collect()).to_string()
+/// Each answer with its own "post it in chat too" (None: not chosen for it yet, so it goes by the old switch
+/// that was for all of them)
+fn qa_full(kept: &str) -> Vec<(String, String, Option<bool>)> {
+    let kept = if kept.trim().is_empty() { QA_DEFAULT } else { kept };
+    serde_json::from_str::<Vec<Value>>(kept).unwrap_or_default().iter().map(|a| (a["ask"].as_str().unwrap_or("").to_string(), a["say"].as_str().unwrap_or("").to_string(), a["chat"].as_bool())).collect()
+}
+fn qa_keep(list: &[(String, String, Option<bool>)]) -> String {
+    Value::Array(list.iter().map(|(ask, say, chat)| match chat { Some(c) => json!({ "ask": ask, "say": say, "chat": c }), None => json!({ "ask": ask, "say": say }) }).collect()).to_string()
+}
+/// Whether each answer is posted in chat too (`all`: the old switch for all of them, for any not chosen yet)
+pub fn qa_chats(kept: &str, all: bool) -> Vec<bool> {
+    qa_full(kept).iter().map(|a| a.2.unwrap_or(all)).collect()
+}
+/// One answer's "post it in chat too", switched over
+pub fn qa_chat(kept: &str, i: usize, all: bool) -> String {
+    let mut list = qa_full(kept);
+    if let Some(a) = list.get_mut(i) { a.2 = Some(!a.2.unwrap_or(all)); }
+    qa_keep(&list)
 }
 /// An empty answer added at the end, to fill in (30 at most; one still empty isn't added to)
 pub fn qa_add(kept: &str) -> Result<String, String> {
-    let mut list = qa_list(kept);
+    let mut list = qa_full(kept);
     if list.len() >= 30 { return Err("That's 30 answers, the most there can be. Take one away first.".into()); }
     if list.last().is_some_and(|a| a.0.trim().is_empty() && a.1.trim().is_empty()) { return Err("Fill in the empty one first.".into()); }
-    list.push((String::new(), String::new()));
+    list.push((String::new(), String::new(), Some(false)));
     Ok(qa_keep(&list))
 }
 /// One taken away
 pub fn qa_del(kept: &str, i: usize) -> String {
-    let mut list = qa_list(kept);
+    let mut list = qa_full(kept);
     if i < list.len() { list.remove(i); }
     qa_keep(&list)
 }
 /// One's words to listen for ("ask") or its answer ("say"), as typed: 200 characters at most
 pub fn qa_set(kept: &str, i: usize, part: &str, text: &str) -> String {
-    let mut list = qa_list(kept);
+    let mut list = qa_full(kept);
     if let Some(a) = list.get_mut(i) {
         let t: String = text.chars().take(200).collect();
         if part == "ask" { a.0 = t } else { a.1 = t }
@@ -1978,6 +2172,7 @@ pub fn method(act: &str) -> Option<&'static str> {
     // (Co-Stream's guests: any number, each row's key ending in their name; a sign-out names them (guestOut))
     if act.starts_with("out:twitch:guest:") { return Some("signOutGuest"); }
     if act.starts_with("out:kick:guest:") { return Some("signOutKickGuest"); }
+    if act.starts_with("out:youtube:guest:") { return Some("signOutYouTubeGuest"); }
     if act.starts_with("in:twitch:guest") { return Some("signInGuest"); }
     if act.starts_with("link:twitch:guest") { return Some("signInGuestCopy"); }
     if act.starts_with("in:kick:guest") { return Some("signInKickGuest"); }

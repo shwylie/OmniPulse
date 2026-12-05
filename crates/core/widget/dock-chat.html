@@ -75,6 +75,14 @@
   .badge.kb { background: #3a3f47; color: #e6e8ee; } .badge.kb-moderator, .badge.kb-verified { background: #53fc18; color: #0b0e0f; } .badge.kb-vip { background: #ffc93c; color: #1a1300; }
   .badge.kb-og { background: #4dd4ff; color: #04202a; } .badge.kb-founder { background: #ff8a3d; color: #1f0d00; } .badge.kb-broadcaster { background: #ff4f4f; color: #fff; } .badge.kb-staff { background: #a970ff; color: #fff; } .badge.kb-subscriber, .badge.kb-sub_gifter { background: #7aa2ff; color: #0a1330; }
   .badge.b { background: #ff4f4f; } .badge.m { background: #3ccd6c; } .badge.v { background: #e05ce0; } .badge.s { background: #7aa2ff; } .badge.f { background: #ffb547; }
+  [hidden] { display: none !important; }
+  /* Kick's badges it sends no picture for (host, moderator, VIP, gifter...): drawn here, each a small square in its colour */
+  .badge.kbi { display: inline-grid; place-items: center; width: 1.2em; height: 1.2em; min-width: 0; padding: 0; vertical-align: -0.16em; }
+  .badge.kbi svg { width: 0.86em; height: 0.86em; fill: currentColor; display: block; }
+  .badge.kb-moderator { background: #1e90ff; color: #fff; } .badge.kb-og { background: #2ee6c5; color: #04202a; }
+  .badge.kb-g2 { background: #a970ff; color: #fff; } .badge.kb-g3 { background: #ff4f4f; color: #fff; } .badge.kb-g4 { background: #ffc93c; color: #1a1300; } .badge.kb-g5 { background: #53fc18; color: #0b0e0f; }
+  /* a GIF sent in Twitch chat: under the words, small enough not to push chat away */
+  .text img.gif { display: block; height: auto; max-height: 8em; max-width: min(100%, 15em); margin: 3px 0 1px; border-radius: 6px; }
   .name { font-weight: 700; cursor: pointer; }
   .name:hover { text-decoration: underline; }
   .text img { height: 1.6em; vertical-align: middle; margin: -0.3em 0; }
@@ -344,6 +352,38 @@
   #sugg span img { height: 18px; width: auto; }
   #sugg span.on { background: var(--line); color: var(--text); }
   #sugg .how { flex-basis: 100%; font-size: 10.5px; color: var(--dim); padding: 0 2px; }
+  /* "/" commands and Quick Actions (the bolt): one list over the box; and the raid box, a channel for each platform */
+  form button#cmdBtn { padding: 0 7px; background: transparent; border: 1px solid var(--line); color: var(--dim); display: inline-grid; place-items: center; }
+  form button#cmdBtn svg { width: 15px; height: 15px; fill: currentColor; }
+  form button#cmdBtn:hover, form button#cmdBtn[aria-expanded="true"] { color: var(--text); border-color: var(--dim); }
+  #cmds, #raid { position: absolute; left: 8px; right: 8px; bottom: calc(100% + 4px); display: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px #0008; z-index: 31; }
+  #cmds { max-height: min(330px, 60vh); overflow-y: auto; padding: 4px; }
+  #cmds.open, #raid.open { display: block; }
+  #cmds .crow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  #cmds .crow.on, #cmds .crow:hover { background: var(--line); }
+  #cmds .crow b { font-weight: 700; color: var(--text); }
+  #cmds .crow .a { color: var(--accent); }
+  #cmds .crow .d { flex-basis: 100%; color: var(--dim); font-size: 11px; }
+  #cmds .crow.sure b { color: var(--danger); }
+  #cmds .how { font-size: 10.5px; color: var(--dim); padding: 4px 8px 2px; }
+  #raid { padding: 10px; }
+  #raid h3 { margin: 0 0 8px; font-size: 13px; font-weight: 700; }
+  #raid .rrow { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  #raid .rrow svg { width: 16px; height: 16px; flex: none; margin: 0; }
+  #raid .rrow input { flex: 1; min-width: 0; padding: 5px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--text); font: inherit; }
+  #raid .rrow input:focus { outline: none; border-color: var(--accent); }
+  #raid .rrow .wip { color: var(--dim); font-size: 11px; flex: none; }
+  #raidFound { display: flex; flex-direction: column; gap: 2px; margin: 0 0 6px 24px; max-height: 150px; overflow-y: auto; }
+  #raidFound button { display: flex; align-items: baseline; gap: 6px; text-align: left; border: 0; border-radius: 6px; padding: 3px 8px; background: transparent; color: var(--text); font-weight: 400; }
+  #raidFound button:hover { background: var(--line); }
+  #raidFound button .g { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #raidFound button .live { color: var(--danger); font-size: 10px; font-weight: 700; }
+  #raidFound .none { color: var(--dim); font-size: 11px; padding: 2px 8px; }
+  #raid .how { margin: 0 0 8px; color: var(--dim); font-size: 11px; }
+  #raid .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+  #raid .acts button { padding: 4px 12px; }
+  #raid .acts button.quiet { background: transparent; border: 1px solid var(--line); color: var(--text); font-weight: 400; }
+  #raid .acts button.stop { background: var(--danger); color: #fff; }
 </style>
 </head>
 <body>
@@ -378,6 +418,7 @@
   <label><input type="checkbox" id="oTime"> Times</label>
   <label><input type="checkbox" id="oSplit"> Split by Stream</label>
   <label><input type="checkbox" id="oBadges" checked> Badges</label>
+  <label><input type="checkbox" id="oGifs" checked> GIFs</label>
   <label><input type="checkbox" id="oHover"> Buttons Only on Hover</label>
   <label><input type="checkbox" id="oConfirm" checked> Ask Before Banning</label>
   <label>Time-out <select id="oSecs"><option value="60">1 min</option><option value="300">5 min</option><option value="600" selected>10 min</option><option value="3600">1 hour</option><option value="86400">1 day</option></select></label>
@@ -387,6 +428,7 @@
   <span class="head">Catching Up</span>
   <label><input type="checkbox" id="oGroup"> Group Each Person's Messages</label>
   <label><input type="checkbox" id="oFold" checked> Fold Repeats Into One Line</label>
+  <label title="When the bot (or you) sends the same message to Twitch and Kick, it shows once, with each platform's mark"><input type="checkbox" id="oOnce" checked> Show the Bot's Messages Once</label>
   <label>Commands (!) <select id="oCmds"><option value="chat">In Chat</option><option value="column">In Their Own Column</option><option value="hide">Hidden</option></select></label>
   <label><input type="checkbox" id="oHlTop" checked> Keep Highlighted Messages at the Top</label>
   <span class="head">Moderation Shows</span>
@@ -412,10 +454,20 @@
 <button id="more" type="button">New messages &#8595;</button>
 <form id="send" autocomplete="off">
   <select id="to" title="Where it goes"><option value="all">Both</option><option value="twitch">Twitch</option><option value="kick">Kick</option></select>
-  <input id="text" maxlength="500" placeholder="Send a message (Tab completes @names and emotes)">
+  <input id="text" maxlength="500" placeholder="Send a message, or type / for commands">
   <button type="button" id="emoBtn" data-tip="Emotes" aria-label="Emotes" aria-expanded="false">&#128578;</button>
   <div id="emo" role="dialog" aria-label="Emotes"><input id="emoFind" placeholder="Find an emote" autocomplete="off"><div id="emoList"></div></div>
   <div id="sugg" role="listbox"></div>
+  <button type="button" id="cmdBtn" data-tip="Quick actions: clear chat, raid, shout out and more. You can also type / in the box" aria-label="Quick actions" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg></button>
+  <div id="cmds" role="listbox" aria-label="Commands"></div>
+  <div id="raid" role="dialog" aria-label="Raid a channel">
+    <h3>Raid a Channel</h3>
+    <div class="rrow"><svg viewBox="0 0 24 24" class="pm twitch"><path d="M4.3 2 3 5.4v13.8h4.7V22h2.7l2.6-2.8h3.8l5.2-5.3V2zm16 11-2.9 3h-4.7l-2.6 2.6V16H6.3V3.7h14zm-2.9-6v5.3h-1.8V7zm-4.8 0v5.3h-1.8V7z"/></svg><input id="raidTw" maxlength="40" placeholder="A Twitch channel" autocomplete="off"></div>
+    <div id="raidFound"></div>
+    <div class="rrow"><svg viewBox="0 0 24 24" class="pm kick"><path d="M3 2h6v6h2V5h2V2h8v8h-2v2h-2v2h2v2h2v6h-8v-3h-2v-3H9v6H3z"/></svg><input id="raidKk" maxlength="40" placeholder="A Kick channel" autocomplete="off"><span class="wip" data-tip="Sent as Kick's own /host command. Not tried on a real Kick channel yet">(WIP)</span></div>
+    <p class="how" id="raidSays"></p>
+    <div class="acts"><button type="button" id="raidGo">Start the Raid</button><button type="button" class="stop" id="raidStop" hidden>Cancel the Raid</button><button type="button" class="quiet" id="raidShut">Close</button></div>
+  </div>
   <button type="submit" class="ib" data-tip="Send it" aria-label="Send it"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg></button>
 </form>
 <script>
@@ -444,6 +496,8 @@
     // commands go ("chat", "column" or "hide"); the highlighted kept at the top; your priority viewers, and
     // whether moderators can flag a message for you)
     group: store.get("group", false), fold: store.get("fold", true), cmds: store.get("cmds", "chat"), hlTop: store.get("hlTop", true),
+    // (GIFs sent in Twitch chat shown as pictures; the bot's message to several platforms shown once)
+    gifs: store.get("gifs", true), once: store.get("once", true),
     prioOn: store.get("prioOn", true), prio: store.get("prio", ""), flags: store.get("flags", false),
   };
   let last = 0, cleared = 0;
@@ -476,7 +530,7 @@
     $("fTwitch").setAttribute("aria-pressed", String(opt.twitch));
     $("fKick").setAttribute("aria-pressed", String(opt.kick));
     $("oTime").checked = opt.time; $("oBadges").checked = opt.badges; $("oHover").checked = opt.hover; $("oConfirm").checked = opt.confirm;
-    $("oSplit").checked = !!opt.split;
+    $("oSplit").checked = !!opt.split; $("oGifs").checked = opt.gifs !== false; $("oOnce").checked = opt.once !== false;
     document.body.classList.toggle("split", !!opt.split && shared.on);
     $("oSecs").value = opt.secs; $("oSize").value = opt.size; $("to").value = opt.to; $("oStyle").value = opt.style;
     document.documentElement.style.setProperty("--fs", opt.size + "px");
@@ -519,8 +573,9 @@
   setInterval(pullSettings, PV ? 500 : 3000);
   pullSettings();
   function show(r) {
-    const p = r.dataset.platform;
-    r.hidden = (p === "twitch" && !opt.twitch) || (p === "kick" && !opt.kick);
+    // (a message that went to several platforms: hidden only when none of them shows)
+    const ps = (r.dataset.pls || r.dataset.platform || "").split(" ");
+    r.hidden = ps.every((p) => (p === "twitch" && !opt.twitch) || (p === "kick" && !opt.kick));
     const t = r.querySelector(".time"); if (t) t.hidden = !opt.time;
     r.querySelectorAll(".badge, .xb").forEach((b) => { b.hidden = !opt.badges; });
   }
@@ -531,6 +586,8 @@
   $("oTime").onchange = (e) => setOpt("time", e.target.checked);
   $("oSplit").onchange = (e) => setOpt("split", e.target.checked);
   $("oBadges").onchange = (e) => setOpt("badges", e.target.checked);
+  $("oGifs").onchange = (e) => setOpt("gifs", e.target.checked);
+  $("oOnce").onchange = (e) => setOpt("once", e.target.checked);
   $("oHover").onchange = (e) => setOpt("hover", e.target.checked);
   $("oConfirm").onchange = (e) => setOpt("confirm", e.target.checked);
   $("oGroup").onchange = (e) => setOpt("group", e.target.checked);
@@ -547,6 +604,8 @@
 
   // ---------- a message: its emotes as pictures (Twitch's by place, Kick's by their [emote:id:name]) ----------
   function emoteImg(src, name) { const i = document.createElement("img"); i.src = src; i.alt = name; i.title = name; return i; }
+  // (a GIF sent in Twitch chat: its address used exactly as Twitch sent it, as Twitch asks)
+  function gifImg(src, name) { const i = emoteImg(src, name); i.className = "gif"; i.loading = "lazy"; i.referrerPolicy = "no-referrer"; return i; }
 
   // (BetterTTV, FrankerFaceZ and 7TV emotes: their words in a message as pictures, as its switches say;
   // OmniPulse fetches the lists, global and your channel's, and they're taken again as they change)
@@ -597,7 +656,7 @@
     }
     // (your own message as you sent it, which Twitch doesn't send back with its emotes' places: each word that's one
     // of your Twitch emotes shown as it)
-    if (m.self && !m.emotes && ownEmotes.length) {
+    if (m.self && !m.emotes && !m.gifs && ownEmotes.length) {
       const mine = new Map(ownEmotes.filter((e) => e.f === "twitch").map((e) => [e.c, e.u]));
       for (const part of text.split(/(\s+)/)) out.push(mine.has(part) ? emoteImg(mine.get(part), part) : document.createTextNode(part));
       return out;
@@ -608,13 +667,15 @@
       const [id, places] = part.split(":");
       (places || "").split(",").forEach((p) => { const [a, b] = p.split("-").map(Number); if (b >= a) spots.push([a, b, id]); });
     });
+    // (Twitch's GIFs: "start-end|id|address,..." counted the same way; off, their words stay as Twitch wrote them)
+    if (opt.gifs !== false) for (const g of String(m.gifs || "").matchAll(/(\d+)-(\d+)\|[^|,]*\|(https:\/\/[^\s,|]+)/g)) { const a = Number(g[1]), b = Number(g[2]); if (b >= a) spots.push([a, b, "", g[3]]); }
     spots.sort((x, y) => x[0] - y[0]);
     let at = 0;
-    for (const [a, b, id] of spots) {
+    for (const [a, b, id, gif] of spots) {
       if (a < at) continue;
       if (a > at) out.push(document.createTextNode(chars.slice(at, a).join("")));
       const name = chars.slice(a, b + 1).join("");
-      out.push(emoteImg("https://static-cdn.jtvnw.net/emoticons/v2/" + encodeURIComponent(id) + "/default/dark/1.0", name));
+      out.push(gif ? gifImg(gif, name) : emoteImg("https://static-cdn.jtvnw.net/emoticons/v2/" + encodeURIComponent(id) + "/default/dark/1.0", name));
       at = b + 1;
     }
     if (at < chars.length) out.push(document.createTextNode(chars.slice(at).join("")));
@@ -632,6 +693,29 @@
   // others by their own names (Kick sends no pictures for them), and the ones chatters carry from outside the
   // stream (FrankerFaceZ, BetterTTV, Chatterino, 7TV), looked up by the app ----------
   const KICK_SHORT = { broadcaster: "Host", moderator: "Mod", vip: "VIP", og: "OG", founder: "Founder", subscriber: "Sub", sub_gifter: "Gifter", verified: "\u2713", staff: "Staff" };
+  // (Kick's badges, drawn: OmniPulse's own drawings in Kick's colours, since Kick sends none. A gifter's colour
+  // goes up with how many they've gifted)
+  const KICK_ICON = {
+    broadcaster: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
+    moderator: "M21.5 2.5h-3.2L8.6 12.2l-1.4-1.4-1.4 1.4 2 2-4.1 4.1 2 2 4.1-4.1 2 2 1.4-1.4-1.4-1.4 9.7-9.7z",
+    vip: "M6 3h12l4 6-10 12L2 9z",
+    sub_gifter: "M3 7h18v4H3zM4 12h7v8H4zM13 12h7v8h-7zM12 7 8 3 6.6 4.4 9.2 7zM12 7l4-4 1.4 1.4L14.8 7z",
+    founder: "M3 18h18v2H3zM3 7l4.5 4L12 4l4.5 7L21 7l-1.6 9H4.6z",
+    subscriber: "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z",
+    verified: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
+    staff: "M3 2h6v6h2V5h2V2h8v8h-2v2h-2v2h2v2h2v6h-8v-3h-2v-3H9v6H3z",
+  };
+  const KICK_NAME = { broadcaster: "Host (the streamer)", moderator: "Moderator", vip: "VIP", og: "OG", founder: "Founder", subscriber: "Subscriber", sub_gifter: "Sub Gifter", verified: "Verified", staff: "Kick Staff" };
+  function kickBadge(b) {
+    const t = String(b.type || "").toLowerCase(), cls = t.replace(/[^a-z_]/g, ""), n = Number(b.count) || 0;
+    const s = document.createElement("span");
+    s.title = (KICK_NAME[t] || b.text || t) + (n > 1 ? " (" + n + ")" : "");
+    if (!KICK_ICON[t]) { s.className = "badge kb kb-" + cls; s.textContent = KICK_SHORT[t] || b.text || t; return s; }
+    s.className = "badge kb kbi kb-" + cls + (t === "sub_gifter" ? (n >= 200 ? " kb-g5" : n >= 100 ? " kb-g4" : n >= 50 ? " kb-g3" : n >= 25 ? " kb-g2" : "") : "");
+    const NS = "http://www.w3.org/2000/svg", v = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
+    v.setAttribute("viewBox", "0 0 24 24"); v.setAttribute("aria-hidden", "true"); p.setAttribute("d", KICK_ICON[t]); v.append(p); s.append(v);
+    return s;
+  }
   function badgeImg(u, t) { const i = document.createElement("img"); i.className = "badge bimg"; i.src = u; i.alt = t || ""; i.title = t || ""; return i; }
   function platformBadges(m, letters) {
     const out = [];
@@ -641,7 +725,7 @@
       for (const b of m.badgeList || (m.badges || []).map((t) => ({ type: t, text: t }))) {
         const t = String(b.type || "").toLowerCase();
         if (t === "subscriber" && imgs.length) continue;
-        const s = document.createElement("span"); s.className = "badge kb kb-" + t.replace(/[^a-z_]/g, ""); s.textContent = KICK_SHORT[t] || b.text || t; s.title = (b.text || t) + (b.count > 1 ? " (" + b.count + ")" : ""); out.push(s);
+        out.push(kickBadge(b));
       }
     } else if (!imgs.length) out.push(...letters());
     const x = document.createElement("span"); x.className = "xb"; x.dataset.ub = (m.platform || "twitch") + ":" + (m.userId || ""); extFill(x); out.push(x);
@@ -798,6 +882,7 @@
     r.dataset.at = String(Date.now());
     rows.set(m.n, line);
     show(line);
+    onceNote(m, pl, col, line);
     if (stay) col.scrollTop = col.scrollHeight; else if (col === log) $("more").classList.add("show");
     if (!m.self) pileUp(m, line);
     return true;
@@ -920,11 +1005,40 @@
     }
   }
 
+  const PNAME = { twitch: "Twitch", kick: "Kick", youtube: "YouTube", tiktok: "TikTok" };
+  function pmark(pl) {
+    const NS = "http://www.w3.org/2000/svg";
+    const mark = document.createElementNS(NS, "svg"); mark.setAttribute("viewBox", "0 0 24 24"); mark.classList.add("pm", pl);
+    const mp = document.createElementNS(NS, "path"); mp.setAttribute("d", MARKS[pl]); mark.append(mp);
+    const mt = document.createElementNS(NS, "title"); mt.textContent = PNAME[pl] || "Twitch"; mark.append(mt);
+    return mark;
+  }
+  // Once: the same message from the bot (or from you) on several platforms is one row, with a mark for each
+  // platform it went to, so you don't read the bot's answer two or three times
+  const ONCE_MS = 15000;
+  let sent = [];
+  const onceKey = (m) => String(m.text || "").replace(/\[emote:\d+:([^\]]*)\]/g, "$1").replace(/\s+/g, " ").trim().toLowerCase();
+  function onceNote(m, pl, col, el) { if (m.self && !m.shared) sent.push({ key: onceKey(m), at: Date.now(), col, el, pls: [pl] }); }
+  function onceTake(m, pl, col) {
+    if (opt.once === false || !m.self || m.shared) return false;
+    const key = onceKey(m), now = Date.now();
+    sent = sent.filter((x) => now - x.at < ONCE_MS && x.el.isConnected);
+    const hit = key && sent.find((x) => x.key === key && x.col === col && !x.pls.includes(pl));
+    if (!hit) return false;
+    hit.pls.push(pl);
+    const el = hit.el, marks = el.querySelectorAll(":scope > .pm"), mark = pmark(pl);
+    if (marks.length) marks[marks.length - 1].after(mark); else el.insertBefore(mark, el.querySelector(":scope > .text"));
+    if (el.classList.contains("msg")) { el.dataset.pls = hit.pls.join(" "); show(el); }
+    rows.set(m.n, el);
+    return true;
+  }
+
   function addMessage(m) {
     if (m.notice) return addNotice(m.notice, /^Couldn't/.test(m.notice));
     heard(m);
     const pl = ["kick", "youtube", "tiktok"].includes(m.platform) ? m.platform : "twitch";
     const col = colOf(m);
+    if (onceTake(m, pl, col)) return;
     if (groupTake(m, pl, col)) return;
     const r = document.createElement("div");
     r.className = "msg " + pl + (m.first ? " first" : "") + (m.me ? " me" : "") + (m.gone ? " gone" : "") + (m.shared ? " shared" : "");
@@ -936,10 +1050,7 @@
     // (its buttons first, so they sit on the right of its first line; under it when the dock's narrow)
     const mod = !m.self && !READ_ONLY.includes(m.platform) ? modButtons(m) : null;
     if (mod && !narrow) r.append(mod);
-    const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg"); mark.setAttribute("viewBox", "0 0 24 24"); mark.classList.add("pm", pl);
-    const mp = document.createElementNS("http://www.w3.org/2000/svg", "path"); mp.setAttribute("d", MARKS[pl]); mark.append(mp);
-    const mt = document.createElementNS("http://www.w3.org/2000/svg", "title"); mt.textContent = pl === "kick" ? "Kick" : pl === "youtube" ? "YouTube" : pl === "tiktok" ? "TikTok" : "Twitch"; mark.append(mt);
-    r.append(mark);
+    r.append(pmark(pl));
     // (the badges as the platform draws them, where it's sent them; else a letter for each)
     r.append(...platformBadges(m, () => BADGES.filter(([key]) => (m.badges || []).includes(key)).map(([, cls, label, title]) => { const b = document.createElement("span"); b.className = "badge " + cls; b.textContent = label; b.title = title; return b; })));
     const name = document.createElement("span");
@@ -952,6 +1063,7 @@
     if (mod && narrow) r.append(mod);
     rows.set(m.n, r);
     show(r);
+    onceNote(m, pl, col, r);
     if (!foldTake(m, r, col)) place(r, m);
     if (!m.self) pileUp(m, r);
   }
@@ -968,7 +1080,7 @@
   const guestCols = new Map();
   function guestKey(m) {
     if (!shared.on || !m || !m.channel) return "";
-    const g = (shared.guests || []).find((x) => x.plat === (m.platform === "kick" ? "kick" : "twitch") && String(x.name).toLowerCase() === String(m.channel).toLowerCase());
+    const g = (shared.guests || []).find((x) => x.plat === (m.platform === "kick" ? "kick" : m.platform === "youtube" ? "youtube" : "twitch") && String(x.name).toLowerCase() === String(m.channel).toLowerCase());
     return g ? g.plat + ":" + String(g.name).toLowerCase() : "";
   }
   function isGuestMsg(m) { return !!guestKey(m); }
@@ -1006,7 +1118,7 @@
       const k = g.plat + ":" + String(g.name).toLowerCase();
       if (guestCols.has(k)) continue;
       const col = document.createElement("div"); col.className = "col guest";
-      const head = document.createElement("div"); head.className = "colhead"; head.textContent = (g.label || g.name) + (g.plat === "kick" ? " (Kick)" : "");
+      const head = document.createElement("div"); head.className = "colhead"; head.textContent = (g.label || g.name) + (g.plat === "kick" ? " (Kick)" : g.plat === "youtube" ? " (YouTube)" : "");
       const glog = document.createElement("div"); glog.className = "glog";
       col.append(head, glog); $("logs").append(col); guestCols.set(k, glog);
     }
@@ -1101,7 +1213,7 @@
   // ---------- Tab: completes the word before the caret: "@" and a name from chat (the latest first), else an
   // emote you can use. Tab again for the next, Shift+Tab for the one before; the choices show above the box ----------
   const chatters = new Map();
-  function heard(m) { const name = m.user || m.login; if (!name || m.self) return; chatters.delete(name.toLowerCase()); chatters.set(name.toLowerCase(), { name, platform: m.platform }); while (chatters.size > 500) chatters.delete(chatters.keys().next().value); }
+  function heard(m) { const name = m.user || m.login; if (!name || m.self) return; chatters.delete(name.toLowerCase()); chatters.set(name.toLowerCase(), { name, platform: m.platform, login: m.login || "", userId: m.userId || "" }); while (chatters.size > 500) chatters.delete(chatters.keys().next().value); }
   let comp = null;
   function suggClose() { comp = null; $("sugg").classList.remove("open"); }
   function suggDraw() {
@@ -1123,6 +1235,174 @@
     i.value = before + comp.rest;
     i.setSelectionRange(before.length, before.length);
   }
+  // ---------- "/" commands and Quick Actions (the bolt beside the box): one list. Typing "/" shows it, narrowed
+  // as you type; the bolt shows it all. Nothing that starts with "/" is ever sent to chat as words (but /me) ----------
+  const nameOf = (a) => String(a || "").trim().split(/\s+/)[0].replace(/^@/, "");
+  // (a viewer by name: the platform they're on and their id, from what chat's said; else where your messages go)
+  function whoIs(name) {
+    const c = chatters.get(String(name).toLowerCase()), to = $("to").value;
+    return { platform: c ? c.platform : to === "kick" ? "kick" : "twitch", user: c ? c.name : name, login: c && c.login ? c.login : String(name).toLowerCase(), userId: c ? c.userId : "" };
+  }
+  const mode = (k, on, tell, extra) => act(Object.assign({ do: "chatmode", mode: k, on, tell }, extra || {}));
+  const CMDS = [
+    { c: "clear", t: "Clear Chat", d: "Clears chat on Twitch and Kick. YouTube and TikTok don't let other apps clear theirs.", sure: "clear chat", run: () => act({ do: "clearchat" }) },
+    { c: "raid", a: "[channel]", t: "Raid a Channel", d: "Opens the raid box, with a channel to pick for each platform.", run: (a) => raidOpen(nameOf(a)) },
+    { c: "unraid", t: "Cancel the Raid", d: "Stops a Twitch raid that hasn't left yet.", run: () => act({ do: "unraid" }) },
+    { c: "shoutout", a: "<name>", t: "Shout Out a Channel", d: "Twitch's shoutout, for the channel you name.", need: "a channel's name", run: (a) => act({ do: "shoutout", user: nameOf(a) }) },
+    { c: "announce", a: "<message>", t: "Announce", d: "Posts your message as a Twitch announcement.", need: "your message", run: (a) => act({ do: "announce", text: a }) },
+    { c: "title", a: "<title>", t: "Change the Title", d: "Sets your stream's title on Twitch and Kick.", need: "the new title", run: (a) => act({ do: "setinfo", title: a, category: "", twitch: true, kick: true, tell: true }) },
+    { c: "game", a: "<category>", t: "Change the Category", d: "Sets your category on Twitch and Kick.", need: "the category's name", run: (a) => act({ do: "setinfo", title: "", category: a, twitch: true, kick: true, tell: true }) },
+    { c: "marker", a: "[note]", t: "Add a Stream Marker", d: "Marks this moment in your Twitch video, to find it later.", run: (a) => act({ do: "marker", text: a }) },
+    { c: "ad", a: "[seconds]", t: "Run an Ad", d: "Starts a Twitch ad break: 30 to 180 seconds, 60 if you don't say.", sure: "run an ad", run: (a) => act({ do: "ad", seconds: Number(a) || 60 }) },
+    { c: "timeout", a: "<name> [seconds]", t: "Time Someone Out", d: "For as long as you say, or your usual time-out.", need: "their name", run: (a) => act(Object.assign({ do: "timeout", seconds: Number(a.split(/\s+/)[1]) || Number(opt.secs) || 600 }, whoIs(nameOf(a)))) },
+    { c: "ban", a: "<name> [reason]", t: "Ban Someone", d: "Bans them where they chatted.", need: "their name", run: (a) => act(Object.assign({ do: "ban", reason: a.trim().split(/\s+/).slice(1).join(" ") }, whoIs(nameOf(a)))) },
+    { c: "unban", a: "<name>", t: "Let Someone Back In", d: "Lifts a ban or a time-out.", need: "their name", run: (a) => act(Object.assign({ do: "unban" }, whoIs(nameOf(a)))) },
+    { c: "slow", a: "[seconds]", t: "Slow Mode On", d: "Twitch: viewers wait between messages. 10 seconds if you don't say.", run: (a) => mode("slow", true, "Slow mode is on.", { secs: Number(a) || 10 }) },
+    { c: "slowoff", t: "Slow Mode Off", run: () => mode("slow", false, "Slow mode is off.") },
+    { c: "followers", a: "[minutes]", t: "Followers Only On", d: "Twitch: only followers chat. Add minutes to ask how long they've followed.", run: (a) => mode("follow", true, "Followers only is on.", { mins: Number(a) || 0 }) },
+    { c: "followersoff", t: "Followers Only Off", run: () => mode("follow", false, "Followers only is off.") },
+    { c: "subscribers", t: "Subscribers Only On", d: "Twitch: only subscribers chat.", run: () => mode("sub", true, "Subscribers only is on.") },
+    { c: "subscribersoff", t: "Subscribers Only Off", run: () => mode("sub", false, "Subscribers only is off.") },
+    { c: "emoteonly", t: "Emotes Only On", d: "Twitch: only emotes can be sent.", run: () => mode("emote", true, "Emotes only is on.") },
+    { c: "emoteonlyoff", t: "Emotes Only Off", run: () => mode("emote", false, "Emotes only is off.") },
+    { c: "uniquechat", t: "Unique Chat On", d: "Twitch: nobody can repeat a message.", run: () => mode("unique", true, "Unique chat is on.") },
+    { c: "uniquechatoff", t: "Unique Chat Off", run: () => mode("unique", false, "Unique chat is off.") },
+    { c: "shield", t: "Shield Mode On", d: "Twitch's Shield Mode, for a hate raid.", run: () => act({ do: "shield", on: true, tell: "Shield Mode is on." }) },
+    { c: "shieldoff", t: "Shield Mode Off", run: () => act({ do: "shield", on: false, tell: "Shield Mode is off." }) },
+  ];
+  const ALIAS = { so: "shoutout", host: "raid", commercial: "ad", category: "game", to: "timeout", untimeout: "unban", clearchat: "clear" };
+  const cmdFind = (name) => CMDS.find((x) => x.c === (ALIAS[name] || name));
+  let cmdList = [], cmdAt = 0, cmdAll = false;
+  function cmdsClose() { $("cmds").classList.remove("open"); $("cmdBtn").setAttribute("aria-expanded", "false"); cmdList = []; cmdAll = false; }
+  // (the list drawn: all of them by what they do (the bolt), or the ones that match what's typed, by their "/")
+  function cmdsShow(list, all) {
+    const box = $("cmds"); box.textContent = "";
+    cmdList = list; cmdAll = all;
+    if (!list.length) { cmdsClose(); return; }
+    cmdAt = Math.min(cmdAt, list.length - 1);
+    list.forEach((x, k) => {
+      const r = document.createElement("div"); r.className = "crow" + (k === cmdAt ? " on" : ""); r.setAttribute("role", "option");
+      const b = document.createElement("b"); b.textContent = all ? x.t : "/" + x.c; r.append(b);
+      const a = document.createElement("span"); a.className = "a"; a.textContent = all ? "/" + x.c + (x.a ? " " + x.a : "") : x.a || ""; r.append(a);
+      if (x.d) { const dd = document.createElement("span"); dd.className = "d"; dd.textContent = x.d; r.append(dd); }
+      r.onmousedown = (e) => { e.preventDefault(); cmdAt = k; cmdPick(r); };
+      box.append(r);
+    });
+    const how = document.createElement("div"); how.className = "how";
+    how.textContent = all ? "Click one. You can also type / in the box." : list.length > 1 ? "Up and Down choose. Enter runs it, Tab fills it in." : "Enter runs it.";
+    box.append(how);
+    box.classList.add("open");
+    const lit = box.querySelector(".crow.on"); if (lit) lit.scrollIntoView({ block: "nearest" });
+  }
+  // (one picked: with something to fill in, it goes in the box for you to finish; else it runs. Clicked, Clear
+  // Chat and Run an Ad ask twice; typed, they don't, as typing it is asking)
+  function cmdPick(row) {
+    const x = cmdList[cmdAt], i = $("text");
+    if (!x) return;
+    if (x.need) { i.value = "/" + x.c + " "; i.focus(); cmdTyped(); return; }
+    if (x.sure && row && !row.classList.contains("sure")) {
+      row.classList.add("sure"); row.querySelector("b").textContent = "Click again to " + x.sure;
+      setTimeout(() => { if (row.isConnected) { row.classList.remove("sure"); row.querySelector("b").textContent = cmdAll ? x.t : "/" + x.c; } }, 3000);
+      return;
+    }
+    i.value = ""; cmdsClose(); x.run("");
+  }
+  function cmdTyped() {
+    if (SUITE) return;
+    const m = /^\/(\S*)(\s?)/.exec($("text").value);
+    if (!m) { if (!cmdAll) cmdsClose(); return; }
+    suggClose(); emoOpen(false);
+    const p = m[1].toLowerCase();
+    // (its name finished: just that one, as a reminder of what goes after it)
+    if (m[2]) { const x = cmdFind(p); cmdAt = 0; cmdsShow(x ? [x] : [], false); return; }
+    cmdsShow(CMDS.filter((x) => x.c.startsWith(p) || (p && Object.keys(ALIAS).some((k) => ALIAS[k] === x.c && k.startsWith(p)))), false);
+  }
+  function cmdRun(text) {
+    const m = /^\/(\S*)\s*([\s\S]*)$/.exec(text), name = (m[1] || "").toLowerCase(), arg = (m[2] || "").trim(), x = cmdFind(name);
+    if (!x) { addNotice(name ? "There's no /" + name + " command. Type / to see them all." : "Type / and a command's name, like /clear.", true); return; }
+    if (x.need && !arg) { addNotice("Type /" + x.c + " and then " + x.need + "."); return; }
+    x.run(arg);
+  }
+  $("text").addEventListener("input", cmdTyped);
+  $("cmdBtn").onclick = () => {
+    const was = cmdAll && $("cmds").classList.contains("open");
+    cmdsClose();
+    if (was) return;
+    emoOpen(false); suggClose(); raidShut();
+    cmdAt = -1; cmdsShow(CMDS, true);
+    $("cmdBtn").setAttribute("aria-expanded", "true");
+  };
+  if (SUITE) $("cmdBtn").hidden = true;
+  document.addEventListener("mousedown", (e) => { if (!e.target.closest("#cmds, #cmdBtn, #text")) cmdsClose(); });
+  // (while the typed list is up: Up and Down choose, Tab fills the name in, Enter runs it or fills it in)
+  $("text").addEventListener("keydown", (e) => {
+    if (!$("cmds").classList.contains("open")) return;
+    if (e.key === "Escape") { cmdsClose(); return; }
+    if (cmdAll || !/^\/\S*$/.test($("text").value)) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); cmdAt = (cmdAt + (e.key === "ArrowDown" ? 1 : -1) + cmdList.length) % cmdList.length; cmdsShow(cmdList, false); return; }
+    if (e.key === "Tab") { e.preventDefault(); e.stopImmediatePropagation(); const x = cmdList[cmdAt]; if (x) { $("text").value = "/" + x.c + " "; cmdTyped(); } return; }
+    if (e.key === "Enter") { e.preventDefault(); e.stopImmediatePropagation(); cmdPick(null); }
+  });
+
+  // ---------- the raid box: a channel for each platform. Twitch's found as you type (live ones first, by the
+  // chatbot); Kick's by its name. A Twitch raid leaves after 90 seconds, or when you click Raid Now on Twitch;
+  // till then it can be cancelled here ----------
+  const RAID_HOW = "Fill in one or both. A Twitch raid leaves after 90 seconds, or sooner if you click Raid Now on Twitch.";
+  let raidT = 0, raidQ = "", raidPollT = 0;
+  function raidShut() { $("raid").classList.remove("open"); clearTimeout(raidPollT); }
+  function raidOpen(name) {
+    cmdsClose(); emoOpen(false); suggClose();
+    $("raid").classList.add("open");
+    if (name) $("raidTw").value = name;
+    $("raidSays").textContent = RAID_HOW;
+    $("raidTw").focus();
+    raidFind(); raidPoll();
+  }
+  function raidFind() {
+    clearTimeout(raidT);
+    raidT = setTimeout(() => {
+      const q = $("raidTw").value.trim().replace(/^@/, "");
+      if (q === raidQ) return;
+      raidQ = q;
+      if (q.length >= 2) act({ do: "raidfind", q }); else { $("raidFound").textContent = ""; $("raidFound").dataset.q = ""; }
+    }, 350);
+  }
+  function raidDraw(rd) {
+    if (!rd) return;
+    const box = $("raidFound");
+    if (rd.q && rd.q === raidQ && rd.q !== box.dataset.q) {
+      box.dataset.q = rd.q; box.textContent = "";
+      for (const c of rd.list || []) {
+        const b = document.createElement("button"); b.type = "button";
+        const n = document.createElement("span"); n.textContent = c.name || c.login; b.append(n);
+        if (c.live) { const l = document.createElement("span"); l.className = "live"; l.textContent = "LIVE"; b.append(l); }
+        const g = document.createElement("span"); g.className = "g"; g.textContent = c.live ? c.game || "" : "Offline"; b.append(g);
+        b.onclick = () => { $("raidTw").value = c.login; raidQ = c.login; box.textContent = ""; };
+        box.append(b);
+      }
+      if (!(rd.list || []).length) { const n = document.createElement("div"); n.className = "none"; n.textContent = "No Twitch channel found by that name."; box.append(n); }
+    }
+    const g = rd.going;
+    $("raidStop").hidden = !g;
+    if (g) $("raidSays").textContent = "Raiding " + g.name + " on Twitch. It leaves in " + Math.max(0, Math.ceil((g.at + 90000 - Date.now()) / 1000)) + " seconds, or when you click Raid Now on Twitch.";
+    else if (/^Raiding /.test($("raidSays").textContent)) $("raidSays").textContent = RAID_HOW;
+  }
+  async function raidPoll() {
+    clearTimeout(raidPollT);
+    if (!$("raid").classList.contains("open")) return;
+    try { const s = await (await fetch("/now.json", { cache: "no-store" })).json(); raidDraw(s.suite && s.suite.raidbox); } catch (e) {}
+    raidPollT = setTimeout(raidPoll, 700);
+  }
+  $("raidTw").oninput = raidFind;
+  $("raidGo").onclick = () => {
+    const tw = $("raidTw").value.trim().replace(/^@/, ""), kk = $("raidKk").value.trim().replace(/^@/, "");
+    if (!tw && !kk) { $("raidSays").textContent = "Type a channel's name first."; return; }
+    act({ do: "raid", twitch: tw, kick: kk });
+  };
+  $("raidStop").onclick = () => act({ do: "unraid" });
+  $("raidShut").onclick = () => { raidShut(); $("text").focus(); };
+  for (const id of ["raidTw", "raidKk"]) $(id).onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("raidGo").click(); } if (e.key === "Escape") { raidShut(); $("text").focus(); } };
+
   $("text").addEventListener("keydown", (e) => {
     if (e.key === "Escape") { suggClose(); return; }
     if (e.key !== "Tab") { if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) suggClose(); return; }
@@ -1154,6 +1434,8 @@
     e.preventDefault();
     const text = $("text").value.trim();
     if (!text) return;
+    // (a "/" command: run here, never sent to chat as words. /me goes on to chat, where Twitch knows it)
+    if (!SUITE && text.startsWith("/") && !/^\/me\s/i.test(text)) { $("text").value = ""; cmdsClose(); cmdRun(text); return; }
     act({ do: "say", text, platform: $("to").value });
     $("text").value = "";
   };

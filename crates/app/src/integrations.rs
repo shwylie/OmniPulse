@@ -439,6 +439,8 @@ pub fn widget_state(prefs: &Value, t: Option<&Track>, by: &str, pos_ms: u64, dur
     if let (Some(o), Some(x)) = (state.as_object_mut(), SUITE.lock().ok().and_then(|c| c.clone())) { o.insert("suite".into(), x); }
     // (the Social Plug's platforms and look, with it on)
     if set(prefs, "socials") { if let Some(o) = state.as_object_mut() { o.insert("socials".into(), crate::socials::widget_json(prefs)); } }
+    // (One Look for All Your Widgets: laid over each widget that follows it)
+    crate::lookall::apply(&mut state, prefs);
     state
 }
 

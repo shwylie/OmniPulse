@@ -117,6 +117,21 @@
   #answer .tl i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--c1), var(--c2)); transform-origin: left; animation: qa-run var(--secs, 10s) linear forwards; }
   body.t-comic #answer .tl, body.t-pastel #answer .tl, body.t-y2k #answer .tl, body.t-sticker #answer .tl { background: rgba(0, 0, 0, 0.12); }
   @keyframes qa-run { to { transform: scaleX(0); } }
+  /* Quotes: the quote's words, its number and day, its GIF or video with it (its sound plays unseen) */
+  #quote { width: 94%; display: flex; flex-direction: column; gap: 0.55rem; }
+  #quote .qm { display: block; max-width: 100%; max-height: 13rem; margin: 0 auto; border-radius: 0.6rem; object-fit: contain; }
+  #quote .words { position: relative; font-size: 1.35rem; line-height: 1.35; font-weight: 700; overflow-wrap: anywhere; padding-left: 2.1rem; }
+  #quote .words::before { content: "\201C"; position: absolute; left: 0; top: -0.55rem; font-size: 3.4rem; line-height: 1; color: var(--c1); font-family: Georgia, serif; }
+  #quote .foot { display: flex; align-items: center; gap: 0.5rem; font-size: 0.95rem; font-weight: 800; color: var(--c1); }
+  #quote .foot .day { color: inherit; opacity: 0.75; font-weight: 600; }
+  #quote .foot svg { width: 1rem; height: 1rem; fill: currentColor; flex: none; }
+  #quote .foot .sound { margin-left: auto; display: flex; gap: 0.15rem; align-items: flex-end; height: 1rem; }
+  #quote .foot .sound i { width: 0.2rem; background: var(--c2); border-radius: 0.1rem; animation: q-bar 0.9s ease-in-out infinite alternate; }
+  #quote .foot .sound i:nth-child(2) { animation-delay: -0.3s; } #quote .foot .sound i:nth-child(3) { animation-delay: -0.6s; }
+  @keyframes q-bar { from { height: 20%; } to { height: 100%; } }
+  #quote .tl { height: 0.25rem; border-radius: 0.2rem; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+  #quote .tl i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--c1), var(--c2)); transform-origin: left; animation: qa-run var(--secs, 8s) linear forwards; }
+  body.t-comic #quote .tl, body.t-pastel #quote .tl, body.t-y2k #quote .tl, body.t-sticker #quote .tl { background: rgba(0, 0, 0, 0.12); }
   /* Twitch's special trains: each its own colours over yours, a slow sheen across the box, and its own mark */
   #hype.train[data-kind] { position: relative; overflow: hidden; box-shadow: 0 0 0 0.1rem var(--c1), 0 0.3rem 1.4rem color-mix(in srgb, var(--c1) 45%, transparent); }
   #hype.train[data-kind="golden_kappa"] { --c1: #ffd76e; --c2: #ff9f1a; background: linear-gradient(135deg, rgba(48, 32, 4, 0.9), rgba(18, 12, 2, 0.9)); }
@@ -915,6 +930,40 @@
     box.style.setProperty("--secs", Math.max(1, cur.secs - Math.max(0, ((a.now || cur.at) - cur.at) / 1000)).toFixed(1) + "s");
     swap(box);
   }
+  // (Quotes: the one said now, with its GIF or video shown and its sound played; the next one swaps in; none: it
+  // goes, and what it was playing stops)
+  let quoteK = 0;
+  const quiet = (el) => { if (el) el.querySelectorAll("audio, video").forEach((m) => { try { m.pause(); m.removeAttribute("src"); m.load(); } catch (e) {} }); };
+  function quotes() {
+    const a = suite.quotes || {}, cur = a.on ? a.cur : null;
+    let box = $("quote");
+    if (!cur) { if (box && quoteK) { quiet(box); moving(box); box.classList.remove("in"); box.classList.add("out"); box.id = ""; setTimeout(() => box.remove(), outMs()); } quoteK = 0; return; }
+    if (box && quoteK === cur.k) return;
+    quoteK = cur.k;
+    quiet(box);
+    box = document.createElement("div"); box.id = "quote"; box.className = "panel";
+    const m = cur.media && /^(\/overlay\/[A-Za-z0-9.]+|https:\/\/\S+)$/.test(String(cur.media.src || "")) ? cur.media : null;
+    const vol = Math.max(0, Math.min(1, (Number(a.volume) >= 0 ? Number(a.volume) : 80) / 100));
+    if (m && m.kind === "pic") { const img = document.createElement("img"); img.className = "qm"; img.alt = ""; img.src = m.src; box.append(img); }
+    if (m && (m.kind === "video" || m.kind === "audio")) {
+      const el = document.createElement(m.kind);
+      el.src = m.src; el.volume = vol; el.preload = "auto";
+      if (m.kind === "video") { el.className = "qm"; el.playsInline = true; box.append(el); } else { el.style.display = "none"; box.append(el); }
+      // (a preview never makes a sound; a browser that won't play sound by itself still shows the video)
+      if (PREVIEW) el.muted = true;
+      const go = () => el.play().catch(() => { if (m.kind === "video") { el.muted = true; el.play().catch(() => {}); } });
+      setTimeout(go, 50);
+    }
+    const words = document.createElement("div"); words.className = "words"; words.textContent = cur.text;
+    const foot = document.createElement("div"); foot.className = "foot";
+    foot.innerHTML = '<span class="num"></span><span class="day"></span>' + (m && m.kind === "audio" ? '<span class="sound"><i></i><i></i><i></i></span>' : "");
+    foot.querySelector(".num").textContent = "#" + cur.n;
+    foot.querySelector(".day").textContent = cur.date || "";
+    const tl = document.createElement("div"); tl.className = "tl"; tl.innerHTML = "<i></i>";
+    box.append(words, foot, tl);
+    box.style.setProperty("--secs", Math.max(1, cur.secs - Math.max(0, ((a.now || cur.at) - cur.at) / 1000)).toFixed(1) + "s");
+    swap(box);
+  }
   let wheelAt = 0;
   function wheel() {
     const w = suite.wheel || {};
@@ -1104,6 +1153,7 @@
     else if (PATH === "/hype") { fit(520, suite.hype && suite.hype.train ? 140 : 110); hype(); }
     else if (PATH === "/voteskip") { fit(520, 130); voteskip(); }
     else if (PATH === "/answers") { fit(520, 200); answers(); }
+    else if (PATH === "/quotes") { const m = suite.quotes && suite.quotes.cur && suite.quotes.cur.media; fit(520, m && m.kind !== "audio" ? 420 : 200); quotes(); }
     else if (PATH === "/games") { fit(520, 300); games(); }
     else if (PATH === "/wheel") { fit(520, 560); wheel(); }
     else if (PATH === "/leaderboard") { fit(420, 380); leaderboard(); }

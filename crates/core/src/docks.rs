@@ -301,6 +301,21 @@ pub fn page_preview_set(v: Option<(String, Value)>) {
 /// map Bubbles to Cards and Ribbon to Plain themselves)
 pub const LOOK_KEYS: [&str; 6] = ["look", "accent", "font", "corners", "density", "style"];
 
+/// One Look for All Your Widgets: the Multichat Overlay's design while it follows that look (None: its own)
+static OVERALL_STYLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn overall_style_set(v: Option<String>) {
+    let mut g = OVERALL_STYLE.lock().unwrap();
+    if *g != v { *g = v; PAGE_SETTINGS_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+}
+
+fn with_overall(page: &str, mut opt: Value) -> Value {
+    if page.starts_with("multichat") {
+        if let (Some(s), Some(o)) = (OVERALL_STYLE.lock().unwrap().clone(), opt.as_object_mut()) { o.insert("style".into(), json!(s)); }
+    }
+    opt
+}
+
 pub fn with_chat_look(page: &str, opt: Value, chat: &Value) -> Value {
     if page == "chat" || page.starts_with("multichat") || !chat.is_object() { return opt; }
     let follows = opt.get("follow").map(|f| f != false).unwrap_or(true);
@@ -318,14 +333,14 @@ pub fn page_settings(page: &str, preview: bool) -> Value {
     let chat = PAGE_SETTINGS.lock().unwrap().as_ref().map(|a| a["chat"].clone()).unwrap_or(Value::Null);
     if preview {
         if let Some((_, opt)) = PAGE_PREVIEW.lock().unwrap().as_ref().filter(|x| x.0 == page) {
-            return json!({ "n": PAGE_PREVIEW_N.load(std::sync::atomic::Ordering::Relaxed), "opt": with_chat_look(page, opt.clone(), &chat), "theme": APP_THEME.lock().unwrap().clone() });
+            return json!({ "n": PAGE_PREVIEW_N.load(std::sync::atomic::Ordering::Relaxed), "opt": with_overall(page, with_chat_look(page, opt.clone(), &chat)), "theme": APP_THEME.lock().unwrap().clone() });
         }
     }
     let opt = PAGE_SETTINGS.lock().unwrap().as_ref().map(|a| a[page].clone()).unwrap_or(Value::Null);
     // (none kept yet: the chat's look alone, so a fresh dock matches it from the start)
     let opt = if opt.is_null() && chat.is_object() { with_chat_look(page, json!({}), &chat) } else { with_chat_look(page, opt, &chat) };
     let n = PAGE_SETTINGS_N.load(std::sync::atomic::Ordering::Relaxed);
-    json!({ "n": n, "opt": opt, "theme": APP_THEME.lock().unwrap().clone() })
+    json!({ "n": n, "opt": with_overall(page, opt), "theme": APP_THEME.lock().unwrap().clone() })
 }
 
 /// Who may ask a dock to do something: a page of the widget's own server (OBS's dock), never another site
@@ -356,7 +371,8 @@ pub fn dock_do(cmd: Value) -> Result<String, String> {
         "hldismiss" => { hl_dismiss(cmd["n"].as_u64()); Ok(String::new()) }
         "hlclear" => { hl_clear(); Ok(String::new()) }
         // (its settings changed on the page itself, its gear in OBS: kept by OmniPulse, as its own page's)
-        "delete" | "timeout" | "ban" | "unban" | "say" | "rerun" | "settings" | "autoban" | "chatmode" | "shield" | "clearchat" | "lockdown" | "info" | "catsearch" | "setinfo" | "refund" | "stats" => {
+        "delete" | "timeout" | "ban" | "unban" | "say" | "rerun" | "settings" | "autoban" | "chatmode" | "shield" | "clearchat" | "lockdown" | "info" | "catsearch" | "setinfo" | "refund" | "stats"
+        | "raid" | "unraid" | "raidfind" | "shoutout" | "announce" | "marker" | "ad" => {
             let mut cmd = cmd;
             // (an action run again: the event as it was kept, from the feed)
             if cmd["do"] == "rerun" {

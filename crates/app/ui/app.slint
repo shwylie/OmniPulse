@@ -266,6 +266,18 @@ export global RainPics {
     in property <[image]> list;
 }
 
+/// The Scene Creator's scene: each thing in it, where it is and how big (as fractions of the scene), its picture
+/// if it's one of yours, and the picked one's box
+export struct SceneRect { x: float, y: float, w: float, h: float, name: string, pic: image, has-pic: bool, picked: bool, widget: bool }
+export global SceneLook {
+    in-out property <[SceneRect]> items;
+    in-out property <bool> has-sel;
+    in-out property <float> sel-x;
+    in-out property <float> sel-y;
+    in-out property <float> sel-w;
+    in-out property <float> sel-h;
+}
+
 export struct HudPt { x: float, y: float }
 export global HudLook {
     in-out property <image> shot;
@@ -340,7 +352,7 @@ export struct BotTile { id: string, name: string, state: string, line1: string, 
 export struct BotFeat { id: string, name: string, note: string, on: bool, open: bool, changed: bool }
 export struct BotStep { id: string, title: string, note: string, state: string, optional: bool }
 export struct BotLine { who: string, heard: string, did: string, platform: string }
-export struct BotField { key: string, kind: string, label: string, note: string, value: string, extra: string, changed: bool, n: int, opts: [string], opt-ids: [string], c1: color, c2: color, cols: [color], words: styled-text, pic: image }
+export struct BotField { key: string, kind: string, label: string, note: string, value: string, extra: string, changed: bool, n: int, opts: [string], opt-ids: [string], c1: color, c2: color, cols: [color], flags: [bool], words: styled-text, pic: image }
 // (an artist you follow: whether on SoundCloud and on Spotify, for its menu)
 export struct Item { name: string, sub: string, art: image, plat: string, on-sc: bool, on-sp: bool, on-yt: bool, row: Row }
 /// A page being loaded: each platform it asks, and whether it's answered yet
@@ -350,6 +362,8 @@ export struct LoadStep { plat: string, name: string, done: bool }
 export struct FlowField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, tint: color }
 /// A trigger or a step: which kind it is (of the page's list of them), what it says, what it asks for
 export struct FlowNode { kind-at: int, note: string, fields: [FlowField], depth: int, label: string }
+/// An action's own random list: the word for it in a step (%name%), its lines, and whether a viewer keeps theirs
+export struct FlowList { name: string, items: string, same: bool }
 /// A trigger's or a step's menu: a category's heading, or one in it (hit: what's searched for)
 export struct MenuEntry { cat: string, label: string, head: bool, hit: bool }
 /// An action in the page's list: its name, what starts it and how many steps, on or off
@@ -543,6 +557,149 @@ component Pill inherits Rectangle {
     }
     TipSpot { tip: root.tip; hover: ta.has-hover; }
     ta := TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { root.right-click(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } clicked => { Tips.on = false; root.clicked(); } }
+}
+
+/// A number from 0 to 255 as hex ("ff"), for a colour's code
+global ColourHex {
+    pure function digit(n: int) -> string { return n < 10 ? "" + n : n == 10 ? "a" : n == 11 ? "b" : n == 12 ? "c" : n == 13 ? "d" : n == 14 ? "e" : "f"; }
+    public pure function of(n: int) -> string { return (n < 16 ? "" : self.digit(floor(n / 16))) + self.digit(mod(n, 16)); }
+    pure function two(n: int) -> string { return (n < 16 ? "0" : "") + self.of(n); }
+    /// A colour's code ("#3a7bd5")
+    public pure function hex(c: color) -> string { return "#" + self.two(c.red) + self.two(c.green) + self.two(c.blue); }
+}
+
+/// One of a colour's three sliders (Hue, Saturation, Brightness): its name over it, its number at the end. Dragged,
+/// clicked anywhere along it, or moved a step at a time with the wheel. moved(0 to 1).
+component HsbSlider inherits Rectangle {
+    in property <string> label;
+    in property <float> value;
+    in property <int> top: 100;
+    in property <brush> track;
+    callback moved(float);
+    height: 40px;
+    Text { x: 0px; y: 0px; text: root.label; color: Theme.muted; font-size: 11px; font-weight: 600; }
+    Rectangle {
+        x: 0px;
+        y: 17px;
+        width: parent.width - 42px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.track;
+        border-width: 1px;
+        border-color: #00000060;
+        Rectangle {
+            x: clamp(parent.width * root.value - 11px, -2px, parent.width - 20px);
+            y: -2px;
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            border-width: 1px;
+            border-color: #000000b0;
+            Rectangle { x: 1px; y: 1px; width: 20px; height: 20px; border-radius: 10px; border-width: 3px; border-color: #ffffff; }
+        }
+        sta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.moved(clamp(self.mouse-x / self.width, 0, 1)); } }
+            moved => { if self.pressed { root.moved(clamp(self.mouse-x / self.width, 0, 1)); } }
+            scroll-event(e) => {
+                if (e.delta-y == 0) { return reject; }
+                root.moved(clamp((round(root.value * root.top) + (e.delta-y > 0 ? 1 : -1)) / root.top, 0, 1));
+                accept
+            }
+        }
+    }
+    Text { x: parent.width - 36px; y: 17px; width: 36px; height: 18px; text: round(root.value * root.top); horizontal-alignment: right; vertical-alignment: center; color: Theme.text; font-size: 13px; font-weight: 700; }
+}
+
+/// Choosing a colour, the same way everywhere in the app: the colour as a swatch, which opens a palette right
+/// there (twelve hues in four shades, and greys), with your theme's two accents, the theme's own (where a colour
+/// can be left to it), and three sliders for a colour of your own: Hue, Saturation and Brightness. picked(hex)
+/// when one's clicked, or the sliders' colour is used.
+component ColourPick inherits Rectangle {
+    in property <color> shown;
+    in property <bool> has-value: true;
+    in property <bool> can-clear;
+    in property <string> clear-label: "Use the Theme's Own";
+    in property <length> size: 36px;
+    callback picked(string);
+    callback clear();
+    // (your own colour, on the sliders: each 0 to 1; they start from the colour there now)
+    property <float> h;
+    property <float> s: 1;
+    property <float> v: 1;
+    property <color> own: hsv(mod(root.h * 360, 360), root.s, root.v);
+    function take(c: color) { root.h = c.to-hsv().hue / 360; root.s = c.to-hsv().saturation; root.v = c.to-hsv().value; }
+    public function open() { root.take(root.has-value ? root.shown : Theme.accent); pal.show(); }
+    property <[{ c: color, h: string }]> sw: [{ c: #fa9e9e, h: "#fa9e9e" }, { c: #fabd9e, h: "#fabd9e" }, { c: #fadb9e, h: "#fadb9e" }, { c: #faf29e, h: "#faf29e" }, { c: #ccfa9e, h: "#ccfa9e" }, { c: #9efabd, h: "#9efabd" }, { c: #9efaeb, h: "#9efaeb" }, { c: #9ee3fa, h: "#9ee3fa" }, { c: #9ebdfa, h: "#9ebdfa" }, { c: #b59efa, h: "#b59efa" }, { c: #e39efa, h: "#e39efa" }, { c: #fa9ed4, h: "#fa9ed4" }, { c: #fa4c4c, h: "#fa4c4c" }, { c: #fa864c, h: "#fa864c" }, { c: #fac04c, h: "#fac04c" }, { c: #faec4c, h: "#faec4c" }, { c: #a3fa4c, h: "#a3fa4c" }, { c: #4cfa86, h: "#4cfa86" }, { c: #4cfadd, h: "#4cfadd" }, { c: #4ccffa, h: "#4ccffa" }, { c: #4c86fa, h: "#4c86fa" }, { c: #784cfa, h: "#784cfa" }, { c: #cf4cfa, h: "#cf4cfa" }, { c: #fa4cb2, h: "#fa4cb2" }, { c: #f20d0d, h: "#f20d0d" }, { c: #f2590d, h: "#f2590d" }, { c: #f2a60d, h: "#f2a60d" }, { c: #f2df0d, h: "#f2df0d" }, { c: #80f20d, h: "#80f20d" }, { c: #0df259, h: "#0df259" }, { c: #0df2cc, h: "#0df2cc" }, { c: #0db9f2, h: "#0db9f2" }, { c: #0d59f2, h: "#0d59f2" }, { c: #460df2, h: "#460df2" }, { c: #b90df2, h: "#b90df2" }, { c: #f20d93, h: "#f20d93" }, { c: #9c1111, h: "#9c1111" }, { c: #9c4011, h: "#9c4011" }, { c: #9c6e11, h: "#9c6e11" }, { c: #9c9111, h: "#9c9111" }, { c: #579c11, h: "#579c11" }, { c: #119c40, h: "#119c40" }, { c: #119c85, h: "#119c85" }, { c: #11799c, h: "#11799c" }, { c: #11409c, h: "#11409c" }, { c: #34119c, h: "#34119c" }, { c: #79119c, h: "#79119c" }, { c: #9c1162, h: "#9c1162" }, { c: #ffffff, h: "#ffffff" }, { c: #e8e8e8, h: "#e8e8e8" }, { c: #d1d1d1, h: "#d1d1d1" }, { c: #b9b9b9, h: "#b9b9b9" }, { c: #a2a2a2, h: "#a2a2a2" }, { c: #8b8b8b, h: "#8b8b8b" }, { c: #747474, h: "#747474" }, { c: #5d5d5d, h: "#5d5d5d" }, { c: #464646, h: "#464646" }, { c: #2e2e2e, h: "#2e2e2e" }, { c: #171717, h: "#171717" }, { c: #000000, h: "#000000" }];
+    width: root.size;
+    height: root.size;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: cpa.has-hover ? Theme.text : Theme.line;
+    background: root.has-value ? root.shown : Theme.bg;
+    if !root.has-value: Text { text: "Auto"; color: Theme.muted; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+    cpa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open(); } }
+    TipSpot { tip: "Choose a colour"; hover: cpa.has-hover; }
+    pal := PopupWindow {
+        PopBeat { }
+        x: 0px;
+        y: root.height + 6px;
+        width: 12 * 24px + 20px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.menu;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: #00000070;
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text { text: "Pick a Colour"; color: Theme.text; font-size: 12px; font-weight: 700; }
+                VerticalLayout {
+                    spacing: 2px;
+                    for r in 5: HorizontalLayout {
+                        spacing: 2px;
+                        for c in 12: Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 5px;
+                            background: root.sw[r * 12 + c].c;
+                            border-width: sa.has-hover ? 2px : 0px;
+                            border-color: Theme.text;
+                            sa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.picked(root.sw[r * 12 + c].h); pal.close(); } }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text { text: "Your theme:"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    for t in [Theme.accent-own, Theme.accent-2-own]: Rectangle {
+                        width: 22px; height: 22px; border-radius: 11px; background: t;
+                        border-width: ta.has-hover ? 2px : 0px; border-color: Theme.text;
+                        ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.picked("#" + (t.red < 16 ? "0" : "") + ColourHex.of(t.red) + (t.green < 16 ? "0" : "") + ColourHex.of(t.green) + (t.blue < 16 ? "0" : "") + ColourHex.of(t.blue)); pal.close(); } }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                Text { text: "Your Own Colour"; color: Theme.text; font-size: 12px; font-weight: 700; }
+                HsbSlider { label: "Hue"; value: root.h; top: 360; track: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%); moved(x) => { root.h = x; } }
+                HsbSlider { label: "Saturation"; value: root.s; track: @linear-gradient(90deg, hsv(mod(root.h * 360, 360), 0, root.v) 0%, hsv(mod(root.h * 360, 360), 1, root.v) 100%); moved(x) => { root.s = x; } }
+                HsbSlider { label: "Brightness"; value: root.v; track: @linear-gradient(90deg, #000000 0%, hsv(mod(root.h * 360, 360), root.s, 1) 100%); moved(x) => { root.v = x; } }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Rectangle { width: 38px; height: 38px; border-radius: 9px; background: root.own; border-width: 1px; border-color: Theme.line; }
+                    Pill { label: "Use This Colour"; clicked => { root.picked(ColourHex.hex(root.own)); pal.close(); } }
+                }
+                if root.can-clear && root.has-value: HorizontalLayout {
+                    alignment: start;
+                    Pill { label: root.clear-label; clicked => { pal.close(); root.clear(); } }
+                }
+            }
+        }
+    }
 }
 
 component Range inherits Rectangle {
@@ -1608,17 +1765,7 @@ component FlowFieldsView inherits VerticalLayout {
                 border-color: fcti.has-focus ? Theme.accent : Theme.line;
                 fcti := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: fl.value; edited => { root.changed(i, self.text); } }
             }
-            Rectangle {
-                width: 44px;
-                height: 32px;
-                y: (parent.height - self.height) / 2;
-                border-radius: 8px;
-                background: fl.tint;
-                border-width: 1px;
-                border-color: fcta.has-hover ? Theme.accent : Theme.line;
-                fcta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i, 0); } }
-                TipSpot { hover: fcta.has-hover; tip: "Pick a colour"; }
-            }
+            VerticalLayout { alignment: center; ColourPick { size: 32px; shown: fl.tint; picked(h) => { root.changed(i, h); } } }
         }
         if fl.kind == "program" || fl.kind == "scene" || fl.kind == "source" || fl.kind == "reward" || fl.kind == "mscene" || fl.kind == "mlayer" || fl.kind == "meffect" || fl.kind == "mtrack" || fl.kind == "sscene" || fl.kind == "ssource" || fl.kind == "light": VerticalLayout {
             alignment: center;
@@ -3860,8 +4007,38 @@ component HudEditor inherits Rectangle {
     property <string> poly;
     property <string> path-d;
     property <string> marks-d;
-    property <length> fx;
-    property <length> fy;
+    property <float> ffx;
+    property <float> ffy;
+    property <float> ox;
+    property <float> oy;
+    property <float> om;
+    // (zoomed in on the screenshot, to mark small parts: how far (1 shows all of it), and where the picture's top
+    // left sits; what both were before Fine-Tune zoomed in by itself)
+    property <float> zoom: 1;
+    property <float> nz;
+    property <length> pan-x;
+    property <length> pan-y;
+    property <length> pan0-x;
+    property <length> pan0-y;
+    property <float> zoom-was: 1;
+    property <length> pan-was-x;
+    property <length> pan-was-y;
+    pure function zoom-up(z: float) -> float { z < 1.45 ? 1.5 : z < 1.95 ? 2 : z < 2.95 ? 3 : z < 3.95 ? 4 : z < 5.95 ? 6 : 8 }
+    pure function zoom-down(z: float) -> float { z > 6.05 ? 6 : z > 4.05 ? 4 : z > 3.05 ? 3 : z > 2.05 ? 2 : z > 1.55 ? 1.5 : 1 }
+    // (zoomed to z, the spot at cx, cy of the stage staying where it is)
+    function zoom-to(z: float, cx: length, cy: length) {
+        root.nz = clamp(z, 1, 8);
+        root.pan-x = clamp(cx - (cx - canvas.x) * root.nz / root.zoom, stage.width - stage.width * root.nz, 0px);
+        root.pan-y = clamp(cy - (cy - canvas.y) * root.nz / root.zoom, stage.height - stage.height * root.nz, 0px);
+        root.zoom = root.nz;
+    }
+    // (zoomed in on the picked frame: it fills about half the stage, in the middle)
+    function zoom-frame() {
+        root.nz = clamp(min(0.5 / max(0.01, HudLook.sel-w), 0.5 / max(0.01, HudLook.sel-h)), 1, 8);
+        root.pan-x = clamp(stage.width / 2 - stage.width * root.nz * (HudLook.sel-x + HudLook.sel-w / 2), stage.width - stage.width * root.nz, 0px);
+        root.pan-y = clamp(stage.height / 2 - stage.height * root.nz * (HudLook.sel-y + HudLook.sel-h / 2), stage.height - stage.height * root.nz, 0px);
+        root.zoom = root.nz;
+    }
     function drop-outline() { root.count = 0; root.poly = ""; root.path-d = ""; root.marks-d = ""; }
     function finish-outline() { if (root.count >= 3) { root.act("hud:poly:" + root.poly); } root.drop-outline(); }
     // (what a press there does: draw, move or size; where it started)
@@ -3870,18 +4047,20 @@ component HudEditor inherits Rectangle {
     property <length> sy;
     property <length> dx: ta.mouse-x - root.sx;
     property <length> dy: ta.mouse-y - root.sy;
+    // (a box being drawn, moved or sized: not the screenshot being moved about)
+    property <bool> busy: root.mode == "draw" || root.mode == "move" || root.mode == "size";
     // (the picked frame's box, on the stage)
-    property <length> bx: stage.width * HudLook.sel-x;
-    property <length> by: stage.height * HudLook.sel-y;
-    property <length> bw: stage.width * HudLook.sel-w;
-    property <length> bh: stage.height * HudLook.sel-h;
+    property <length> bx: canvas.width * HudLook.sel-x;
+    property <length> by: canvas.height * HudLook.sel-y;
+    property <length> bw: canvas.width * HudLook.sel-w;
+    property <length> bh: canvas.height * HudLook.sel-h;
     property <bool> over-corner: HudLook.has-sel && ta.has-hover && abs(ta.mouse-x - (root.bx + root.bw)) < 10px && abs(ta.mouse-y - (root.by + root.bh)) < 10px;
     property <bool> over-sel: HudLook.has-sel && ta.has-hover && ta.mouse-x >= root.bx && ta.mouse-x <= root.bx + root.bw && ta.mouse-y >= root.by && ta.mouse-y <= root.by + root.bh;
     // (the box shown while dragging: drawn from where it started, moved, or sized from its corner)
-    property <length> gx: root.mode == "draw" ? max(0px, min(root.sx, ta.mouse-x)) : root.mode == "move" ? clamp(root.bx + root.dx, 0px, stage.width - root.bw) : root.bx;
-    property <length> gy: root.mode == "draw" ? max(0px, min(root.sy, ta.mouse-y)) : root.mode == "move" ? clamp(root.by + root.dy, 0px, stage.height - root.bh) : root.by;
-    property <length> gw: root.mode == "draw" ? abs(clamp(ta.mouse-x, 0px, stage.width) - root.sx) : root.mode == "size" ? clamp(root.bw + root.dx, 8px, stage.width - root.bx) : root.bw;
-    property <length> gh: root.mode == "draw" ? abs(clamp(ta.mouse-y, 0px, stage.height) - root.sy) : root.mode == "size" ? clamp(root.bh + root.dy, 8px, stage.height - root.by) : root.bh;
+    property <length> gx: root.mode == "draw" ? max(0px, min(root.sx, ta.mouse-x)) : root.mode == "move" ? clamp(root.bx + root.dx, 0px, canvas.width - root.bw) : root.bx;
+    property <length> gy: root.mode == "draw" ? max(0px, min(root.sy, ta.mouse-y)) : root.mode == "move" ? clamp(root.by + root.dy, 0px, canvas.height - root.bh) : root.by;
+    property <length> gw: root.mode == "draw" ? abs(clamp(ta.mouse-x, 0px, canvas.width) - root.sx) : root.mode == "size" ? clamp(root.bw + root.dx, 8px, canvas.width - root.bx) : root.bw;
+    property <length> gh: root.mode == "draw" ? abs(clamp(ta.mouse-y, 0px, canvas.height) - root.sy) : root.mode == "size" ? clamp(root.bh + root.dy, 8px, canvas.height - root.by) : root.bh;
     // (what can be done now, over it (not on it: the HUD's parts are at its edges): draw the first; pick one or draw
     // another; or what the picked one takes)
     HorizontalLayout {
@@ -3894,19 +4073,30 @@ component HudEditor inherits Rectangle {
         VerticalLayout { alignment: center; Pill { label: "Drag a Box"; on: root.tool == "box"; tip: "Drag a box round a part: the frame wraps round what's inside it"; clicked => { root.tool = "box"; root.drop-outline(); } } }
         VerticalLayout { alignment: center; Pill { label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click round a part's corners yourself: for odd shapes, or a frame round several parts"; clicked => { root.tool = "corners"; root.drop-outline(); } } }
         if root.tool == "corners" && root.count >= 3: VerticalLayout { alignment: center; Pill { label: "Finish"; clicked => { root.finish-outline(); } } }
-        if HudLook.has-sel: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one there, right-click a corner to take it away"; clicked => { root.tune = !root.tune; root.tool = "box"; root.drop-outline(); } } }
+        if HudLook.has-sel: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one there, right-click a corner to take it away"; clicked => {
+            root.tune = !root.tune;
+            root.tool = "box";
+            root.drop-outline();
+            if (root.tune) { root.zoom-was = root.zoom; root.pan-was-x = canvas.x; root.pan-was-y = canvas.y; root.zoom-frame(); }
+            else { root.zoom = root.zoom-was; root.pan-x = root.pan-was-x; root.pan-y = root.pan-was-y; }
+        } } }
+        VerticalLayout { alignment: center; Pill { label: "−"; tip: "Zoom out"; clicked => { root.zoom-to(root.zoom-down(root.zoom), stage.width / 2, stage.height / 2); } } }
+        VerticalLayout { alignment: center; Text { text: round(root.zoom * 100) + "%"; color: root.zoom > 1 ? Theme.text : Theme.muted; font-size: 12px; font-weight: 700; horizontal-alignment: center; width: 40px; } }
+        VerticalLayout { alignment: center; Pill { label: "+"; tip: "Zoom in, to mark a small part. You can also hold Ctrl and scroll over the screenshot"; clicked => { root.zoom-to(root.zoom-up(root.zoom), stage.width / 2, stage.height / 2); } } }
+        if root.zoom > 1: VerticalLayout { alignment: center; Pill { label: "Fit"; tip: "Show the whole screenshot again"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; } } }
+        VerticalLayout { alignment: center; Text { text: root.zoom > 1 ? "Scroll, or drag with the right mouse button, to move around." : "Hold Ctrl and scroll to zoom in."; color: Theme.muted; font-size: 11px; } }
     }
     hint := Text {
             x: 0;
             y: 40px;
             width: root.width;
-            text: root.tune && HudLook.has-sel ? "Drag a corner to move it. Click a small dot on an edge to add a corner there. Right-click a corner to take it away. Click Fine-Tune again when you're done."
+            text: (root.tune && HudLook.has-sel ? "Drag a corner to move it. Click a small dot on an edge to add a corner there. Right-click a corner to take it away. Click Fine-Tune again when you're done."
                 : root.tool == "corners" ? (root.count == 0 ? "Click each corner of the part, going round it. It can be any shape, round one part or several."
                     : root.count < 3 ? "Keep going round it: click the next corner."
                     : "Click the first corner again (or press Enter) to finish. Esc starts over.")
                 : HudLook.frames.length == 0 ? "Drag a box round a part of your HUD, like the minimap, health or ammo. It wraps round what's inside."
                 : HudLook.has-sel ? "Drag the frame to move it, or its white corner to resize it. Click its × to take it away (the Delete key does too). Arrow keys nudge it (Shift for 10). Esc puts it down."
-                : "Click a frame to change it, or drag a box round another part of your HUD. Where frames overlap, click again for the one under it.";
+                : "Click a frame to change it, or drag a box round another part of your HUD. Where frames overlap, click again for the one under it.");
             color: Theme.accent.mix(Theme.text, 0.5);
             font-size: 12px;
             font-weight: 600;
@@ -3920,153 +4110,349 @@ component HudEditor inherits Rectangle {
         border-radius: 10px;
         clip: true;
         background: #000000;
-        Image { width: parent.width; height: parent.height; source: HudLook.shot; image-fit: fill; }
-        for f in HudLook.frames: HudFrame {
-            x: parent.width * (f.x - f.px);
-            y: parent.height * (f.y - f.py);
-            width: parent.width * (f.w + 2 * f.px);
-            height: parent.height * (f.h + 2 * f.py);
-            style: f.style;
-            label: f.label;
-            pulse: f.pulse;
-            d: f.d;
-            di: f.di;
-            db: f.db;
-            vw: f.vw;
-            vh: f.vh;
-            // (the picked one, while it isn't being moved: its box outlined, its corner to size it by)
-            if f.picked && root.mode == "": Rectangle {
-                x: parent.width * f.px / (f.w + 2 * f.px);
-                y: parent.height * f.py / (f.h + 2 * f.py);
-                width: parent.width * f.w / (f.w + 2 * f.px);
-                height: parent.height * f.h / (f.h + 2 * f.py);
+        // (the screenshot and all that's on it: bigger than the stage when zoomed in, and moved about under it)
+        canvas := Rectangle {
+            x: clamp(root.pan-x, stage.width - self.width, 0px);
+            y: clamp(root.pan-y, stage.height - self.height, 0px);
+            width: stage.width * root.zoom;
+            height: stage.height * root.zoom;
+            Image { width: parent.width; height: parent.height; source: HudLook.shot; image-fit: fill; }
+            for f in HudLook.frames: HudFrame {
+                x: parent.width * (f.x - f.px);
+                y: parent.height * (f.y - f.py);
+                width: parent.width * (f.w + 2 * f.px);
+                height: parent.height * (f.h + 2 * f.py);
+                style: f.style;
+                label: f.label;
+                pulse: f.pulse;
+                d: f.d;
+                di: f.di;
+                db: f.db;
+                vw: f.vw;
+                vh: f.vh;
+                // (the picked one, while it isn't being moved: its box outlined, its corner to size it by)
+                if f.picked && !root.busy: Rectangle {
+                    x: parent.width * f.px / (f.w + 2 * f.px);
+                    y: parent.height * f.py / (f.h + 2 * f.py);
+                    width: parent.width * f.w / (f.w + 2 * f.px);
+                    height: parent.height * f.h / (f.h + 2 * f.py);
+                    border-width: 1px;
+                    border-color: #ffffffc0;
+                    Rectangle { x: parent.width - 6px; y: parent.height - 6px; width: 12px; height: 12px; border-radius: 2px; background: #ffffff; border-width: 1px; border-color: #00000080; }
+                }
+            }
+            // (the box being drawn, moved or sized)
+            if root.busy: Rectangle {
+                x: root.gx;
+                y: root.gy;
+                width: root.gw;
+                height: root.gh;
+                border-width: 2px;
+                border-color: #ffffff;
+                background: #ffffff22;
+            }
+            // (an outline being clicked out: its lines so far, closed once it has three corners, and a mark on each)
+            if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: 1000; viewbox-height: 1000 * HudLook.ratio; commands: root.path-d + (root.count >= 3 ? " Z" : ""); stroke: #ffffff; stroke-width: 2px; fill: #ffffff26; }
+            if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: 1000; viewbox-height: 1000 * HudLook.ratio; commands: root.marks-d; fill: #ffffff; stroke: #000000a0; stroke-width: 1px; }
+            // (the keys, once the screenshot's been clicked)
+            keys := FocusScope {
+                key-pressed(e) => {
+                    if (root.count > 0) {
+                        if (e.text == Key.Return) { root.finish-outline(); }
+                        if (e.text == Key.Escape) { root.drop-outline(); }
+                        return accept;
+                    }
+                    if (!HudLook.has-sel) { return reject; }
+                    if (e.text == Key.LeftArrow) { root.act("hudn:left" + (e.modifiers.shift ? ":10" : "")); return accept; }
+                    if (e.text == Key.RightArrow) { root.act("hudn:right" + (e.modifiers.shift ? ":10" : "")); return accept; }
+                    if (e.text == Key.UpArrow) { root.act("hudn:up" + (e.modifiers.shift ? ":10" : "")); return accept; }
+                    if (e.text == Key.DownArrow) { root.act("hudn:down" + (e.modifiers.shift ? ":10" : "")); return accept; }
+                    if (e.text == Key.Delete || e.text == Key.Backspace) { root.act("hud:del"); return accept; }
+                    if (e.text == Key.Escape) { root.act("hud:none"); return accept; }
+                    reject
+                }
+            }
+            ta := TouchArea {
+                mouse-cursor: root.mode == "pan" ? MouseCursor.grabbing : root.tool == "corners" ? MouseCursor.crosshair : root.mode == "move" ? MouseCursor.move : root.mode == "size" || root.over-corner ? MouseCursor.nwse-resize : root.over-sel ? MouseCursor.move : MouseCursor.crosshair;
+                pointer-event(e) => {
+                    // (clicking out an outline: a corner each click; the first one clicked again finishes it)
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool == "corners" && root.mode != "pan" {
+                        keys.focus();
+                        if root.count >= 3 && abs(self.mouse-x - self.width * root.ffx) < 10px && abs(self.mouse-y - self.height * root.ffy) < 10px {
+                            root.finish-outline();
+                        } else {
+                            root.ox = self.mouse-x / self.width * 1000;
+                            root.oy = self.mouse-y / self.width * 1000;
+                            root.om = 4px / self.width * 1000;
+                            if root.count == 0 { root.ffx = self.mouse-x / self.width; root.ffy = self.mouse-y / self.height; }
+                            root.path-d = root.path-d + (root.count == 0 ? "M " : " L ") + root.ox + " " + root.oy;
+                            root.marks-d = root.marks-d + " M " + (root.ox - root.om) + " " + (root.oy - root.om) + " h " + (2 * root.om) + " v " + (2 * root.om) + " h " + (-2 * root.om) + " Z";
+                            root.poly = root.poly + (root.count == 0 ? "" : ";") + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height);
+                            root.count += 1;
+                        }
+                    }
+                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool != "corners" && root.mode != "pan" {
+                        keys.focus();
+                        root.sx = self.mouse-x;
+                        root.sy = self.mouse-y;
+                        root.mode = root.over-corner ? "size" : root.over-sel ? "move" : "draw";
+                    }
+                    // (zoomed in: the right or the middle button drags the screenshot about)
+                    if e.kind == PointerEventKind.down && (e.button == PointerEventButton.right || e.button == PointerEventButton.middle) && root.mode == "" && root.zoom > 1 {
+                        root.mode = "pan";
+                        root.sx = canvas.x + self.mouse-x;
+                        root.sy = canvas.y + self.mouse-y;
+                        root.pan0-x = canvas.x;
+                        root.pan0-y = canvas.y;
+                    }
+                    if e.kind == PointerEventKind.move && root.mode == "pan" {
+                        root.pan-x = clamp(root.pan0-x + canvas.x + self.mouse-x - root.sx, stage.width - canvas.width, 0px);
+                        root.pan-y = clamp(root.pan0-y + canvas.y + self.mouse-y - root.sy, stage.height - canvas.height, 0px);
+                    }
+                    if e.kind == PointerEventKind.up && root.mode == "pan" {
+                        if e.button != PointerEventButton.left { root.mode = ""; }
+                    } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.busy {
+                        // (a click, not a drag: the frame under it picked)
+                        if abs(self.mouse-x - root.sx) < 5px && abs(self.mouse-y - root.sy) < 5px {
+                            root.act("hud:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
+                        } else if root.mode == "draw" {
+                            root.act("hud:add:" + (root.sx / self.width) + "," + (root.sy / self.height) + "," + (clamp(self.mouse-x, 0px, self.width) / self.width) + "," + (clamp(self.mouse-y, 0px, self.height) / self.height));
+                        } else {
+                            root.act("hud:set:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width) + "," + (root.gh / self.height));
+                        }
+                        root.mode = "";
+                    }
+                }
+                // (Ctrl and the wheel zoom in on where the pointer is; zoomed in, the wheel moves the screenshot (Shift:
+                // sideways), and the page scrolls again once it's at its edge)
+                scroll-event(e) => {
+                    if (e.modifiers.control) {
+                        if (e.delta-y == 0) { return reject; }
+                        root.zoom-to(root.zoom * (e.delta-y > 0 ? 1.25 : 0.8), canvas.x + self.mouse-x, canvas.y + self.mouse-y);
+                        return accept;
+                    }
+                    if (root.zoom <= 1 || root.mode != "") { return reject; }
+                    root.pan0-x = canvas.x;
+                    root.pan0-y = canvas.y;
+                    root.pan-x = clamp(canvas.x + (e.modifiers.shift && e.delta-x == 0 ? e.delta-y : e.delta-x), stage.width - canvas.width, 0px);
+                    root.pan-y = clamp(canvas.y + (e.modifiers.shift && e.delta-x == 0 ? 0px : e.delta-y), stage.height - canvas.height, 0px);
+                    if (canvas.x == root.pan0-x && canvas.y == root.pan0-y) { return reject; }
+                    accept
+                }
+            }
+            // (fine-tuning: an edge's middle, to add a corner there; each corner, to drag or (right-click) take away)
+            if root.tune && HudLook.has-sel: Rectangle {
+                width: parent.width;
+                height: parent.height;
+                for p[i] in HudLook.sel-pts: Rectangle {
+                    property <HudPt> n: HudLook.sel-pts[mod(i + 1, HudLook.sel-pts.length)];
+                    x: parent.width * (p.x + self.n.x) / 2 - 4px;
+                    y: parent.height * (p.y + self.n.y) / 2 - 4px;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: mta.has-hover ? #ffffff : #ffffff90;
+                    border-width: 1px;
+                    border-color: #000000a0;
+                    mta := TouchArea { mouse-cursor: MouseCursor.copy; clicked => { root.act("hud:ptadd:" + i); } }
+                }
+                for p[i] in HudLook.sel-pts: Rectangle {
+                    x: (root.drag == i ? root.drag-x : parent.width * p.x) - 7px;
+                    y: (root.drag == i ? root.drag-y : parent.height * p.y) - 7px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 3px;
+                    background: root.drag == i || hta.has-hover ? Theme.accent : #ffffff;
+                    border-width: 2px;
+                    border-color: #000000c0;
+                    hta := TouchArea {
+                        mouse-cursor: MouseCursor.move;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.act("hud:ptdel:" + i); }
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-x = canvas.width * p.x; root.drag-y = canvas.height * p.y; root.drag = i; }
+                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.drag == i {
+                                root.act("hud:pt:" + i + ":" + (clamp(root.drag-x, 0px, canvas.width) / canvas.width) + "," + (clamp(root.drag-y, 0px, canvas.height) / canvas.height));
+                                root.drag = -1;
+                            }
+                        }
+                        moved => {
+                            if root.drag == i {
+                                root.drag-x = parent.x + self.mouse-x;
+                                root.drag-y = parent.y + self.mouse-y;
+                            }
+                        }
+                    }
+                }
+            }
+            // (the picked frame's ×, just off its top right corner (kept on the screenshot): takes it away)
+            if HudLook.has-sel && !root.busy && !root.tune && root.tool == "box": Rectangle {
+                x: clamp(root.bx + root.bw + 2px, 0px, canvas.width - self.width);
+                y: clamp(root.by - self.height - 2px, 0px, canvas.height - self.height);
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: xta.has-hover ? #e5484d : #101018e6;
                 border-width: 1px;
                 border-color: #ffffffc0;
-                Rectangle { x: parent.width - 6px; y: parent.height - 6px; width: 12px; height: 12px; border-radius: 2px; background: #ffffff; border-width: 1px; border-color: #00000080; }
+                Text { text: "×"; color: #ffffff; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                xta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("hud:del"); } }
             }
         }
-        // (the box being drawn, moved or sized)
-        if root.mode != "": Rectangle {
-            x: root.gx;
-            y: root.gy;
-            width: root.gw;
-            height: root.gh;
-            border-width: 2px;
-            border-color: #ffffff;
-            background: #ffffff22;
+    }
+}
+
+/// The Scene Creator's stage (WIP): the scene, 16 by 9, with each thing in it where it'll be on stream. Click one
+/// to pick it, drag it to move it (it snaps to the scene's edges and middle), drag its white corner to size it
+/// (it keeps its shape). Under the boxes is the real scene, as its page draws it, when that's come
+component SceneEditor inherits Rectangle {
+    callback act(string);
+    property <length> stage-w: min(self.width, min(560px, max(240px, Win.h - 470px)) * 16 / 9);
+    property <length> top: hint.preferred-height + 8px;
+    height: self.stage-w * 9 / 16 + self.top;
+    // (what the pointer's doing with the picked one: "" nothing, "move" or "size"; where it went down, and
+    // whether it went down on the one already picked)
+    property <string> mode;
+    property <length> sx;
+    property <length> sy;
+    property <bool> was-sel;
+    property <bool> live: BLive.live && BLive.shot-of == "scene";
+    // (the picked one's box on the stage)
+    property <length> bx: stage.width * SceneLook.sel-x;
+    property <length> by: stage.height * SceneLook.sel-y;
+    property <length> bw: stage.width * SceneLook.sel-w;
+    property <length> bh: stage.height * SceneLook.sel-h;
+    property <bool> over-corner: SceneLook.has-sel && ta.has-hover && abs(ta.mouse-x - (root.bx + root.bw)) < 10px && abs(ta.mouse-y - (root.by + root.bh)) < 10px;
+    property <bool> over-sel: SceneLook.has-sel && ta.has-hover && ta.mouse-x >= root.bx && ta.mouse-x <= root.bx + root.bw && ta.mouse-y >= root.by && ta.mouse-y <= root.by + root.bh;
+    property <bool> busy: root.mode != "" && (abs(ta.mouse-x - root.sx) >= 4px || abs(ta.mouse-y - root.sy) >= 4px);
+    // (near an edge of the scene or its middle: right on it)
+    pure function snap(v: length, size: length, room: length) -> length {
+        abs(v) < 6px ? 0px : abs(v + size - room) < 6px ? room - size : abs(v + size / 2 - room / 2) < 6px ? (room - size) / 2 : v
+    }
+    // (where it'd be let go: moved with the pointer, or sized by its corner, keeping its shape)
+    property <length> gw: root.busy && root.mode == "size" ? max(16px, max(ta.mouse-x - root.bx, (ta.mouse-y - root.by) * root.bw / max(1px, root.bh))) : root.bw;
+    property <length> gh: root.gw * root.bh / max(1px, root.bw);
+    property <length> gx: root.busy && root.mode == "move" ? root.snap(root.bx + ta.mouse-x - root.sx, root.bw, stage.width) : root.bx;
+    property <length> gy: root.busy && root.mode == "move" ? root.snap(root.by + ta.mouse-y - root.sy, root.bh, stage.height) : root.by;
+    // (the page's rows made anew put a new stage here: the keys are still for it while something's picked)
+    init => { if (SceneLook.has-sel) { keys.focus(); } }
+    hint := Text {
+        x: 0;
+        y: 0;
+        width: root.width;
+        text: SceneLook.items.length == 0 ? "Your scene is empty. Add a picture or a widget below, and it shows here."
+            : SceneLook.has-sel ? "Drag it to move it, or its white corner to make it bigger or smaller. Arrow keys nudge it (Shift for 10). The Delete key takes it away. Esc puts it down."
+            : "Click a picture or a widget to pick it, then drag it where you'd like it. Where two overlap, click again for the one under it.";
+        color: Theme.accent.mix(Theme.text, 0.5);
+        font-size: 12px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    stage := Rectangle {
+        y: root.top;
+        width: root.stage-w;
+        height: self.width * 9 / 16;
+        x: (parent.width - self.width) / 2;
+        border-radius: 10px;
+        clip: true;
+        background: #101018;
+        Checker { x: 0; y: 0; width: parent.width; height: parent.height; }
+        // (the real scene, as its page draws it)
+        BotLiveSpot { which: "scene"; width: parent.width; height: parent.height; }
+        // (until that's come, and for the one being dragged: each picture, and each widget as a named box)
+        for it in SceneLook.items: Rectangle {
+            property <bool> drag: it.picked && root.busy;
+            visible: !root.live || self.drag;
+            x: self.drag ? root.gx : parent.width * it.x;
+            y: self.drag ? root.gy : parent.height * it.y;
+            width: self.drag ? root.gw : parent.width * it.w;
+            height: self.drag ? root.gh : parent.height * it.h;
+            background: it.has-pic ? transparent : Theme.accent.with-alpha(root.live ? 0.35 : 0.16);
+            if it.has-pic: Image { width: parent.width; height: parent.height; source: it.pic; image-fit: fill; opacity: root.live ? 0.7 : 1; }
+            if !it.has-pic: Text { width: parent.width; height: parent.height; text: it.name; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
         }
-        // (an outline being clicked out: its lines so far, closed once it has three corners, and a mark on each)
-        if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: parent.width / 1px; viewbox-height: parent.height / 1px; commands: root.path-d + (root.count >= 3 ? " Z" : ""); stroke: #ffffff; stroke-width: 2px; fill: #ffffff26; }
-        if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: parent.width / 1px; viewbox-height: parent.height / 1px; commands: root.marks-d; fill: #ffffff; stroke: #000000a0; stroke-width: 1px; }
-        // (the keys, once the screenshot's been clicked)
+        // (each one's edge, so a widget that's showing nothing now can still be found: the picked one's brighter,
+        // with its name; a widget's name always)
+        for it in SceneLook.items: Rectangle {
+            x: it.picked ? root.gx : parent.width * it.x;
+            y: it.picked ? root.gy : parent.height * it.y;
+            width: it.picked ? root.gw : parent.width * it.w;
+            height: it.picked ? root.gh : parent.height * it.h;
+            border-width: it.picked ? 2px : 1px;
+            border-color: it.picked ? Theme.accent : #ffffff38;
+            if (it.widget || it.picked) && it.name != "": Rectangle {
+                x: 0;
+                y: 0;
+                width: min(parent.width, tag.preferred-width + 10px);
+                height: 16px;
+                background: it.picked ? Theme.accent : #101018c8;
+                tag := Text { x: 5px; width: parent.width - 10px; height: parent.height; text: it.name; color: it.picked ? Theme.bg : #ffffffd0; font-size: 10px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            }
+        }
+        // (moved onto the scene's middle: a line to show it)
+        if root.busy && root.mode == "move" && abs(root.gx + root.gw / 2 - stage.width / 2) < 0.5px: Rectangle { x: stage.width / 2; y: 0; width: 1px; height: stage.height; background: Theme.accent; }
+        if root.busy && root.mode == "move" && abs(root.gy + root.gh / 2 - stage.height / 2) < 0.5px: Rectangle { x: 0; y: stage.height / 2; width: stage.width; height: 1px; background: Theme.accent; }
+        // (the keys, once the scene's been clicked)
         keys := FocusScope {
             key-pressed(e) => {
-                if (root.count > 0) {
-                    if (e.text == Key.Return) { root.finish-outline(); }
-                    if (e.text == Key.Escape) { root.drop-outline(); }
-                    return accept;
-                }
-                if (!HudLook.has-sel) { return reject; }
-                if (e.text == Key.LeftArrow) { root.act("hudn:left" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                if (e.text == Key.RightArrow) { root.act("hudn:right" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                if (e.text == Key.UpArrow) { root.act("hudn:up" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                if (e.text == Key.DownArrow) { root.act("hudn:down" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                if (e.text == Key.Delete || e.text == Key.Backspace) { root.act("hud:del"); return accept; }
-                if (e.text == Key.Escape) { root.act("hud:none"); return accept; }
+                if (!SceneLook.has-sel) { return reject; }
+                if (e.text == Key.LeftArrow) { root.act("scene:nudge:" + (e.modifiers.shift ? "-10" : "-1") + ",0"); return accept; }
+                if (e.text == Key.RightArrow) { root.act("scene:nudge:" + (e.modifiers.shift ? "10" : "1") + ",0"); return accept; }
+                if (e.text == Key.UpArrow) { root.act("scene:nudge:0," + (e.modifiers.shift ? "-10" : "-1")); return accept; }
+                if (e.text == Key.DownArrow) { root.act("scene:nudge:0," + (e.modifiers.shift ? "10" : "1")); return accept; }
+                if (e.text == Key.Delete || e.text == Key.Backspace) { root.act("scene:del"); return accept; }
+                if (e.text == Key.Escape) { root.act("scene:none"); return accept; }
                 reject
             }
         }
         ta := TouchArea {
-            mouse-cursor: root.tool == "corners" ? MouseCursor.crosshair : root.mode == "move" ? MouseCursor.move : root.mode == "size" || root.over-corner ? MouseCursor.nwse-resize : root.over-sel ? MouseCursor.move : MouseCursor.crosshair;
+            mouse-cursor: root.mode == "size" || root.over-corner ? MouseCursor.nwse-resize : root.mode == "move" || root.over-sel ? MouseCursor.move : MouseCursor.default;
             pointer-event(e) => {
-                // (clicking out an outline: a corner each click; the first one clicked again finishes it)
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool == "corners" {
-                    keys.focus();
-                    if root.count >= 3 && abs(self.mouse-x - root.fx) < 10px && abs(self.mouse-y - root.fy) < 10px {
-                        root.finish-outline();
-                    } else {
-                        if root.count == 0 { root.fx = self.mouse-x; root.fy = self.mouse-y; }
-                        root.path-d = root.path-d + (root.count == 0 ? "M " : " L ") + (self.mouse-x / 1px) + " " + (self.mouse-y / 1px);
-                        root.marks-d = root.marks-d + " M " + (self.mouse-x / 1px - 4) + " " + (self.mouse-y / 1px - 4) + " h 8 v 8 h -8 Z";
-                        root.poly = root.poly + (root.count == 0 ? "" : ";") + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height);
-                        root.count += 1;
-                    }
-                }
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool != "corners" {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                     keys.focus();
                     root.sx = self.mouse-x;
                     root.sy = self.mouse-y;
-                    root.mode = root.over-corner ? "size" : root.over-sel ? "move" : "draw";
+                    root.was-sel = root.over-sel || root.over-corner;
+                    // (pressed on one that isn't picked: picked now, so it can be dragged in the same go)
+                    if !root.was-sel { root.act("scene:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height)); }
+                    root.mode = root.over-corner ? "size" : root.over-sel ? "move" : "";
                 }
-                if e.kind == PointerEventKind.up && root.mode != "" {
-                    // (a click, not a drag: the frame under it picked)
-                    if abs(self.mouse-x - root.sx) < 5px && abs(self.mouse-y - root.sy) < 5px {
-                        root.act("hud:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
-                    } else if root.mode == "draw" {
-                        root.act("hud:add:" + (root.sx / self.width) + "," + (root.sy / self.height) + "," + (clamp(self.mouse-x, 0px, self.width) / self.width) + "," + (clamp(self.mouse-y, 0px, self.height) / self.height));
-                    } else {
-                        root.act("hud:set:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width) + "," + (root.gh / self.height));
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                    if root.busy {
+                        root.act("scene:set:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width));
+                    } else if root.was-sel && root.mode == "move" {
+                        // (a click on the picked one, not a drag: the one under it)
+                        root.act("scene:under:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
+                    } else if !root.was-sel {
+                        // (picked, or put down, when it was pressed: the rest of the page shown for it now)
+                        root.act("scene:shown");
                     }
                     root.mode = "";
                 }
             }
         }
-        // (fine-tuning: an edge's middle, to add a corner there; each corner, to drag or (right-click) take away)
-        if root.tune && HudLook.has-sel: Rectangle {
-            width: parent.width;
-            height: parent.height;
-            for p[i] in HudLook.sel-pts: Rectangle {
-                property <HudPt> n: HudLook.sel-pts[mod(i + 1, HudLook.sel-pts.length)];
-                x: parent.width * (p.x + self.n.x) / 2 - 4px;
-                y: parent.height * (p.y + self.n.y) / 2 - 4px;
-                width: 8px;
-                height: 8px;
-                border-radius: 4px;
-                background: mta.has-hover ? #ffffff : #ffffff90;
-                border-width: 1px;
-                border-color: #000000a0;
-                mta := TouchArea { mouse-cursor: MouseCursor.copy; clicked => { root.act("hud:ptadd:" + i); } }
-            }
-            for p[i] in HudLook.sel-pts: Rectangle {
-                x: (root.drag == i ? root.drag-x : parent.width * p.x) - 7px;
-                y: (root.drag == i ? root.drag-y : parent.height * p.y) - 7px;
-                width: 14px;
-                height: 14px;
-                border-radius: 3px;
-                background: root.drag == i || hta.has-hover ? Theme.accent : #ffffff;
-                border-width: 2px;
-                border-color: #000000c0;
-                hta := TouchArea {
-                    mouse-cursor: MouseCursor.move;
-                    pointer-event(e) => {
-                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.act("hud:ptdel:" + i); }
-                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag = i; root.drag-x = parent.x + 7px; root.drag-y = parent.y + 7px; }
-                        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.drag == i {
-                            root.act("hud:pt:" + i + ":" + (clamp(root.drag-x, 0px, stage.width) / stage.width) + "," + (clamp(root.drag-y, 0px, stage.height) / stage.height));
-                            root.drag = -1;
-                        }
-                    }
-                    moved => {
-                        if root.drag == i {
-                            root.drag-x = parent.x + self.mouse-x;
-                            root.drag-y = parent.y + self.mouse-y;
-                        }
-                    }
-                }
-            }
+        // (the picked one's corner, to size it by)
+        if SceneLook.has-sel: Rectangle {
+            x: root.gx + root.gw - 6px;
+            y: root.gy + root.gh - 6px;
+            width: 12px;
+            height: 12px;
+            border-radius: 3px;
+            background: #ffffff;
+            border-width: 1px;
+            border-color: #000000a0;
         }
-        // (the picked frame's ×, just off its top right corner (kept on the screenshot): takes it away)
-        if HudLook.has-sel && root.mode == "" && !root.tune && root.tool == "box": Rectangle {
-            x: clamp(root.bx + root.bw + 2px, 0px, stage.width - self.width);
-            y: clamp(root.by - self.height - 2px, 0px, stage.height - self.height);
+        // (and its ×, just inside its top right corner: takes it away)
+        if SceneLook.has-sel && !root.busy: Rectangle {
+            x: clamp(root.bx + root.bw - self.width - 3px, 0px, stage.width - self.width);
+            y: clamp(root.by + 3px, 0px, stage.height - self.height);
             width: 22px;
             height: 22px;
             border-radius: 11px;
-            background: xta.has-hover ? #e5484d : #101018e6;
+            background: sxta.has-hover ? #e5484d : #101018e6;
             border-width: 1px;
             border-color: #ffffffc0;
             Text { text: "×"; color: #ffffff; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-            xta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("hud:del"); } }
+            sxta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("scene:del"); } }
         }
     }
 }
@@ -4421,13 +4807,15 @@ component SuitePreview inherits Rectangle {
     in property <[string]> special;
     // (Quick Answers': the first answer, as it'd read)
     in property <string> answer;
+    // (Quotes': its number and day, under its words (in answer))
+    in property <string> foot;
     property <string> sk: root.which == "hype" && root.look != "meter" && root.special.length > 0 ? root.special[0] : "";
     property <bool> sk-shared: root.which == "hype" && root.look != "meter" && root.special.length > 1 && root.special[1] == "shared";
     property <bool> sk-record: root.which == "hype" && root.look != "meter" && root.special.length > 2 && root.special[2] == "record";
     // (how far along each is, made up)
     property <[float]> part: [0.7, 0.45, 0.85, 0.6, 0.5];
     property <bool> many: root.goal-names.length > 3;
-    height: root.which == "raid" || root.which == "wheel" || root.which == "emoterain" || root.which == "credits" ? 220px : root.which == "goals" ? 200px + (root.shapes || root.rings ? 0px : max(0, root.goal-names.length - 3) * 34px) : root.which == "leaderboard" ? 200px : root.which == "answers" || root.which == "games" ? 150px : 130px;
+    height: root.which == "raid" || root.which == "wheel" || root.which == "emoterain" || root.which == "credits" ? 220px : root.which == "goals" ? 200px + (root.shapes || root.rings ? 0px : max(0, root.goal-names.length - 3) * 34px) : root.which == "leaderboard" ? 200px : root.which == "answers" || root.which == "games" || root.which == "quotes" ? 150px : 130px;
     border-radius: 14px;
     border-width: 1px;
     border-color: Theme.line;
@@ -4717,6 +5105,22 @@ component SuitePreview inherits Rectangle {
                     Text { font-family: root.font; text: "@PixelPanda"; color: root.light ? root.ink : root.c1; font-size: 15px; font-weight: 800; horizontal-stretch: 1; }
                 }
                 Text { font-family: root.font; text: root.answer != "" ? root.answer : "Here's how! Type !sr and a song's name or its link."; color: root.ink; font-size: 12px; wrap: word-wrap; }
+                Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: root.comic ? #0000001f : #ffffff29;
+                    Rectangle { x: 0; width: parent.width * (1 - root.fill); border-radius: 2px; background: root.c1.mix(root.c2, 0.5); }
+                }
+            }
+            // (Quotes: its words, its number and day, its time running down)
+            if root.which == "quotes": VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout { alignment: start; Text { text: "“"; color: root.light ? root.ink : root.c1; font-size: 34px; font-weight: 800; } }
+                    Text { font-family: root.font; horizontal-stretch: 1; text: root.answer != "" ? root.answer : "It works on my machine."; color: root.ink; font-size: 14px; font-weight: 700; wrap: word-wrap; vertical-alignment: center; }
+                }
+                Text { font-family: root.font; text: root.foot != "" ? root.foot : "#1"; color: root.light ? root.ink : root.c1; font-size: 11px; font-weight: 800; }
                 Rectangle {
                     height: 4px;
                     border-radius: 2px;
@@ -5582,88 +5986,6 @@ component PaletteGrid inherits Rectangle {
     }
 }
 
-/// A number from 0 to 255 as hex ("ff"), for a colour's code
-global ColourHex {
-    pure function digit(n: int) -> string { return n < 10 ? "" + n : n == 10 ? "a" : n == 11 ? "b" : n == 12 ? "c" : n == 13 ? "d" : n == 14 ? "e" : "f"; }
-    public pure function of(n: int) -> string { return (n < 16 ? "" : self.digit(floor(n / 16))) + self.digit(mod(n, 16)); }
-}
-
-/// Choosing a colour, the same way everywhere in the app: the colour as a swatch, which opens a palette right
-/// there (twelve hues in four shades, and greys), with your theme's two accents, the theme's own (where a colour
-/// can be left to it), and More Colours for Windows' full picker. picked(hex) when one's clicked.
-component ColourPick inherits Rectangle {
-    in property <color> shown;
-    in property <bool> has-value: true;
-    in property <bool> can-clear;
-    in property <string> clear-label: "Use the Theme's Own";
-    in property <length> size: 36px;
-    callback picked(string);
-    callback more();
-    callback clear();
-    public function open() { pal.show(); }
-    property <[{ c: color, h: string }]> sw: [{ c: #fa9e9e, h: "#fa9e9e" }, { c: #fabd9e, h: "#fabd9e" }, { c: #fadb9e, h: "#fadb9e" }, { c: #faf29e, h: "#faf29e" }, { c: #ccfa9e, h: "#ccfa9e" }, { c: #9efabd, h: "#9efabd" }, { c: #9efaeb, h: "#9efaeb" }, { c: #9ee3fa, h: "#9ee3fa" }, { c: #9ebdfa, h: "#9ebdfa" }, { c: #b59efa, h: "#b59efa" }, { c: #e39efa, h: "#e39efa" }, { c: #fa9ed4, h: "#fa9ed4" }, { c: #fa4c4c, h: "#fa4c4c" }, { c: #fa864c, h: "#fa864c" }, { c: #fac04c, h: "#fac04c" }, { c: #faec4c, h: "#faec4c" }, { c: #a3fa4c, h: "#a3fa4c" }, { c: #4cfa86, h: "#4cfa86" }, { c: #4cfadd, h: "#4cfadd" }, { c: #4ccffa, h: "#4ccffa" }, { c: #4c86fa, h: "#4c86fa" }, { c: #784cfa, h: "#784cfa" }, { c: #cf4cfa, h: "#cf4cfa" }, { c: #fa4cb2, h: "#fa4cb2" }, { c: #f20d0d, h: "#f20d0d" }, { c: #f2590d, h: "#f2590d" }, { c: #f2a60d, h: "#f2a60d" }, { c: #f2df0d, h: "#f2df0d" }, { c: #80f20d, h: "#80f20d" }, { c: #0df259, h: "#0df259" }, { c: #0df2cc, h: "#0df2cc" }, { c: #0db9f2, h: "#0db9f2" }, { c: #0d59f2, h: "#0d59f2" }, { c: #460df2, h: "#460df2" }, { c: #b90df2, h: "#b90df2" }, { c: #f20d93, h: "#f20d93" }, { c: #9c1111, h: "#9c1111" }, { c: #9c4011, h: "#9c4011" }, { c: #9c6e11, h: "#9c6e11" }, { c: #9c9111, h: "#9c9111" }, { c: #579c11, h: "#579c11" }, { c: #119c40, h: "#119c40" }, { c: #119c85, h: "#119c85" }, { c: #11799c, h: "#11799c" }, { c: #11409c, h: "#11409c" }, { c: #34119c, h: "#34119c" }, { c: #79119c, h: "#79119c" }, { c: #9c1162, h: "#9c1162" }, { c: #ffffff, h: "#ffffff" }, { c: #e8e8e8, h: "#e8e8e8" }, { c: #d1d1d1, h: "#d1d1d1" }, { c: #b9b9b9, h: "#b9b9b9" }, { c: #a2a2a2, h: "#a2a2a2" }, { c: #8b8b8b, h: "#8b8b8b" }, { c: #747474, h: "#747474" }, { c: #5d5d5d, h: "#5d5d5d" }, { c: #464646, h: "#464646" }, { c: #2e2e2e, h: "#2e2e2e" }, { c: #171717, h: "#171717" }, { c: #000000, h: "#000000" }];
-    width: root.size;
-    height: root.size;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: cpa.has-hover ? Theme.text : Theme.line;
-    background: root.has-value ? root.shown : Theme.bg;
-    if !root.has-value: Text { text: "Auto"; color: Theme.muted; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
-    cpa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { pal.show(); } }
-    TipSpot { tip: "Choose a colour"; hover: cpa.has-hover; }
-    pal := PopupWindow {
-        PopBeat { }
-        x: 0px;
-        y: root.height + 6px;
-        width: 12 * 24px + 20px;
-        close-policy: close-on-click-outside;
-        Rectangle {
-            background: Theme.menu;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.line;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: #00000070;
-            VerticalLayout {
-                padding: 10px;
-                spacing: 8px;
-                Text { text: "Pick a Colour"; color: Theme.text; font-size: 12px; font-weight: 700; }
-                VerticalLayout {
-                    spacing: 2px;
-                    for r in 5: HorizontalLayout {
-                        spacing: 2px;
-                        for c in 12: Rectangle {
-                            width: 22px;
-                            height: 22px;
-                            border-radius: 5px;
-                            background: root.sw[r * 12 + c].c;
-                            border-width: sa.has-hover ? 2px : 0px;
-                            border-color: Theme.text;
-                            sa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.picked(root.sw[r * 12 + c].h); pal.close(); } }
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    Text { text: "Your theme:"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                    for t in [Theme.accent-own, Theme.accent-2-own]: Rectangle {
-                        width: 22px; height: 22px; border-radius: 11px; background: t;
-                        border-width: ta.has-hover ? 2px : 0px; border-color: Theme.text;
-                        ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.picked("#" + (t.red < 16 ? "0" : "") + ColourHex.of(t.red) + (t.green < 16 ? "0" : "") + ColourHex.of(t.green) + (t.blue < 16 ? "0" : "") + ColourHex.of(t.blue)); pal.close(); } }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    Pill { label: "More Colours..."; tip: "Windows' full colour picker"; clicked => { pal.close(); root.more(); } }
-                    if root.can-clear && root.has-value: Pill { label: root.clear-label; clicked => { pal.close(); root.clear(); } }
-                }
-            }
-        }
-    }
-}
-
 component BotFieldRow inherits VerticalLayout {
     in property <BotField> f;
     callback set(string, string);
@@ -5919,9 +6241,35 @@ component BotFieldRow inherits VerticalLayout {
         spacing: 8px;
         Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        // (how to write them: what a comma, words together and the two tags each mean)
+        Rectangle {
+            height: 158px;
+            border-radius: 10px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 7px;
+                Text { text: "How to Write Them"; color: Theme.text; font-weight: 700; font-size: 12px; }
+                for h in [
+                    { k: "word word", t: "All these words, in any order: how request" },
+                    { k: ",", t: "Or another way of asking: how request, request a song" },
+                    { k: "{user}", t: "In your answer: the name of who asked" },
+                    { k: "{song}", t: "In your answer: the song that's playing" },
+                ]: HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout { alignment: start; Rectangle {
+                        width: 84px; height: 22px; border-radius: 6px; background: Theme.bg; border-width: 1px; border-color: Theme.line;
+                        Text { text: h.k; color: Theme.accent; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                    } }
+                    Text { horizontal-stretch: 1; text: h.t; color: Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center; }
+                }
+            }
+        }
         if root.f.opts.length == 0: Text { text: "No answers yet. Click Add an Answer."; color: Theme.muted; font-size: 12px; }
         for say[i] in root.f.opts: Rectangle {
-            height: 96px;
+            height: 132px;
             border-radius: 10px;
             background: Theme.elevated;
             VerticalLayout {
@@ -5979,9 +6327,114 @@ component BotFieldRow inherits VerticalLayout {
                     }
                     Rectangle { width: 28px; }
                 }
+                // (this answer's own: posted in chat too, as a reply to them)
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 28px;
+                    Text { width: 104px; text: "Also Post in Chat"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    CenterToggle { checked: i < root.f.flags.length && root.f.flags[i]; toggled => { root.act("qa:chat:" + i); } }
+                    Text { horizontal-stretch: 1; text: (i < root.f.flags.length && root.f.flags[i]) ? "The pop-up shows, and the same words go to chat as a reply." : "Only the pop-up on your stream."; color: Theme.muted; font-size: 11px; vertical-alignment: center; overflow: elide; }
+                }
             }
         }
         HorizontalLayout { alignment: start; Pill { label: "Add an Answer"; clicked => { root.act("qa:add"); } } }
+    }
+    // (Quotes: one added; the list narrowed; each quote, its words to change, its media, shown now, taken away)
+    if root.f.kind == "quoteadd": VerticalLayout {
+        spacing: 6px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                clip: true;
+                border-radius: 9px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: qnew.has-focus ? Theme.accent : Theme.line;
+                qnew := TextInput {
+                    x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true;
+                    accepted => { if (self.text != "") { root.act("quote:add:" + self.text); self.text = ""; } }
+                }
+                if qnew.text == "": Text { x: 10px; height: parent.height; vertical-alignment: center; text: "Their words, as they said them"; color: Theme.muted; font-size: 13px; }
+            }
+            Pill { label: "Add Quote"; clicked => { if (qnew.text != "") { root.act("quote:add:" + qnew.text); qnew.text = ""; } } }
+        }
+    }
+    if root.f.kind == "quotefind": VerticalLayout {
+        spacing: 6px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                clip: true;
+                border-radius: 9px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: qfind.has-focus ? Theme.accent : Theme.line;
+                qfind := TextInput {
+                    x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.value;
+                    accepted => { root.act("quote:find:" + self.text); }
+                }
+                if qfind.text == "": Text { x: 10px; height: parent.height; vertical-alignment: center; text: "549, or a word in it"; color: Theme.muted; font-size: 13px; }
+            }
+            Pill { label: "Find"; clicked => { root.act("quote:find:" + qfind.text); } }
+            if root.f.value != "": Pill { label: "Show All"; clicked => { root.act("quote:find:"); } }
+        }
+    }
+    if root.f.kind == "quoterow": qrow := Rectangle {
+        // (Take It Away clicked once: asked again on the button itself, so one slip doesn't lose a quote)
+        property <bool> sure;
+        height: qrl.preferred-height;
+        border-radius: 10px;
+        background: Theme.elevated;
+        qrl := HorizontalLayout {
+            padding: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 56px;
+                    height: 30px;
+                    border-radius: 8px;
+                    background: Theme.accent.with-alpha(0.16);
+                    Text { text: "#" + root.f.key; color: Theme.accent; font-weight: 800; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Rectangle {
+                    height: 34px;
+                    clip: true;
+                    border-radius: 9px;
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: qtx.has-focus ? Theme.accent : Theme.line;
+                    qtx := TextInput {
+                        x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.note;
+                        accepted => { root.act("quote:text:" + root.f.key + ":" + self.text); }
+                        changed has-focus => { if (!self.has-focus && self.text != root.f.note) { root.act("quote:text:" + root.f.key + ":" + self.text); } }
+                    }
+                }
+                Text { text: root.f.label + (root.f.value != "" && root.f.opts.length > 0 ? "   ·   Plays with it: " + root.f.opts[0] : ""); color: Theme.muted; font-size: 11px; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Pill { label: root.f.value == "" ? "Add Media" : "Change Media"; clicked => { root.act("quote:media:" + root.f.key); } }
+                    if root.f.value != "": Pill { label: "No Media"; clicked => { root.act("quote:nomedia:" + root.f.key); } }
+                    Pill { label: "Show It on Stream"; clicked => { root.act("quote:try:" + root.f.key); } }
+                    Pill { label: qrow.sure ? "Click Again to Take It Away" : "Take It Away"; clicked => { if (qrow.sure) { qrow.sure = false; root.act("quote:del:" + root.f.key); } else { qrow.sure = true; } } }
+                }
+            }
+            // (its GIF or picture, small)
+            if root.f.value == "pic": VerticalLayout { alignment: start; Image { width: 64px; height: 64px; source: root.f.pic; image-fit: contain; } }
+        }
     }
     if root.f.kind == "terms": VerticalLayout {
         spacing: 8px;
@@ -6109,7 +6562,6 @@ component BotFieldRow inherits VerticalLayout {
             ccp := ColourPick {
                 shown: root.f.c1; has-value: root.f.value != ""; can-clear: root.f.n == 1;
                 picked(h) => { root.set(root.f.key, h); }
-                more => { root.act("colour:" + root.f.key); }
                 clear => { root.act("colour:" + root.f.key + ":clear"); }
             }
             Rectangle {
@@ -6147,7 +6599,7 @@ component BotFieldRow inherits VerticalLayout {
                 Text { text: "Main Colour"; color: Theme.muted; font-size: 11px; font-weight: 600; }
                 HorizontalLayout {
                     spacing: 6px;
-                    cpa := ColourPick { shown: root.f.c1; picked(h) => { root.set(root.f.key, h); } more => { root.act("colour:" + root.f.key); } }
+                    cpa := ColourPick { shown: root.f.c1; picked(h) => { root.set(root.f.key, h); } }
                     Rectangle {
                         width: 96px;
                         height: 36px;
@@ -6167,7 +6619,7 @@ component BotFieldRow inherits VerticalLayout {
                 Text { text: "Second Colour"; color: Theme.muted; font-size: 11px; font-weight: 600; }
                 HorizontalLayout {
                     spacing: 6px;
-                    cpb := ColourPick { shown: root.f.c2; picked(h) => { root.set(root.f.opt-ids[0], h); } more => { root.act("colour:" + root.f.opt-ids[0]); } }
+                    cpb := ColourPick { shown: root.f.c2; picked(h) => { root.set(root.f.opt-ids[0], h); } }
                     Rectangle {
                         width: 96px;
                         height: 36px;
@@ -6184,6 +6636,7 @@ component BotFieldRow inherits VerticalLayout {
         }
     }
     if root.f.kind == "hudedit": HudEditor { act(a) => { root.act(a); } }
+    if root.f.kind == "sceneedit": SceneEditor { act(a) => { root.act(a); } }
     // (a widget's real page as its preview: the Visualiser's, as it's saved, moving to what's playing)
     if root.f.kind == "widgetlive": VerticalLayout {
         spacing: 6px;
@@ -6222,7 +6675,7 @@ component BotFieldRow inherits VerticalLayout {
             }
         }
     }
-    if root.f.kind == "suiteprev": SuitePreview { which: root.f.value; theme: root.f.extra; font: root.f.note; rain-size: root.f.opts.length > 0 && root.f.value == "emoterain" ? root.f.opts[0] : ""; rain-spin: root.f.value == "emoterain" && root.f.opts.length > 1 && root.f.opts[1] == "spin"; goal-names: root.f.opts; goal-targets: root.f.opt-ids; special: root.f.value == "hype" ? root.f.opts : []; answer: root.f.value == "answers" && root.f.opts.length > 0 ? root.f.opts[0] : ""; rings: root.f.label == "rings"; look: root.f.label; own-c1: root.f.c1; own-c2: root.f.c2; gif: root.f.n == 1; spot: root.f.key; }
+    if root.f.kind == "suiteprev": SuitePreview { which: root.f.value; theme: root.f.extra; font: root.f.note; rain-size: root.f.opts.length > 0 && root.f.value == "emoterain" ? root.f.opts[0] : ""; rain-spin: root.f.value == "emoterain" && root.f.opts.length > 1 && root.f.opts[1] == "spin"; goal-names: root.f.opts; goal-targets: root.f.opt-ids; special: root.f.value == "hype" ? root.f.opts : []; answer: (root.f.value == "answers" || root.f.value == "quotes") && root.f.opts.length > 0 ? root.f.opts[0] : ""; foot: root.f.value == "quotes" && root.f.opts.length > 1 ? root.f.opts[1] : ""; rings: root.f.label == "rings"; look: root.f.label; own-c1: root.f.c1; own-c2: root.f.c2; gif: root.f.n == 1; spot: root.f.key; }
     if root.f.kind == "chips2": HorizontalLayout {
         spacing: 12px;
         VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
@@ -6266,6 +6719,36 @@ component BotFieldRow inherits VerticalLayout {
         }
         // (a web page: opened in your browser; anything else is done here, now)
         VerticalLayout { alignment: center; IconButton { d: root.f.n == 1 ? Icons.open : Icons.play; size: 34px; tint: Theme.accent; tip: root.f.n == 1 ? "Open it in your browser" : "Do it now"; clicked => { root.act(root.f.extra); } } }
+    }
+    // (Co-Stream: a guest's channel added by its name, with no sign-in: where they stream, the name, Add)
+    if root.f.kind == "guestadd": ga := VerticalLayout {
+        property <string> plat: "twitch";
+        spacing: 8px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            for p in [{ id: "twitch", name: "Twitch" }, { id: "kick", name: "Kick" }, { id: "youtube", name: "YouTube" }]: Pill { label: p.name; on: ga.plat == p.id; clicked => { ga.plat = p.id; } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 38px;
+                clip: true;
+                border-radius: 9px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: gstname.has-focus ? Theme.accent : Theme.line;
+                gstname := TextInput {
+                    x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true;
+                    accepted => { if (self.text != "") { root.act("guestadd:" + ga.plat + ":" + self.text); self.text = ""; } }
+                }
+                if gstname.text == "": Text { x: 10px; height: parent.height; vertical-alignment: center; text: ga.plat == "youtube" ? "@theirname, or their channel's link" : "Their name, or their channel's link"; color: Theme.muted; font-size: 13px; }
+            }
+            Pill { label: "Add This Channel"; clicked => { if (gstname.text != "") { root.act("guestadd:" + ga.plat + ":" + gstname.text); gstname.text = ""; } } }
+        }
     }
     // (a webcam overlay's part: switched on, and then, right here, where it goes (clicked on a little picture
     // of your camera) and how big)
@@ -6339,11 +6822,12 @@ component BotFieldRow inherits VerticalLayout {
                 alignment: center;
                 spacing: 1px;
                 Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
-                Text { text: root.f.value != "" ? "Signed in as " + root.f.value : (root.f.note == "bot" ? "Optional: without one, replies come from your channel" : "Not signed in"); color: Theme.muted; font-size: 12px; overflow: elide; }
+                // (note "name": a Co-Stream guest added by their channel's name, nothing signed in)
+                Text { text: root.f.note == "name" ? root.f.value + ": added by name (chat only, no sign-in)" : root.f.value != "" ? "Signed in as " + root.f.value : (root.f.note == "bot" ? "Optional: without one, replies come from your channel" : "Not signed in"); color: Theme.muted; font-size: 12px; overflow: elide; }
             }
-            VerticalLayout { alignment: center; IconButton { d: Icons.open; size: 34px; tint: Theme.accent; tip: root.f.value != "" ? "Sign in again, here" : "Sign in, in your browser"; clicked => { root.act("in:" + root.f.key); } } }
-            VerticalLayout { alignment: center; IconButton { d: Icons.link; size: 34px; tip: "Copy the sign-in link instead. Open it in a private window or another browser to sign in as a different account."; clicked => { root.act("link:" + root.f.key); } } }
-            if root.f.value != "": VerticalLayout { alignment: center; IconButton { d: Icons.logout; size: 34px; tip: "Sign this account out"; clicked => { root.act("out:" + root.f.key); } } }
+            if root.f.extra != "youtube": VerticalLayout { alignment: center; IconButton { d: Icons.open; size: 34px; tint: Theme.accent; tip: root.f.note == "name" ? "Sign them in, in your browser" : root.f.value != "" ? "Sign in again, here" : "Sign in, in your browser"; clicked => { root.act("in:" + root.f.key); } } }
+            if root.f.extra != "youtube": VerticalLayout { alignment: center; IconButton { d: Icons.link; size: 34px; tip: "Copy the sign-in link instead. Open it in a private window or another browser to sign in as a different account."; clicked => { root.act("link:" + root.f.key); } } }
+            if root.f.value != "": VerticalLayout { alignment: center; IconButton { d: Icons.logout; size: 34px; tip: root.f.note == "name" ? "Take this channel away" : "Sign this account out"; clicked => { root.act("out:" + root.f.key); } } }
         }
     }
 }
@@ -6768,8 +7252,31 @@ component BotPage inherits Rectangle {
                         }
                     }
                 }
+                // (one look for every widget on stream: its page a click away)
+                Rectangle {
+                    height: 64px;
+                    border-radius: 16px;
+                    background: lookta.has-hover ? Theme.elevated.mix(BotLook.tile(3), 0.86) : Theme.panel.mix(BotLook.tile(3), 0.9);
+                    border-width: 1px;
+                    border-color: BotLook.tile(3).with-alpha(0.45);
+                    lookta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("sheet:look"); } }
+                    HorizontalLayout {
+                        padding: 12px;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Look for All Widgets"; color: Theme.text; font-size: 14px; font-weight: 700; overflow: elide; }
+                            Text { text: "One theme, font and pair of colours for every widget on your stream, so they all match."; color: Theme.muted; font-size: 12px; overflow: elide; }
+                        }
+                        VerticalLayout { alignment: center; Pill { label: "Open"; clicked => { root.act("sheet:look"); } } }
+                    }
+                }
                 Text { text: "Creators"; color: Theme.muted; font-size: 12px; font-weight: 700; }
-                // (the three of them here, each its own card: its switch, its address and its page a click away)
+                // (the four of them here, two to a row, each its own card: its switch, its address and its page a click away)
                 HorizontalLayout {
                     spacing: 10px;
                     WidgetTile {
@@ -6788,6 +7295,9 @@ component BotPage inherits Rectangle {
                         open => { root.act("url:http://127.0.0.1:" + root.port + "/panels"); }
                         gear => { root.act("sheet:panels"); }
                     }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
                     WidgetTile {
                         horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
                         tint: BotLook.tile(8); name: "Game HUD Frames (WIP)"; d: Icons.broadcast; on: Wid.on("hud", Wid.rev); gear-tip: "Make them";
@@ -6795,6 +7305,14 @@ component BotPage inherits Rectangle {
                         toggle => { root.act("woff:hud"); }
                         copy => { root.act("copy:http://127.0.0.1:" + root.port + "/hud"); }
                         gear => { root.act("sheet:hud"); }
+                    }
+                    WidgetTile {
+                        horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
+                        tint: BotLook.tile(9); name: "Scene Creator (WIP)"; d: Icons.panes; on: Wid.on("scene", Wid.rev); gear-tip: "Build it";
+                        note: "A whole scene from your pictures and widgets, as one source.";
+                        toggle => { root.act("woff:scene"); }
+                        copy => { root.act("copy:http://127.0.0.1:" + root.port + "/scene"); }
+                        gear => { root.act("sheet:scene"); }
                     }
                 }
                 // what it's been doing: a section like the others, each line who, what they typed, and what it did
@@ -6898,7 +7416,7 @@ component BotPage inherits Rectangle {
                     // (three across at most, as the Fun ones below, so their names fit)
                     property <int> cols: max(1, min(3, floor((self.width + 8px) / 208px)));
                     property <length> cw: (self.width - (self.cols - 1) * 10px) / self.cols;
-                    height: ceil(8 / self.cols) * 86px - 10px;
+                    height: ceil(9 / self.cols) * 86px - 10px;
                     for w[wi] in [
                         { n: "Goals", k: "goals", p: "/goals", s: "goals", i: Icons.check, h: "127.0.0.1" },
                         { n: "Timer", k: "timer", p: "/timer", s: "timer", i: Icons.refresh, h: "127.0.0.1" },
@@ -6911,6 +7429,8 @@ component BotPage inherits Rectangle {
                         { n: "Quick Answers", k: "answers", p: "/answers", s: "answers", i: Icons.bulb, h: "127.0.0.1" },
                         // (games chat plays by typing, for a break)
                         { n: "Chat Games", k: "games", p: "/games", s: "games", i: Icons.dice, h: "127.0.0.1" },
+                        // (your chat's quotes, each with its own sound, video or GIF)
+                        { n: "Quotes", k: "quotes", p: "/quotes", s: "quotes", i: Icons.pin, h: "127.0.0.1" },
                     ]: WidgetTile {
                         x: mod(wi, wgrid.cols) * (wgrid.cw + 10px);
                         y: floor(wi / wgrid.cols) * 86px;
@@ -7549,6 +8069,9 @@ export component AppWindow inherits Window {
     in property <bool> flow-on;
     // (One at a Time: its runs queued, each after the one before it)
     in property <bool> flow-queued;
+    // (its own random lists, for %name% in its steps; one changed: which, what, to what)
+    in property <[FlowList]> flow-lists;
+    callback flow-list(int, string, string);
     in property <FlowNode> flow-trigger;
     in property <[FlowNode]> flow-steps;
     in property <[string]> flow-trigger-types;
@@ -7968,6 +8491,7 @@ export component AppWindow inherits Window {
     in property <color> accent2-mine;
     in property <bool> accent2-mine-on;
     callback accent-custom(int);
+    callback accent-own(int, string);
     in property <bool> beta-updates;
     in property <bool> beta-offered: false;
     callback beta-updates-set(bool);
@@ -9511,7 +10035,7 @@ export component AppWindow inherits Window {
                                                 border-color: Theme.text;
                                                 TouchArea { enabled: !root.art-accent; clicked => { root.accent-picked(i); } }
                                             }
-                                            // your own colour: shown once it's picked, and + to pick it (Windows' colour picker)
+                                            // your own colour: shown once it's picked, and + to pick it (the palette and the sliders)
                                             if root.accent-mine-on: Rectangle {
                                                 width: 28px;
                                                 height: 28px;
@@ -9527,7 +10051,8 @@ export component AppWindow inherits Window {
                                                 border-width: 1px;
                                                 border-color: Theme.muted;
                                                 Path { width: 14px; height: 14px; commands: "M 7 1 L 7 13 M 1 7 L 13 7"; stroke: Theme.muted; stroke-width: 2px; }
-                                                pk1 := TouchArea { enabled: !root.art-accent; mouse-cursor: MouseCursor.pointer; clicked => { root.accent-custom(1); } }
+                                                pk1 := TouchArea { enabled: !root.art-accent; mouse-cursor: MouseCursor.pointer; clicked => { acp1.open(); } }
+                                                acp1 := ColourPick { x: 0px; y: 28px; size: 0px; shown: root.accent-mine-on ? root.accent-mine : Theme.accent; picked(h) => { root.accent-own(1, h); } }
                                                 TipSpot { tip: "Pick Your Own Colour"; hover: pk1.has-hover; }
                                             }
                                         }
@@ -9547,7 +10072,7 @@ export component AppWindow inherits Window {
                                                 border-color: Theme.text;
                                                 TouchArea { enabled: !root.art-accent; clicked => { root.accent2-picked(i); } }
                                             }
-                                            // your own colour: shown once it's picked, and + to pick it (Windows' colour picker)
+                                            // your own colour: shown once it's picked, and + to pick it (the palette and the sliders)
                                             if root.accent2-mine-on: Rectangle {
                                                 width: 28px;
                                                 height: 28px;
@@ -9563,7 +10088,8 @@ export component AppWindow inherits Window {
                                                 border-width: 1px;
                                                 border-color: Theme.muted;
                                                 Path { width: 14px; height: 14px; commands: "M 7 1 L 7 13 M 1 7 L 13 7"; stroke: Theme.muted; stroke-width: 2px; }
-                                                pk2 := TouchArea { enabled: !root.art-accent; mouse-cursor: MouseCursor.pointer; clicked => { root.accent-custom(2); } }
+                                                pk2 := TouchArea { enabled: !root.art-accent; mouse-cursor: MouseCursor.pointer; clicked => { acp2.open(); } }
+                                                acp2 := ColourPick { x: 0px; y: 28px; size: 0px; shown: root.accent2-mine-on ? root.accent2-mine : Theme.accent-2; picked(h) => { root.accent-own(2, h); } }
                                                 TipSpot { tip: "Pick Your Own Colour"; hover: pk2.has-hover; }
                                             }
                                             // one colour only
@@ -10648,7 +11174,7 @@ export component AppWindow inherits Window {
                                       TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 16px - 2px) { self.sx = parent.width - 16px - 2px - p.x; } }  x: 8px + min(0px, max(parent.width - 16px - self.width, self.sx)); width: max(parent.width - 16px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; input-type: InputType.decimal; text: round(rrow.live); accepted => { root.pf-set(i, "\u{5}" + self.text); keys.focus(); } }
                                   }
                               }
-                              // a colour: its swatch, its code, and Windows' colour picker (as the web app's)
+                              // a colour: its swatch (the palette and the sliders) and its code
                               if f.kind == "color": HorizontalLayout {
                                   spacing: 8px;
                                   y: (parent.height - self.height) / 2;
@@ -10656,7 +11182,6 @@ export component AppWindow inherits Window {
                                       size: 30px;
                                       shown: f.at >= 0 ? Colors.rgb(floor(f.at / 65536), mod(floor(f.at / 256), 256), mod(f.at, 256)) : transparent; has-value: f.at >= 0;
                                       picked(h) => { root.pf-set(i, h); }
-                                      more => { root.pf-set(i, "\u{3}pick"); }
                                   }
                                   Rectangle {
                                       clip: true;
@@ -11178,6 +11703,66 @@ export component AppWindow inherits Window {
                                         VerticalLayout { alignment: center; Pill { label: "Copy"; tip: "Another action like this one"; clicked => { root.flow-act("copy"); } } }
                                         VerticalLayout { alignment: center; Pill { label: "Delete"; clicked => { root.flow-act("delete"); } } }
                                     }
+                                    // (its random lists: a line of one picked for %name% in any step)
+                                    Rectangle {
+                                        border-radius: 12px;
+                                        background: Theme.panel;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        VerticalLayout {
+                                            padding: 14px;
+                                            spacing: 10px;
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                VerticalLayout { alignment: center; Rectangle {
+                                                    width: flbt.preferred-width + 18px;
+                                                    height: 24px;
+                                                    border-radius: 12px;
+                                                    background: Theme.elevated;
+                                                    flbt := Text { text: "RANDOM LISTS"; color: Theme.text; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+                                                } }
+                                                VerticalLayout { alignment: center; horizontal-stretch: 1; Text { text: root.flow-lists.length == 0 ? "Answers that change. Make a list, then type its name between % signs in any step, like %kink%. Each time the action runs, one line of the list goes there." : "Type a list's name between % signs in any step. One line of it goes there each time."; color: Theme.muted; font-size: 12px; wrap: word-wrap; } }
+                                                VerticalLayout { alignment: center; Pill { label: "+ Add a List"; tip: "A list of answers, one picked each time"; clicked => { root.flow-list(-1, "add", ""); } } }
+                                            }
+                                            for l[li] in root.flow-lists: Rectangle {
+                                                border-radius: 10px;
+                                                background: Theme.elevated;
+                                                VerticalLayout {
+                                                    padding: 10px;
+                                                    spacing: 8px;
+                                                    HorizontalLayout {
+                                                        spacing: 8px;
+                                                        Rectangle {
+                                                            width: 200px;
+                                                            height: 34px;
+                                                            border-radius: 8px;
+                                                            background: Theme.panel;
+                                                            border-width: 1px;
+                                                            border-color: flnm.has-focus ? Theme.accent : Theme.line;
+                                                            clip: true;
+                                                            if flnm.text == "": Text { x: 10px; height: parent.height; vertical-alignment: center; text: "List Name"; color: Theme.muted; font-size: 13px; }
+                                                            flnm := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: l.name; edited => { root.flow-list(li, "name", self.text); } }
+                                                        }
+                                                        VerticalLayout { alignment: center; Text { text: l.name == "" ? "Give it a name first." : "Use it as %" + l.name + "%"; color: l.name == "" ? Theme.muted : Theme.accent; font-size: 12px; font-weight: 700; } }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                        VerticalLayout { alignment: center; Pill { label: "New Each Time"; on: !l.same; tip: "A line picked at random every time the action runs"; clicked => { root.flow-list(li, "same", "no"); } } }
+                                                        VerticalLayout { alignment: center; Pill { label: "Same for Each Viewer"; on: l.same; tip: "Each viewer always gets the same line from this list (until you change the list). Different viewers get different lines."; clicked => { root.flow-list(li, "same", "yes"); } } }
+                                                        VerticalLayout { alignment: center; IconButton { tip: "Take This List Out"; d: Icons.close; size: 30px; clicked => { root.flow-list(li, "del", ""); } } }
+                                                    }
+                                                    Rectangle {
+                                                        height: 110px;
+                                                        border-radius: 8px;
+                                                        background: Theme.panel;
+                                                        border-width: 1px;
+                                                        border-color: flit.has-focus ? Theme.accent : Theme.line;
+                                                        if flit.text == "": Text { x: 10px; y: 8px; text: "One answer on each line"; color: Theme.muted; font-size: 13px; }
+                                                        flit := TextInput { x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px; color: Theme.text; font-size: 13px; single-line: false; wrap: word-wrap; text: l.items; edited => { root.flow-list(li, "items", self.text); } }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    FlowLink { }
                                     FlowCard {
                                         badge: "WHEN";
                                         trigger: true;
@@ -12102,7 +12687,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 14px;
                                 alignment: start;
-                                for c in [{ id: "yes", n: "I Stream", t: "Turns on the Stream Suite, and sets up its chatbot next. Coming from Streamer.bot or Mix It Up? You can bring your commands with you.", d: Icons.broadcast }, { id: "mod", n: "I Moderate", t: "Turns on Mod View: a channel you moderate, with its stream, chat and your mod tools side by side.", d: Icons.sword }]: Rectangle {
+                                for c in [{ id: "yes", n: "I Stream", t: "Turns on the Stream Suite, and sets it up next for Twitch, Kick, YouTube and TikTok. Coming from Streamer.bot or Mix It Up? You can bring your commands with you.", d: Icons.broadcast }, { id: "mod", n: "I Moderate", t: "Turns on Mod View: a channel you moderate, with its stream, chat and your mod tools side by side.", d: Icons.sword }]: Rectangle {
                                     property <bool> on: c.id == "yes" ? root.want-stream : root.want-mod;
                                     width: 290px;
                                     height: 190px;

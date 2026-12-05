@@ -55,6 +55,8 @@ mod apple_import;
 mod alerts;
 mod integrations;
 mod look;
+mod lookall;
+mod scene;
 mod marks;
 mod mirror;
 mod titles;
@@ -5737,6 +5739,7 @@ fn flows_paint(shared: &Shared) {
     ui.set_flow_group(a["group"].as_str().unwrap_or("").into());
     ui.set_flow_on(a["on"].as_bool() != Some(false));
     ui.set_flow_queued(a["queued"].as_bool() == Some(true));
+    ui.set_flow_lists(ModelRc::from(Rc::new(VecModel::from(flow_lists_of(a)))));
     ui.set_flow_trigger(flow_node(flows::TRIGGERS, &a["trigger"]));
     // (each step in under the If, Repeat or Pick it's in: its Otherwise and its end level with its start)
     let mut depth = 0i32;
@@ -5749,6 +5752,52 @@ fn flows_paint(shared: &Shared) {
         n
     }).collect();
     ui.set_flow_steps(ModelRc::from(Rc::new(VecModel::from(steps))));
+}
+
+/// An action's own random lists, for its page: a name, its lines (one each), and whether viewers keep theirs
+fn flow_lists_of(a: &serde_json::Value) -> Vec<FlowList> {
+    a["lists"].as_array().into_iter().flatten().map(|l| FlowList {
+        name: l["name"].as_str().unwrap_or("").into(),
+        items: l["items"].as_array().map(|v| v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default().into(),
+        same: l["per"].as_str() == Some("viewer"),
+    }).collect()
+}
+
+/// A list's name as a step can use it: letters, numbers and _ (a space becomes _)
+fn flow_list_name(t: &str) -> String {
+    t.trim().chars().filter_map(|c| if c.is_ascii_alphanumeric() || c == '_' { Some(c) } else if c == ' ' || c == '-' { Some('_') } else { None }).collect()
+}
+
+/// One of the picked action's random lists changed: added, named, its lines typed, how it picks, or taken out
+fn flow_list_act(shared: &Shared, i: i32, what: &str, v: &str) {
+    let mut repaint = matches!(what, "add" | "del" | "same");
+    let mut named = None;
+    flow_change(shared, |a| {
+        if !a["lists"].is_array() { a["lists"] = serde_json::json!([]); }
+        let lists = a["lists"].as_array_mut().unwrap();
+        if what == "add" {
+            // (a free name to start with)
+            let mut n = lists.len() + 1;
+            let taken = |n: usize, l: &Vec<serde_json::Value>| l.iter().any(|x| x["name"].as_str().map_or(false, |s| s.eq_ignore_ascii_case(&format!("list{n}"))));
+            while taken(n, lists) { n += 1; }
+            lists.push(serde_json::json!({ "name": format!("list{n}"), "items": [], "per": "each" }));
+            return;
+        }
+        let Some(l) = (i >= 0).then(|| lists.get_mut(i as usize)).flatten() else { repaint = false; return };
+        match what {
+            "name" => { let n = flow_list_name(v); if n != v { named = Some(n.clone()); } l["name"] = serde_json::json!(n); }
+            "items" => { l["items"] = serde_json::json!(v.lines().map(str::trim).filter(|x| !x.is_empty()).collect::<Vec<_>>()); }
+            "same" => { l["per"] = serde_json::json!(if v == "yes" { "viewer" } else { "each" }); }
+            "del" => { lists.remove(i as usize); }
+            _ => {}
+        }
+    });
+    if repaint { flows_paint(shared); return; }
+    // (a name with a space or a sign in it: shown as it's used, in the line beside it)
+    if let (Some(n), Some(ui)) = (named, shared.borrow().ui.upgrade()) {
+        let m = ui.get_flow_lists();
+        if let Some(mut row) = m.row_data(i as usize) { row.name = n.into(); m.set_row_data(i as usize, row); }
+    }
 }
 
 /// The picked one's line in the list, drawn again where it is (its name or trigger typed in)
@@ -6447,6 +6496,8 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
     let s = shared.clone();
     ui.on_recent_window_set({ let s = shared.clone(); move |w| { pref_put(&s, "recentWindow", serde_json::json!(w.as_str())); if let Some(ui) = s.borrow().ui.upgrade() { ui.set_recent_window(w); } } });
     ui.on_flow_name_edited(move |t| { flow_change(&s, |a| a["name"] = serde_json::json!(t.as_str())); flows_item_paint(&s); });
+    let s = shared.clone();
+    ui.on_flow_list(move |i, what, v| flow_list_act(&s, i, &what, &v));
     let s = shared.clone();
     ui.on_flow_group_fold(move |g| {
         let mut shut = flow_shut(&s.borrow().web.prefs);
@@ -8453,7 +8504,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (the app theme's two colours: a palette's "Your Theme's", and where it's left to them)
     let accents = SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().map(|a| theme_accents(&a.web.prefs)))).unwrap_or_else(|| ("#8e9bff".to_string(), "#b48eff".to_string()));
     // (labels, headings, buttons and choices in Title Case, as everywhere in the app; notes and steps are sentences)
-    for x in list.iter_mut().filter(|x| !matches!(x.kind, "note" | "step" | "suiteprev" | "hudedit" | "goalrow" | "addr" | "status" | "wiznav")) {
+    for x in list.iter_mut().filter(|x| !matches!(x.kind, "note" | "step" | "suiteprev" | "hudedit" | "sceneedit" | "quoterow" | "goalrow" | "addr" | "status" | "wiznav")) {
         x.label = botpage::title_case(&x.label);
         if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes") {
             x.extra = x.extra.split('|').map(|o| match o.split_once('=') { Some((id, name)) => format!("{id}={}", botpage::title_case(name)), None => o.to_string() }).collect::<Vec<_>>().join("|");
@@ -8474,6 +8525,10 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
             // (the Hype Train's: a special train being tried: its kind, "shared", "record")
             // (Quick Answers': the first answer, as it'd read)
             else if x.kind == "suiteprev" && x.value == "answers" { (Vec::new(), vec![x.key.clone()]) }
+            // (Quotes': its words, and its number and day under them)
+            else if x.kind == "suiteprev" && x.value == "quotes" { let (foot, words) = x.key.split_once('\t').unwrap_or(("", &x.key)); (Vec::new(), vec![words.to_string(), foot.to_string()]) }
+            // (a quote's row: its media said, as its one name)
+            else if x.kind == "quoterow" { (Vec::new(), vec![x.extra.split_once('\t').map(|e| e.1.to_string()).unwrap_or_default()]) }
             else if x.kind == "suiteprev" && x.value == "hype" { (Vec::new(), if x.key.is_empty() { Vec::new() } else { x.key.split('|').map(String::from).collect() }) }
             else if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel") { x.key.split('|').filter_map(|o| o.split_once('=')).map(|(n, t)| (t.to_string(), n.to_string())).unzip() }
             // (a panel's card: its icon chosen ("" the title's) and its picture made into an icon, as ids; the icon shown's shape)
@@ -8503,7 +8558,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
             // (a link row: 1 when it opens a web page, so it shows as one; an action here shows as done here)
             else if x.kind == "link" { (x.kind, i32::from(x.extra.starts_with("url:") || x.extra.starts_with("http"))) }
             else { (x.kind, x.n) };
-        let key = if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel" || x.value == "timer" || x.value == "hype" || x.value == "answers") { String::new() } else { x.key };
+        let key = if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel" || x.value == "timer" || x.value == "hype" || x.value == "answers" || x.value == "quotes") { String::new() } else { x.key };
         // (a palette's swatches, two to a choice ("" the app theme's own two); your own colour's, its swatch)
         let cols: Vec<slint::Color> = x.cols.iter().enumerate().map(|(i, h)| look::Rgb::parse(h).map(|c| c.slint()).unwrap_or_else(|| look::Rgb::parse(if i % 2 == 0 { &accents.0 } else { &accents.1 }).map(|c| c.slint()).unwrap_or_default())).collect();
         let (c1, c2) = if x.kind == "colour" { (look::Rgb::parse(&x.value).map(|c| c.slint()).unwrap_or_default(), c2) } else { (c1, c2) };
@@ -8513,10 +8568,14 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
             (of(&x.value, "#8e9bff"), of(names.first().map(String::as_str).unwrap_or(""), "#ff7ac8"))
         } else { (c1, c2) };
         // (a panel's words, shown formatted: as plain words, if they don't read as formatting)
+        // (Quick Answers: whether each is posted in chat too)
+        let flags: Vec<bool> = if x.kind == "answers" { botpage::qa_chats(&x.value, x.extra == "1") } else { Vec::new() };
         let words = if x.kind == "panelcard" { slint::StyledText::from_markdown(&botpage::rich_md(&x.value)).unwrap_or_else(|_| slint::StyledText::from_plain_text(&botpage::rich_plain(&x.value))) } else { Default::default() };
         // (a panel's own picture, or that made into an icon)
-        let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else if x.kind == "qr" { qr_image(&x.value) } else { Default::default() };
-        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), words, pic }
+        let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else if x.kind == "qr" { qr_image(&x.value) }
+            // (a quote's GIF or picture, small, beside it)
+            else if x.kind == "quoterow" && x.value == "pic" { x.extra.split_once('\t').and_then(|e| overlay_pic(e.0)).unwrap_or_default() } else { Default::default() };
+        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic }
     }).collect();
     (rows, sig)
 }
@@ -8524,6 +8583,23 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
 thread_local! {
     // (a setting being typed into: bot_paint draws only the preview)
     static BOT_TYPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The Scene Creator's stage: each thing where it is, as fractions of the scene; a picture as itself; and the
+/// picked one's box
+fn scene_stage(ui: &AppWindow, cur: &serde_json::Map<String, serde_json::Value>) {
+    let g = ui.global::<SceneLook>();
+    let sel = cur.get("sceneSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
+    let rects: Vec<SceneRect> = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]")).iter().enumerate().map(|(i, it)| {
+        let (x, y, w, h) = scene::rect(it);
+        let pic = if it["kind"] == "img" { it["src"].as_str().and_then(overlay_pic) } else { None };
+        SceneRect { x: (x / scene::W) as f32, y: (y / scene::H) as f32, w: (w / scene::W) as f32, h: (h / scene::H) as f32, name: it["name"].as_str().unwrap_or("").into(),
+            has_pic: pic.is_some(), pic: pic.unwrap_or_default(), picked: i as i64 == sel, widget: it["kind"] == "widget" }
+    }).collect();
+    let picked = usize::try_from(sel).ok().and_then(|i| rects.get(i).cloned());
+    g.set_has_sel(picked.is_some());
+    if let Some(r) = picked { g.set_sel_x(r.x); g.set_sel_y(r.y); g.set_sel_w(r.w); g.set_sel_h(r.h); }
+    g.set_items(ModelRc::from(Rc::new(VecModel::from(rects))));
 }
 
 fn bot_paint(shared: &Shared) {
@@ -8609,6 +8685,7 @@ fn bot_paint(shared: &Shared) {
         g.set_c1(look::Rgb::parse(&a).map(|c| c.slint()).unwrap_or(t.get_accent()));
         g.set_c2(look::Rgb::parse(&b).map(|c| c.slint()).unwrap_or(t.get_accent_2()));
     }
+    if sheet == "scene" { scene_stage(&ui, &cur); }
     // (the panels' preview: each one's title and line, the set's look)
     if sheet == "panels" {
         let g = ui.global::<PanelLook>();
@@ -8789,6 +8866,9 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         bot_paint(shared);
         return;
     }
+    // (the Scene Creator: a thing picked from its list, as a click on it is; a widget added from the widgets' list)
+    if key == "scenePick" { bot_set(shared, "sceneSel", v); bot_paint(shared); return; }
+    if key == "sceneAdd" { bot_act(shared, &format!("scene:addw:{v}")); return; }
     // (a HUD frame picked from its list, as a click on it is)
     if key == "hudPick" { bot_set(shared, "hudSel", v); bot_paint(shared); return; }
     // (who Auto-Ban leaves alone: VIPs and subscribers, a switch each, kept together)
@@ -9035,8 +9115,59 @@ fn lights_act(shared: &Shared, what: &str) {
     }
 }
 
+/// One of the chatbot's methods, given one value; what it answers is said in the status line (nothing for "")
+fn bot_call_say(shared: &Shared, method: &'static str, arg: serde_json::Value) {
+    let Some(p) = plugrun::get(botpage::BOT) else {
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("Turn the Suite on first.".into()); }
+        return;
+    };
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    rt.spawn(async move {
+        let note = match p.call(method, vec![arg]).await { Ok(v) => v.as_str().unwrap_or("").to_string(), Err(e) => e };
+        let _ = weak.upgrade_in_event_loop(move |ui| if !note.is_empty() { ui.set_status(note.into()); });
+    });
+}
+
 fn bot_act(shared: &Shared, act: &str) {
     let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
+    // (Quotes, from its page: "quote:add:<words>", "quote:text:<n>:<words>", "quote:del:<n>", "quote:media:<n>" (a
+    // file chosen for it), "quote:nomedia:<n>", "quote:try:<n>"; the chatbot keeps them, and the page is drawn
+    // again as it saves. The list's view: "quote:find:<a number or words>", "quote:page:<prev|next>")
+    if let Some(rest) = act.strip_prefix("quote:") {
+        let (what, arg) = rest.split_once(':').unwrap_or((rest, ""));
+        if what == "find" || what == "page" {
+            botpage::QUOTE_VIEW.with(|v| {
+                let mut v = v.borrow_mut();
+                if what == "find" { v.0 = arg.trim().chars().take(60).collect(); v.1 = 0; } else if arg == "next" { v.1 += 1; } else { v.1 = v.1.saturating_sub(1); }
+            });
+            BOT_DRAWN.with(|d| *d.borrow_mut() = Default::default());
+            return bot_paint(shared);
+        }
+        let n = |x: &str| x.trim().parse::<u64>().unwrap_or(0);
+        let (method, val) = match what {
+            "add" => ("quoteAdd", serde_json::json!({ "text": arg })),
+            "text" => { let (k, t) = arg.split_once(':').unwrap_or((arg, "")); ("quoteEdit", serde_json::json!({ "n": n(k), "text": t })) }
+            "del" => ("quoteDel", serde_json::json!({ "n": n(arg) })),
+            "nomedia" => ("quoteMedia", serde_json::json!({ "n": n(arg), "kind": "" })),
+            "try" => ("quoteTry", serde_json::json!({ "n": n(arg) })),
+            "media" => {
+                if plugrun::get(botpage::BOT).is_none() { return say("Turn the Suite on first."); }
+                let Some(p) = ask_path(rfd::FileDialog::new().set_title("A GIF, video or sound for this quote").add_filter("GIFs, pictures, videos and sounds", &["gif", "png", "jpg", "jpeg", "webp", "mp4", "webm", "mp3", "wav", "ogg", "m4a"]), Ask::Open, { let (s, a) = (shared.clone(), act.to_string()); move || bot_act(&s, &a) }) else { return };
+                match omnipulse_core::widget::quote_media(&p.to_string_lossy()) {
+                    Ok((url, kind)) => {
+                        // (how long a sound or video runs, so the quote stays up till it ends; 0 where it can't be read)
+                        let secs = if kind == "pic" { 0.0 } else { omnipulse_core::local::read_tags(&p).3 as f64 / 1000.0 };
+                        let name: String = p.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default().chars().take(40).collect();
+                        ("quoteMedia", serde_json::json!({ "n": n(arg), "kind": kind, "src": url, "secs": (secs * 10.0).round() / 10.0, "name": name }))
+                    }
+                    Err(e) => return say(&e),
+                }
+            }
+            _ => return,
+        };
+        bot_call_say(shared, method, val);
+        return;
+    }
     // (a list's row typed into, taken out, or one added: kept as "a | b | c"; the page drawn again unless it's typing)
     // (your own colour: "colour:<key>" Windows' colour picker, from the one set; ":clear" back to the theme's own)
     // (your own two colours swapped: "colourswap:<first's key>:<second's key>")
@@ -9148,6 +9279,10 @@ fn bot_act(shared: &Shared, act: &str) {
             match botpage::qa_add(&kept) { Ok(list) => bot_set(shared, "qaList", &list), Err(why) => say(&why) }
         } else if let Some(i) = rest.strip_prefix("del:").and_then(|i| i.parse::<usize>().ok()) {
             bot_set(shared, "qaList", &botpage::qa_del(&kept, i));
+        } else if let Some(i) = rest.strip_prefix("chat:").and_then(|i| i.parse::<usize>().ok()) {
+            // (this answer posted in chat too, or not: its own switch)
+            let all = bot_current(shared).get("qaChat").is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
+            bot_set(shared, "qaList", &botpage::qa_chat(&kept, i, all));
         }
         return bot_paint(shared);
     }
@@ -9170,6 +9305,76 @@ fn bot_act(shared: &Shared, act: &str) {
         } else if let Some(i) = rest.strip_prefix("cog:").and_then(|i| i.parse::<i32>().ok()) {
             botpage::AB_OPEN.with(|c| c.set(if open == i { -1 } else { i }));
         }
+        bot_paint(shared);
+        return;
+    }
+    // (the Scene Creator: "scene:addimg" (a picture of yours), "scene:addw:<widget>", "scene:pick:fx,fy" (pressed
+    // there, as fractions of the scene), "scene:shown" (let go without moving it: the page's rows catch up),
+    // "scene:under:fx,fy" (the picked one clicked: the one under it), "scene:set:fx,fy,fw" (moved or sized by hand),
+    // "scene:nudge:dx,dy", and for the picked one: fill, inside, real, centre, front, up, down, back, del, none)
+    if let Some(rest) = act.strip_prefix("scene:") {
+        let cur = bot_current(shared);
+        let mut items = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]"));
+        let sel = cur.get("sceneSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
+        let at = usize::try_from(sel).ok().filter(|i| *i < items.len());
+        let nums = |s: &str| s.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).collect::<Vec<_>>();
+        let (mut now, mut changed) = (sel, true);
+        if rest == "addimg" || rest.starts_with("addw:") {
+            if items.len() >= 40 { say("That's a lot for one scene. Take something away first."); return; }
+        }
+        if rest == "addimg" {
+            let Some(p) = ask_path(rfd::FileDialog::new().set_title("A picture for your scene").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"]), Ask::Open, { let (s, a) = (shared.clone(), act.to_string()); move || bot_act(&s, &a) }) else { return };
+            let Ok((w, h)) = image::image_dimensions(&p) else { say("That picture couldn't be read."); return };
+            match omnipulse_core::widget::overlay_media(&p.to_string_lossy(), false) {
+                Ok(url) => now = scene::add_picture(&mut items, &url, &scene::picture_name(&p), w as f64, h as f64) as i64,
+                Err(e) => { say(&e); return; }
+            }
+        } else if let Some(id) = rest.strip_prefix("addw:") {
+            // (the Webcam Overlay's size is its own, from how it's set up)
+            let size = if id == "cam" { let a = botpage::cam_arrange(&cur); Some((a.w as f64, a.h as f64)) } else { None };
+            let Some(i) = scene::add_widget(&mut items, id, size) else { return };
+            now = i as i64;
+        } else if let Some(r) = rest.strip_prefix("pick:") {
+            // (the button's still down: only the stage is drawn again, so the stage that's being dragged on isn't
+            // made anew with the page's rows. The rows follow when the button's let go ("scene:shown"))
+            let n = nums(r);
+            if n.len() < 2 { return; }
+            now = scene::pick(&items, n[0], n[1]);
+            if now != sel { bot_set(shared, "sceneSel", &now.to_string()); }
+            let ui = shared.borrow().ui.upgrade();
+            if let Some(ui) = ui { scene_stage(&ui, &bot_current(shared)); }
+            return;
+        } else if rest == "shown" {
+            changed = false;
+        } else if let Some(r) = rest.strip_prefix("under:") {
+            let n = nums(r);
+            if n.len() < 2 { return; }
+            now = scene::pick_under(&items, sel, n[0], n[1]);
+            changed = false;
+        } else if rest == "none" {
+            now = -1;
+            changed = false;
+        } else {
+            let Some(i) = at else { return };
+            if let Some(r) = rest.strip_prefix("set:") {
+                let n = nums(r);
+                if n.len() < 3 { return; }
+                scene::set_box(&mut items[i], n[0], n[1], n[2]);
+            } else if let Some(r) = rest.strip_prefix("nudge:") {
+                let n = nums(r);
+                if n.len() < 2 { return; }
+                scene::nudge(&mut items[i], n[0], n[1]);
+            } else if matches!(rest, "fill" | "inside" | "real" | "centre") {
+                scene::fit(&mut items[i], rest);
+            } else if matches!(rest, "front" | "up" | "down" | "back") {
+                now = scene::order(&mut items, i, rest) as i64;
+            } else if rest == "del" {
+                items.remove(i);
+                now = -1;
+            } else { return; }
+        }
+        if changed { bot_set(shared, "sceneItems", &scene::text(&items)); }
+        if now != sel { bot_set(shared, "sceneSel", &now.to_string()); }
         bot_paint(shared);
         return;
     }
@@ -9356,7 +9561,7 @@ fn bot_act(shared: &Shared, act: &str) {
     // (the Webcam Overlay or the HUD frames as they really are, moving: the real page, in a window of its own)
     if let Some(which) = act.strip_prefix("realprev:") {
         let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
-        let (path, title) = if which == "hud" { ("/hud?preview=1", "Game HUD Frames Preview") } else { ("/cam/main?preview=1", "Webcam Overlay Preview") };
+        let (path, title) = match which { "hud" => ("/hud?preview=1", "Game HUD Frames Preview"), "scene" => ("/scene?preview=1", "Scene Preview"), _ => ("/cam/main?preview=1", "Webcam Overlay Preview") };
         if let Err(e) = web_preview(&format!("real-{which}"), title, &format!("http://127.0.0.1:{port}{path}"), 1120, 630) { say(&e); }
         return;
     }
@@ -9408,6 +9613,22 @@ fn bot_act(shared: &Shared, act: &str) {
         BOT_FOCUS.with(|f| f.borrow_mut().clear());
         BOT_DRAWN.with(|d| *d.borrow_mut() = Default::default());
         return bot_paint(shared);
+    }
+    // (Co-Stream: a guest's channel added by its name, nothing signed in: "guestadd:<twitch|kick|youtube>:<name or link>")
+    if let Some(rest) = act.strip_prefix("guestadd:") {
+        let (plat, name) = rest.split_once(':').unwrap_or((rest, ""));
+        let Some(p) = plugrun::get(botpage::BOT) else { return say("Turn the Suite on first.") };
+        let arg = serde_json::json!({ "plat": plat, "name": name });
+        let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+        rt.spawn(async move {
+            let r = p.call("guestAdd", vec![arg]).await;
+            let note = match r { Ok(v) => v.as_str().unwrap_or("Done.").to_string(), Err(e) => e };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_status(note.into());
+                if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { BOT_DRAWN.with(|d| *d.borrow_mut() = Default::default()); bot_paint(&sh); }
+            });
+        });
+        return;
     }
     // an account's icon: its sign-in (here, or its link copied) or its sign-out, with the page's values as they are
     let Some(method) = botpage::method(act) else { return };
@@ -11078,7 +11299,7 @@ fn bot_live(shared: &Shared) {
     thread_local! { static BPULSE: std::cell::Cell<(i32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) }; }
     let pulse = g.get_pulse();
     let alive = BPULSE.with(|p| { let (last, at) = p.get(); if pulse != last { p.set((pulse, Some(std::time::Instant::now()))); true } else { at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500) && web_paged().is_none_or(|c| t >= c)) } });
-    let want = if alive && ui.get_pf_open() && matches!(sheet.as_str(), "cam" | "hud" | "vis") && g.get_which() == sheet.as_str() { Some(sheet) } else { None };
+    let want = if alive && ui.get_pf_open() && matches!(sheet.as_str(), "cam" | "hud" | "vis" | "scene") && g.get_which() == sheet.as_str() { Some(sheet) } else { None };
     let Some(which) = want else {
         if BLIVE.with(|b| b.borrow_mut().take().is_some()) {
             omnipulse_core::widget::creators_preview_set(None);
@@ -11114,13 +11335,16 @@ fn bot_live(shared: &Shared) {
     let tick = BLIVE_TICK.with(|t| { t.set(t.get().wrapping_add(1)); t.get() });
     if tick % 2 == 0 {
         let cur = bot_current(shared);
-        let vals: serde_json::Map<String, serde_json::Value> = cur.into_iter().filter(|(k, _)| k.starts_with("cam") || k.starts_with("hud") || k.starts_with("suite") || k == "themeFonts" || k == "login").collect();
+        let vals: serde_json::Map<String, serde_json::Value> = cur.into_iter().filter(|(k, _)| k.starts_with("cam") || k.starts_with("hud") || k.starts_with("scene") || k.starts_with("suite") || k == "themeFonts" || k == "login").collect();
         let sig = serde_json::Value::Object(vals.clone()).to_string();
         let changed = BLIVE.with(|b| b.borrow().as_ref().is_none_or(|x| x.3 != sig));
         if changed {
             BLIVE.with(|b| if let Some(x) = b.borrow_mut().as_mut() { x.3 = sig.clone(); });
             // (the Webcam Overlay's is made here, so it shows with the Suite off too; the HUD frames' is the chatbot's)
-            if which == "cam" {
+            // (the scene's is made here too: it's only what's in it and where)
+            if which == "scene" {
+                omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [scene::config(&scene::items(vals.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]")))] })));
+            } else if which == "cam" {
                 omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [botpage::cam_config(&vals, botpage::suite_colours(&vals).or_else(|| Some(theme_accents(&shared.borrow().web.prefs))))] })));
             } else if let Some(p) = plugrun::get(BOT) {
                 let rt = shared.borrow().rt.clone();
@@ -11129,14 +11353,14 @@ fn bot_live(shared: &Shared) {
         }
     }
     if BLIVE.with(|b| b.borrow().is_none()) {
-        if !show || (which != "cam" && plugrun::get(BOT).is_none()) { return; }
+        if !show || (!matches!(which.as_str(), "cam" | "scene") && plugrun::get(BOT).is_none()) { return; }
         let prefs = shared.borrow().web.prefs.clone();
         let port = prefs["widgetPort"].as_u64().unwrap_or(7878);
         let mut on = prefs.clone();
         if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); }
         if integrations::widget_start(&prefs).is_none() { let _ = integrations::widget_start(&on); }
         if let Ok(d) = omnipulse_core::data_dir() { unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", d.join("webview")); } }
-        let url = format!("http://127.0.0.1:{port}{}", if which == "hud" { "/hud?live=1" } else if which == "vis" { "/vis" } else { "/cam/main?preview=1&live=1" });
+        let url = format!("http://127.0.0.1:{port}{}", if which == "scene" { "/scene?live=1" } else if which == "hud" { "/hud?live=1" } else if which == "vis" { "/vis" } else { "/cam/main?preview=1&live=1" });
         use slint::winit_030::WinitWindowAccessor;
         let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let l2 = loaded.clone();
@@ -14368,7 +14592,8 @@ fn viz_update(shared: &Shared, ui: &AppWindow) {
         let pick = |k: &str, d: &str| set[k].as_str().filter(|s| !s.is_empty()).unwrap_or(d).to_string();
         let scene = Some(pick("visScene", "bars")).filter(|s| s != "depths" && s != "phosphor").unwrap_or_else(|| "smoke".into());
         // (a palette or your own two; else your theme's accents, never the album art's)
-        let colours = set.as_object().and_then(botpage::vis_colours).unwrap_or_else(|| theme_accents(&a.web.prefs));
+        // (One Look for All Your Widgets: its colours, unless the visualiser keeps its own)
+        let colours = match lookall::from_prefs(&a.web.prefs).filter(|l| l.takes("vis")) { Some(l) => l.colours, None => set.as_object().and_then(botpage::vis_colours) }.unwrap_or_else(|| theme_accents(&a.web.prefs));
         let opts = serde_json::json!({ "scene": scene, "scale": pick("visScale", "1"), "fps": pick("visFps", "60"), "offset": set["visOffset"].as_bool() != Some(false),
             "colours": [colours.0, colours.1], "trail": pick("visTrail", "off") }).to_string();
         if let Ok(mut v) = omnipulse_core::widget::VIS.lock() { v.playing = a.loaded && !a.engine.is_paused(); v.offset = offset; if v.opts != opts { v.opts = opts; } }
@@ -16812,6 +17037,9 @@ fn main() -> Result<(), slint::PlatformError> {
         desktop::pick_color_then(&now, move |c| SHARED.with(|s| if let Some(sh) = s.borrow().clone() { set_look_pref(&sh, key, serde_json::json!(c.to_lowercase())); }));
     });
     let s = shared.clone();
+    // your own accent colour, from the picker's sliders (Hue, Saturation, Brightness)
+    ui.on_accent_own(move |which, hex| set_look_pref(&s, if which == 2 { "accent2" } else { "accent" }, serde_json::json!(hex.to_lowercase())));
+    let s = shared.clone();
     // the second accent (null: one colour, as the web app's setAccent2)
     ui.on_accent2_picked(move |i| {
         let v = ACCENTS.get(i.max(0) as usize).filter(|_| i >= 0).map_or(serde_json::Value::Null, |c| serde_json::json!(c));
@@ -18676,6 +18904,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 "botimpgo" => { let g = ui.global::<BotImp>(); println!("selftest: import dialog: {} rows, {} ticked, note \"{}\"", g.get_rows().row_count(), g.get_ticked(), g.get_note()); g.invoke_bring(); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("restore:") => { flows_restored(&s, botimport::restore_file(std::path::Path::new(&w[8..]))); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("flowpick:") => ui.invoke_flow_pick(w[9..].parse().unwrap_or(0)),
+                // (an action's random list: flowlist:<which>:<what>:<value>, "|" for a new line)
+                w if w.starts_with("flowlist:") => {
+                    let mut p = w[9..].splitn(3, ':');
+                    let (i, what, v) = (p.next().and_then(|x| x.parse().ok()).unwrap_or(-1), p.next().unwrap_or(""), p.next().unwrap_or("").replace('|', "\n"));
+                    ui.invoke_flow_list(i, what.into(), v.into());
+                }
                 // (a setting, for this run only: prefset:key=value)
                 w if w.starts_with("prefset:") => {
                     if let Some((k, v)) = w[8..].split_once('=') { if let Some(o) = s.borrow_mut().web.prefs.as_object_mut() { o.insert(k.into(), serde_json::from_str(v).unwrap_or_else(|_| serde_json::json!(v))); } }
@@ -18827,6 +19061,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 // (more:<key>: a settings row's button clicked, as its page does)
                 w if w.starts_with("more:") => { ui.invoke_set_more(w[5..].into()); println!("selftest: more {}: panel {} \"{}\" with {} fields, path {:?}", &w[5..], ui.get_pf_open(), ui.get_pf_head(), ui.get_pf_fields().row_count(), ui.get_pf_crumbs().iter().collect::<Vec<_>>()); }
                 w if w.starts_with("ppress:") => { println!("selftest: press {} among {}", &w[7..], ui.get_pf_fields().iter().map(|f| format!("{}:{}", f.kind, f.key)).collect::<Vec<_>>().join(" ")); panel_press(&s, &w[7..]); println!("selftest: status {}", ui.get_status()); }
+                // (the next file picker answered with this file, as if it were chosen)
+                w if w.starts_with("pathnext:") => { PATH_ASKED.with(|a| *a.borrow_mut() = Some(std::path::PathBuf::from(&w[9..]))); }
                 "pfsave" => { ui.invoke_pf_save(); println!("selftest: saved: panel {} with {} fields, status \"{}\"", ui.get_pf_open(), ui.get_pf_fields().row_count(), ui.get_status()); }
                 "pfclose" => { PF_EDIT.with(|e| e.borrow_mut().take()); ui.set_pf_open(false); }
                 "qopen" => ui.set_queue_open(true),

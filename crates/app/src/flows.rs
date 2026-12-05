@@ -66,6 +66,7 @@ const CHAT_MODES: &[(&str, &str)] = &[("emote", "Emote-Only"), ("subscriber", "S
 const BAN_DO: &[(&str, &str)] = &[("ban", "Ban"), ("unban", "Unban")];
 const ROLE_DO: &[(&str, &str)] = &[("vip", "Make Them a VIP"), ("unvip", "Take Their VIP Away"), ("mod", "Make Them a Moderator"), ("unmod", "Take Their Moderator Away")];
 const RAID_DO: &[(&str, &str)] = &[("start", "Start It"), ("cancel", "Cancel It")];
+const GAMES_DO: &[(&str, &str)] = &[("start", "Start a Break"), ("stop", "Stop the Break"), ("toggle", "Start It, or Stop It if One's Running")];
 const MEDIA_DO: &[(&str, &str)] = &[("play", "Play"), ("pause", "Pause"), ("restart", "Restart"), ("stop", "Stop"), ("next", "Next"), ("previous", "Previous")];
 const PLACES: &[(&str, &str)] = &[("top", "At the Top"), ("middle", "In the Middle"), ("bottom", "At the Bottom"), ("roll", "Rolling Up (Like Credits)")];
 const START_STOP: &[(&str, &str)] = &[("start", "Start"), ("stop", "Stop"), ("toggle", "Start or Stop")];
@@ -293,6 +294,9 @@ pub const STEPS: &[Kind] = &[
         f("cost", "Cost", "number", "500", "For Change the Cost and Make It."),
     ] },
     Kind { id: "ad", label: "Run an Ad", note: "Twitch. Live only.", fields: &[f("seconds", "Length", "number", "60", "Seconds: 30, 60, 90, 120, 150 or 180.")] },
+    Kind { id: "chatgames", label: "Chat Games: Start or Stop a Break", note: "The games chat plays on stream (Suite > Games). A break runs them one after another until it's stopped.", fields: &[
+        pick("what", "", GAMES_DO, "start", ""),
+    ] },
     Kind { id: "raid", label: "Raid a Channel", note: "Twitch: it counts down, then sends your viewers.", fields: &[
         pick("what", "", RAID_DO, "start", ""),
         f("who", "Channel", "text", "%input0%", ""),
@@ -544,7 +548,7 @@ pub fn step_menu() -> Vec<MenuItem> {
         ("Meld Studio", &["meldscene", "meldlayer", "meldeffect", "meldmute", "meldstream", "meldrecord", "meldclip", "meldshot", "meldwidget"]),
         ("Streamlabs Desktop", &["slobsscene", "slobssource", "slobsmute", "slobsstream", "slobsrecord", "slobsreplay"]),
         ("OmniPulse", &["request", "wrongsong", "nowplaying", "skip", "playpause", "alert", "overlay", "speak", "sound", "status", "credits"]),
-        ("Points and Games", &["points", "gamble", "slots", "duel", "heist", "trivia", "strike", "quote", "quoteadd", "giveenter", "givepick"]),
+        ("Points and Games", &["points", "gamble", "slots", "duel", "heist", "trivia", "strike", "quote", "quoteadd", "giveenter", "givepick", "chatgames"]),
         ("Fun", &["spin", "hypeadd", "emoterain", "tune"]),
         ("Lights (WIP)", &["lights"]),
         ("This PC and the Web", &["keys", "open", "writefile", "fetch", "discord"]),

@@ -418,6 +418,13 @@ const GENERIC_EVENTS: [(&str, &str); 11] = [
 
 /// A panel's fields, for the values as they are in it (prefs: for the keys, Streamer Mode, the LAN address)
 pub fn fields(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) -> Vec<Value> {
+    let mut f = fields_own(name, vals, prefs, lan);
+    // (One Look for All Your Widgets on: a widget that follows it says so, first)
+    if crate::lookall::of_panel(name).is_some_and(|id| crate::lookall::from_prefs(prefs).is_some_and(|l| l.takes(id))) { f.insert(0, note(crate::lookall::NOTE)); }
+    f
+}
+
+fn fields_own(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) -> Vec<Value> {
     // the Chat Dock, the Activity Feed, the Multichat Overlay
     if crate::docksets::page_of(name).is_some() { return crate::docksets::fields(name, vals, prefs["widgetPort"].as_u64().unwrap_or(7878)); }
     // the Social Plug: its look, then its platforms in turn (each one's own page from there)

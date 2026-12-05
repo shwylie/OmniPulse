@@ -243,9 +243,11 @@
       const sp = document.createElement("span"); sp.textContent = g.error ? "Couldn't read it: " + g.error : (g.title || "(no title)") + " · " + (g.category || "no category");
       c.append(b, sp); now.append(c);
     }
-    const line = (x, ok) => !ok ? "Not signed in (Settings > Streaming > Suite)." : !x ? "Couldn't read it." : (x.title || "(no title)") + " · " + (x.category || "no category");
-    $("nowTwitchT").textContent = line(info.twitch, can.twitch);
-    $("nowKickT").textContent = line(info.kick, can.kick);
+    // (each as it is now. One that couldn't be read says why. Kick's just set from here shows as you set it, till
+    // Kick sends it back itself)
+    const line = (x, ok, why) => !ok ? "Not signed in (Settings > Streaming > Suite)." : !x ? "Couldn't read it" + (why ? ": " + why : "") + "." : (x.title || "(no title)") + " · " + (x.category || "no category") + (x.asSet ? " (as you just set it)" : "");
+    $("nowTwitchT").textContent = line(info.twitch, can.twitch, info.twitchWhy);
+    $("nowKickT").textContent = line(info.kick, can.kick, info.kickWhy);
     // (the boxes filled from what's there, the first time, so a small change is easy)
     if (!filled && (info.twitch || info.kick)) {
       const x = info.twitch || info.kick;

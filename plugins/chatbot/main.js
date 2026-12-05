@@ -8,11 +8,19 @@ const S = () => OmniPulse.settings;
 // ---------- Co-Stream: guest streamers' accounts beside yours for one event (several channels, one feed, one
 // PC): their chat and their follows, subs, gifts, bits and raids come in with yours, each marked with whose
 // channel it is. Their sign-ins live only while the event's on: switching it off signs them out and forgets them.
-// (keys: sharedOn; sharedGuests: a list, each { plat: "twitch" | "kick", login, userId, token, refresh, slug }) ----------
+// A guest can also be added by their channel's name, with nothing signed in (Twitch, Kick, YouTube): their chat is
+// read as anyone can read it, and nothing's sent as them.
+// (keys: sharedOn; sharedGuests: a list, each { plat: "twitch" | "kick" | "youtube", login, userId, token, refresh,
+// slug, byName }) ----------
 const sharedOn = () => yes(S().sharedOn);
 function guests() { try { const l = JSON.parse(S().sharedGuests || "[]"); return Array.isArray(l) ? l.filter((g) => g && typeof g === "object") : []; } catch (e) { return []; } }
 async function saveGuests(list) { const keep = { sharedGuests: JSON.stringify(list) }; await OmniPulse.app.saveSettings(keep); Object.assign(OmniPulse.settings, keep); }
-const twitchGuests = () => (sharedOn() ? guests().filter((g) => g.plat === "twitch" && g.token && g.login) : []);
+const twitchGuests = () => (sharedOn() ? guests().filter((g) => g.plat === "twitch" && g.login && (g.token || g.byName)) : []);
+// (the ones signed in: what's asked of Twitch for them, or sent as them, needs their own sign-in)
+const twitchGuestsIn = () => twitchGuests().filter((g) => g.token);
+const ytGuests = () => (sharedOn() ? guests().filter((g) => g.plat === "youtube" && g.slug) : []);
+// (a guest's name in the lists the docks get: Twitch by login, Kick and YouTube by their short name)
+const guestName = (g) => (g.plat === "twitch" ? String(g.login).toLowerCase() : String(g.slug || ""));
 const kickGuests = () => (sharedOn() ? guests().filter((g) => g.plat === "kick" && g.slug) : []);
 const guestByChannel = (ch) => twitchGuests().find((g) => String(g.login).toLowerCase() === String(ch || "").replace(/^#/, "").toLowerCase()) || null;
 const kickGuestBySlug = (slug) => kickGuests().find((g) => g.slug === String(slug || "").toLowerCase()) || null;
@@ -204,7 +212,7 @@ function connectChat(token, login, onLine, channel) {
   const s = OmniPulse.socket("wss://irc-ws.chat.twitch.tv:443");
   s.onopen = () => {
     s.send("CAP REQ :twitch.tv/tags twitch.tv/commands");
-    s.send("PASS oauth:" + token);
+    if (token) s.send("PASS oauth:" + token);
     s.send("NICK " + login);
     s.send("JOIN #" + (channel || S().login));
     // (the bot account: in every guest's chat too, to answer there)
@@ -242,6 +250,8 @@ function reply(to, text, platform) {
   // (a command heard in a guest's chat: answered there, by the bot account, else as that guest)
   const g = guestByChannel(replyChannel);
   const chan = g ? g.login : S().login;
+  // (a guest added by name: nobody's signed in to answer there, unless the bot account is)
+  if (g && !g.token && !botChat) { OmniPulse.log("twitch (not sent: " + g.login + " was added by name, and there's no bot account): " + String(text).slice(0, 120)); return; }
   const s = botChat || (g ? (guestConns.get(String(g.login).toLowerCase()) || {}).chat : chat);
   if (!s) return;
   const lines = String(text).split("\n").filter(Boolean);
@@ -721,10 +731,42 @@ function setVar(name, value, per, keep, user) {
   saveVarsSoon = setTimeout(() => { OmniPulse.app.saveSettings({ vars: S().vars }).catch(() => {}); }, 2000);
 }
 
-// %name% filled in: what started it, else a variable (%var:name%)
+// An action's own random list: its lines, cleaned
+function listItems(l) {
+  const raw = Array.isArray(l && l.items) ? l.items : String((l && l.items) || "").split(/\r?\n/);
+  return raw.map((x) => String(x == null ? "" : x).trim()).filter((x) => x !== "");
+}
+
+// A small number from words (the same words, the same number), for a viewer's own pick
+function hashOf(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+
+// One line of the running action's list called this (none: undefined). New each time: at random, the same
+// all through one run (so a chat line and an alert say the same). Same for each viewer: theirs, always the
+// same while the list is (a run with nobody behind it, at random)
+function listPick(name, ctx) {
+  const lists = Array.isArray(ctx._lists) ? ctx._lists : [];
+  const want = name.toLowerCase();
+  const l = lists.find((x) => String((x && x.name) || "").trim().toLowerCase() === want);
+  if (!l) return undefined;
+  const items = listItems(l);
+  if (!items.length) return "";
+  const key = String(ctx._listAction || "") + "|" + want;
+  ctx._picks = ctx._picks || {};
+  if (key in ctx._picks) return ctx._picks[key];
+  const who = String(ctx.user || "").trim().toLowerCase();
+  const at = l.per === "viewer" && who ? hashOf(who + "|" + want + "|" + items.join("\n")) % items.length : Math.floor(Math.random() * items.length);
+  return (ctx._picks[key] = items[at]);
+}
+
+// %name% filled in: the action's own random list, what started it, else a variable (%var:name%)
 function fill(text, ctx) {
   return String(text == null ? "" : text).replace(/%([A-Za-z0-9_]+(?::[A-Za-z0-9_ ]+)?)%/g, (whole, k) => {
     if (k.startsWith("var:")) { const v = getVar(k.slice(4).trim(), ctx.user); return v === "" ? "0" : String(v); }
+    if (!k.includes(":")) { const p = listPick(k, ctx); if (p !== undefined) return fill(p, Object.assign({}, ctx, { _lists: [] })); }
     if (k === "points") return String(channelMode() ? spentOf(ctx.user) : pointsOf(ctx.user));
     if (k === "pointsname") return pointsName();
     if (k === "rank") return rankOf(ctx.user);
@@ -799,6 +841,10 @@ async function runNow(a, ctx, depth) {
   if (depth > 5) return;
   if (!ctx.action) ctx.action = a.name;
   if (!depth && !ctx.dry) counts.actions++;
+  // (its own random lists, while its steps run; one it runs has its own)
+  const listsWere = ctx._lists, actionWas = ctx._listAction;
+  ctx._lists = Array.isArray(a.lists) ? a.lists : [];
+  ctx._listAction = a.name;
   try {
     await runBlocks(blocks(a.steps || [], 0, null).list, ctx, depth);
     if (!depth && !ctx.dry) noted(ctx.user, ctx.command ? ctx.command + (ctx.rawInput ? " " + ctx.rawInput : "") : ctx.fromEvent || (a.trigger && a.trigger.type) || "", a.name + (ctx._said ? ": " + ctx._said : ""), ctx.platform);
@@ -806,6 +852,8 @@ async function runNow(a, ctx, depth) {
     if (e === STOP) return;
     OmniPulse.log(a.name + ": " + e.message);
     OmniPulse.app.say(a.name + ": " + e.message).catch(() => {});
+  } finally {
+    if (depth) { ctx._lists = listsWere; ctx._listAction = actionWas; }
   }
 }
 
@@ -1056,6 +1104,13 @@ async function step(st, ctx, depth) {
       break;
     }
     case "ad": await helix("POST", "channels/commercial", { broadcaster_id: S().userId, length: Math.min(180, Math.max(30, Math.round(num(f("seconds")) / 30) * 30 || 60)) }); break;
+    // (Chat Games: a break started or stopped by an action: a Stream Deck key, a scene change, a command of yours)
+    case "chatgames": {
+      const w = String(st.what || "start");
+      const said = cgBreak(w === "toggle" ? undefined : w !== "stop");
+      OmniPulse.log("chat games (" + w + "): " + said);
+      break;
+    }
     case "raid": {
       if (st.what === "cancel") { await helix("DELETE", "raids?broadcaster_id=" + S().userId); break; }
       const id = await twitchUserId(f("who"));
@@ -1128,23 +1183,18 @@ async function step(st, ctx, depth) {
     case "obsrecord": await obsCall(st.what === "stop" ? "StopRecord" : st.what === "toggle" ? "ToggleRecord" : "StartRecord"); break;
     case "obsstream": await obsCall(st.what === "stop" ? "StopStream" : st.what === "toggle" ? "ToggleStream" : "StartStream"); break;
     case "quoteadd": {
-      const text = f("text").trim();
-      if (!text) break;
-      const list = (S().quotes || []).slice();
-      const d = new Date();
-      list.push({ text, by: ctx.user || "", date: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") });
-      OmniPulse.settings.quotes = list;
-      await OmniPulse.app.saveSettings({ quotes: list });
-      ctx.quotenumber = String(list.length);
+      const q = await quoteAddNew(f("text"), ctx.user || "");
+      if (q) ctx.quotenumber = String(q.n);
       break;
     }
     case "quote": {
-      const list = S().quotes || [];
-      if (!list.length) { ctx.quote = "No quotes yet."; break; }
+      // (by its number, else one at random; shown on stream too, with its sound, video or GIF)
       const n = parseInt(f("number"), 10);
-      const i = n >= 1 && n <= list.length ? n - 1 : Math.floor(Math.random() * list.length);
-      ctx.quote = "#" + (i + 1) + ": \"" + list[i].text + "\" (" + list[i].date + ")";
-      ctx.quotenumber = String(i + 1);
+      const got = quotePick(n > 0 ? String(n) : "");
+      if (got.miss) { ctx.quote = got.miss; break; }
+      ctx.quote = quoteSay(got.q);
+      ctx.quotenumber = String(got.q.n);
+      if (!ctx.dry) quoteShow(got.q, ctx.user, ctx.platform);
       break;
     }
     case "points": {
@@ -1643,47 +1693,67 @@ function slobsCall(method, resource, args, early) {
 // Chats and Stickers, new members and their milestones, gifted memberships. Read only for now: nothing's sent
 // back to YouTube. Your channel looked at every minute until it's live; its chat then asked for every few
 // seconds, as YouTube says to ----------
-let yt = null, ytUp = false, ytLookT = null;
+// One reader for each channel read: yours (key ""), and each Co-Stream guest's added by name (key: their name).
+// (a reader: { key, chan, label, yt: its chat while it's live, lookT })
+const ytReaders = new Map();
+let ytUp = false;
+function ytWant() {
+  const w = new Map();
+  if (ytOn()) w.set("", { chan: String(S().ytChannel || "").trim(), label: "" });
+  for (const g of ytGuests()) w.set(g.slug, { chan: g.login || g.slug, label: g.login || g.slug });
+  return w;
+}
+const ytHas = (R) => !stopped && ytReaders.get(R.key) === R;
+function ytDrop(R) { if (R.yt && R.yt.timer) clearTimeout(R.yt.timer); if (R.lookT) clearTimeout(R.lookT); R.yt = null; R.lookT = null; }
 const YT_HEAD = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36", "Accept-Language": "en-US,en;q=0.9" };
 function ytOn() { return yes(S().ytOn) && !!String(S().ytChannel || "").trim(); }
-function ytChannelUrl() {
-  const c = String(S().ytChannel || "").trim().replace(/\/+$/, "");
+function ytChannelUrl(chan) {
+  const c = String(chan || "").trim().replace(/\/+$/, "");
   if (/^https?:\/\//.test(c)) return c.replace(/\/(live|featured|videos|streams)$/, "");
   if (/^UC[\w-]{20,}$/.test(c)) return "https://www.youtube.com/channel/" + c;
   return "https://www.youtube.com/" + (c.startsWith("@") ? c : "@" + c);
 }
-async function ytLook() {
-  ytLookT = null;
-  if (stopped || !ytOn() || yt) return;
+// (every channel wanted has its reader, each looking for its live stream; one no longer wanted is dropped)
+function ytLook() {
+  if (stopped) return;
+  const want = ytWant();
+  for (const [k, R] of [...ytReaders]) { if (!want.has(k)) { ytDrop(R); ytReaders.delete(k); } }
+  for (const [k, w] of want) { if (!ytReaders.has(k)) { const R = { key: k, chan: w.chan, label: w.label, yt: null, lookT: null }; ytReaders.set(k, R); ytLookOne(R); } }
+}
+async function ytLookOne(R) {
+  R.lookT = null;
+  if (!ytHas(R) || R.yt) return;
   try {
     let video = "";
-    const c = String(S().ytChannel || "").trim();
+    const c = R.chan;
     const m = c.match(/(?:[?&]v=|youtu\.be\/|\/live\/|\/watch\/)([\w-]{11})/);
     if (m) video = m[1];
     else {
-      const r = await OmniPulse.fetch(ytChannelUrl() + "/live", { headers: YT_HEAD });
+      const r = await OmniPulse.fetch(ytChannelUrl(R.chan) + "/live", { headers: YT_HEAD });
       const html = await r.text();
       const v = html.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/) || html.match(/"videoId":"([\w-]{11})"/);
       if (v && /"isLive(Now|Content)?":true/.test(html)) video = v[1];
     }
-    if (video) await ytStart(video);
-  } catch (e) { OmniPulse.log("youtube: " + e.message); }
-  if (!yt && !stopped && ytOn()) ytLookT = setTimeout(ytLook, 60000);
+    if (video) await ytStart(R, video);
+  } catch (e) { OmniPulse.log("youtube" + (R.key ? " (guest " + R.key + ")" : "") + ": " + e.message); }
+  if (!R.yt && ytHas(R)) R.lookT = setTimeout(() => ytLookOne(R), 60000);
 }
-async function ytStart(video) {
+async function ytStart(R, video) {
   const r = await OmniPulse.fetch("https://www.youtube.com/live_chat?is_popout=1&v=" + video, { headers: YT_HEAD });
   const html = await r.text();
   const key = (html.match(/"INNERTUBE_API_KEY":"([^"]+)"/) || [])[1];
   const version = (html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/) || [])[1] || "2.20240101.00.00";
   const cont = (html.match(/"continuation":"([^"]+)"/) || [])[1];
   if (!key || !cont) throw new Error("its chat isn't open (is the stream live, with chat on?)");
-  yt = { video, key, version, cont, seen: new Set(), timer: null };
-  ytUp = true;
-  OmniPulse.app.say("YouTube's chat is connected.").catch(() => {});
-  ytPoll(true);
+  if (!ytHas(R)) return;
+  R.yt = { video, key, version, cont, seen: new Set(), timer: null };
+  if (!R.key) ytUp = true;
+  OmniPulse.app.say(R.key ? R.label + "'s YouTube chat is connected." : "YouTube's chat is connected.").catch(() => {});
+  ytPoll(R, true);
 }
-async function ytPoll(first) {
-  if (!yt || stopped) return;
+async function ytPoll(R, first) {
+  const yt = R.yt;
+  if (!yt || !ytHas(R)) return;
   let wait = 3000;
   try {
     const r = await OmniPulse.fetch("https://www.youtube.com/youtubei/v1/live_chat/get_live_chat?prettyPrint=false&key=" + yt.key, {
@@ -1700,18 +1770,20 @@ async function ytPoll(first) {
     if (next.continuation) yt.cont = next.continuation;
     wait = Math.max(1500, Math.min(10000, num(next.timeoutMs) || 3000));
     // (the first answer: what was said before OmniPulse came, not acted on again)
-    for (const a of lc.actions || []) { const it = a.addChatItemAction && a.addChatItemAction.item; const d = it && it[Object.keys(it)[0]]; if (d && d.id) { if (first) yt.seen.add(d.id); else ytItem(it); } }
+    for (const a of lc.actions || []) { const it = a.addChatItemAction && a.addChatItemAction.item; const d = it && it[Object.keys(it)[0]]; if (d && d.id) { if (first) yt.seen.add(d.id); else ytItem(R, it); } }
   } catch (e) {
     OmniPulse.log("youtube chat: " + e.message);
-    yt = null;
-    ytUp = false;
-    if (!stopped && ytOn()) ytLookT = setTimeout(ytLook, 30000);
+    if (R.yt === yt) R.yt = null;
+    if (!R.key) ytUp = false;
+    if (ytHas(R)) R.lookT = setTimeout(() => ytLookOne(R), 30000);
     return;
   }
-  yt.timer = setTimeout(() => ytPoll(false), wait);
+  if (R.yt === yt) yt.timer = setTimeout(() => ytPoll(R, false), wait);
 }
 function ytText(runs) { return (runs || []).map((r) => r.text != null ? r.text : r.emoji ? ((r.emoji.shortcuts || [])[0] || r.emoji.emojiId || "") : "").join(""); }
-function ytItem(item) {
+function ytItem(R, item) {
+  const yt = R.yt;
+  if (!yt) return;
   const k = Object.keys(item)[0], d = item[k] || {};
   if (!d.id || yt.seen.has(d.id)) return;
   yt.seen.add(d.id);
@@ -1721,12 +1793,12 @@ function ytItem(item) {
   const badges = (d.authorBadges || []).map((b) => { const t = b.liveChatAuthorBadgeRenderer || {}; const ic = (t.icon && t.icon.iconType) || ""; return ic === "OWNER" ? "broadcaster" : ic === "MODERATOR" ? "moderator" : ic === "VERIFIED" ? "verified" : t.customThumbnail ? "member" : ""; }).filter(Boolean);
   const text = ytText(d.message && d.message.runs);
   if (k === "liveChatTextMessageRenderer") {
-    OmniPulse.app.dockChat({ platform: "youtube", id: d.id, user, login: user.toLowerCase(), userId, color: "", badges, text, self: false }).catch(() => {});
-    onChat({ command: "PRIVMSG", platform: "youtube", nick: user.toLowerCase(), text, tags: { "display-name": user, badges: badges.map((b) => (b === "member" ? "subscriber" : b) + "/1").join(","), mod: badges.includes("moderator") ? "1" : "0", subscriber: badges.includes("member") ? "1" : "0", id: d.id, "user-id": userId } });
+    OmniPulse.app.dockChat({ platform: "youtube", channel: R.key, shared: !!R.key, sharedFrom: R.label, id: d.id, user, login: user.toLowerCase(), userId, color: "", badges, text, self: false }).catch(() => {});
+    onChat({ command: "PRIVMSG", platform: "youtube", channel: R.key, nick: user.toLowerCase(), text, tags: { "display-name": user, badges: badges.map((b) => (b === "member" ? "subscriber" : b) + "/1").join(","), mod: badges.includes("moderator") ? "1" : "0", subscriber: badges.includes("member") ? "1" : "0", id: d.id, "user-id": userId } });
     return;
   }
-  const alert = (a) => { if (S().alerts !== false) sendAlert(Object.assign({ platform: "youtube" }, a)); };
-  const go = (ev, ctx) => { const c = Object.assign({ platform: "youtube", user, userId, rawInput: text, message: text, amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(ev, c); };
+  const alert = (a) => { if (S().alerts !== false) sendAlert(Object.assign({ platform: "youtube", channel: R.key }, a)); };
+  const go = (ev, ctx) => { const c = Object.assign({ platform: "youtube", channel: R.key, user, userId, rawInput: text, message: text, amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(ev, c); };
   if (k === "liveChatPaidMessageRenderer" || k === "liveChatPaidStickerRenderer") {
     const amt = (d.purchaseAmountText && d.purchaseAmountText.simpleText) || "";
     alert({ type: "donation", user, amount: amt, message: text });
@@ -1744,7 +1816,7 @@ function ytItem(item) {
     go("gift", { user: giver, amount: String(n ? n[1] : 1) });
   }
 }
-function ytStop() { if (yt && yt.timer) clearTimeout(yt.timer); if (ytLookT) clearTimeout(ytLookT); yt = null; ytUp = false; ytLookT = null; }
+function ytStop() { for (const R of ytReaders.values()) ytDrop(R); ytReaders.clear(); ytUp = false; }
 
 // ---------- TikTok: your LIVE's chat, read by OmniPulse itself by your name (no key, no sign-in; TikTok has no
 // official way): chat, gifts and follows. Read only: nothing's sent back to TikTok. OmniPulse looks for your
@@ -2731,9 +2803,9 @@ async function start() {
   for (const g of kickGuests()) kickGuestConnect(g.slug).catch((e) => OmniPulse.log("kick (guest " + g.slug + "): " + e.message));
   // (Kick's emotes now; Twitch's join them once it's signed in, below)
   emotesRead();
-  if (!S().token || !S().login) return;
+  if (!S().token || !S().login) { await twitchGuestsConnect(); retry = 1000; return; }
   const token = await fresh("channel");
-  if (!token) { OmniPulse.app.say("Your Twitch sign-in has run out: sign in again in its settings."); return; }
+  if (!token) { OmniPulse.app.say("Your Twitch sign-in has run out: sign in again in its settings."); await twitchGuestsConnect(); return; }
   apiToken = token;
   twitchBadgesRead();
   emotesRead();
@@ -2745,16 +2817,25 @@ async function start() {
     if (bot) botChat = connectChat(bot, S().botLogin, () => {});
   }
   events = connectEvents(token);
-  // (Co-Stream: each guest's chat read as their account, and their channel's events)
+  await twitchGuestsConnect();
+  retry = 1000;
+}
+// (Co-Stream: each guest's chat read as their account, and their channel's events; one added by name: only their
+// chat, read without signing in. Whether or not you're signed in to Twitch yourself)
+async function twitchGuestsConnect() {
   for (const g of twitchGuests()) {
-    const tok = await fresh("guest:" + g.login);
     const glogin = String(g.login).toLowerCase();
+    if (guestConns.has(glogin)) continue;
+    if (!g.token) {
+      guestConns.set(glogin, { chat: connectChat("", "justinfan" + (10000 + Math.floor(Math.random() * 80000)), (m) => onChat(Object.assign(m, { channel: glogin })), glogin), events: null });
+      continue;
+    }
+    const tok = await fresh("guest:" + g.login);
     if (!tok) { OmniPulse.app.say(g.login + "'s Twitch sign-in has run out: sign them in again in Co-Stream.").catch(() => {}); continue; }
     const c = { chat: connectChat(tok, g.login, (m) => onChat(Object.assign(m, { channel: glogin })), g.login), events: null };
     guestConns.set(glogin, c);
     c.events = connectEvents(tok, undefined, "guest:" + g.login);
   }
-  retry = 1000;
 }
 
 // ---------- the Suite's widgets: goals, a timer, the latest follow and sub, a raid's shoutout ----------
@@ -2840,6 +2921,7 @@ function suitePush() {
         ...(() => { const t = fun.train || fun.trainDone, sp = funOn("hypeSpecial") && t; return { kind: sp ? t.kind || "regular" : "regular", kindName: sp ? trainKindName(t.kind || "regular") : "", shared: sp ? num(t.shared) : 0, record: !!(sp && t.record) }; })(),
       } : { on: hypeLive(), level: fun.level, fill: (fun.hype % hypeStep()) / hypeStep(), levelAt: fun.levelAt, label: String(x.hypeLabel || "Hype"), race: raceOf(fun.plat) },
       answer: { on: qaLive(), cur: qa.cur, now: Date.now() },
+      quotes: quoteState(),
       games: cgState(),
       voteskip: { on: yes(x.skipOn), votes: fun.votes.size, need: Math.max(1, num(x.skipVotes) || 5), song: fun.song, command: String(x.skipCommand || "!skip") },
       wheel: Object.assign({ prizes: wheelPrizes(), weights: wheelList().map((p) => p.w), command: String(x.wheelCommand || "!spin"), secs: wheelSecs(), colors: String(x.wheelColors || "theme"), hide: yes(x.wheelHide) }, fun.wheel || {}),
@@ -2858,17 +2940,18 @@ function suitePush() {
       theme: String(x.suiteTheme || "dark"),
       colors: suiteColors(),
       fonts: themeFonts(),
-      creators: [camOverlay(), panelSet(), hudSet()],
+      creators: [camOverlay(), panelSet(), hudSet(), sceneSet()],
       sponsors: sponsorPlug(),
       // (moderation, for the Chat Dock's panel: Auto-Ban's terms, Twitch's chat modes and Shield Mode, a lockdown)
       stats: sessionStats,
       // (Co-Stream, for the Chat Dock: whose channels are in, and the accounts a typed message can go from)
       shared: sharedOn() ? { on: true, host: { twitch: String(S().login || "").toLowerCase(), kick: String(S().kickChannel || "").toLowerCase() },
-        guests: guests().map((g) => ({ plat: g.plat, name: g.plat === "kick" ? g.slug : String(g.login).toLowerCase(), label: g.plat === "kick" ? (g.login || g.slug) : g.login })),
+        guests: guests().map((g) => ({ plat: g.plat, name: guestName(g), label: g.login || g.slug })),
         accounts: [S().login ? { id: "twitch", label: "Twitch: " + S().login } : null, S().kickLogin ? { id: "kick", label: "Kick: " + S().kickLogin } : null]
-          .concat(twitchGuests().map((g) => ({ id: "twitch:" + String(g.login).toLowerCase(), label: "Twitch: " + g.login + " (guest)" })))
+          .concat(twitchGuestsIn().map((g) => ({ id: "twitch:" + String(g.login).toLowerCase(), label: "Twitch: " + g.login + " (guest)" })))
           .concat(kickGuests().filter((g) => g.token).map((g) => ({ id: "kick:" + g.slug, label: "Kick: " + (g.login || g.slug) + " (guest)" }))).filter(Boolean) } : { on: false },
-      info: { twitch: streamInfo.twitch, kick: streamInfo.kick, guests: sharedOn() ? streamInfo.guests || [] : [], found: streamInfo.found, said: streamInfo.said, at: streamInfo.at, canTwitch: !!(S().userId && apiToken), canKick: !!(S().kickToken && S().kickUserId) },
+      raidbox: { q: raidBox.q, list: raidBox.list, going: raidBox.going && Date.now() - raidBox.going.at < 90000 ? raidBox.going : null },
+      info: { twitch: streamInfo.twitch, kick: streamInfo.kick, guests: sharedOn() ? streamInfo.guests || [] : [], found: streamInfo.found, said: streamInfo.said, at: streamInfo.at, twitchWhy: streamInfo.twitchWhy, kickWhy: streamInfo.kickWhy, canTwitch: !!(S().userId && apiToken), canKick: !!(S().kickToken && S().kickUserId) },
       mod: { autoban: { on: yes(x.abOn), terms: String(x.abTerms || "").split(/\r?\n|\|/).map((t) => t.trim()).filter(Boolean) }, chat: modState.chat, shield: modState.shield, lock: !!modState.lock, twitch: !!(S().userId && apiToken) },
       gifs: { goals: x.gifGoals || "", timer: x.gifTimer || "", latest: x.gifLatest || "", raid: x.gifRaid || "", hype: x.gifHype || "", voteskip: x.gifVoteskip || "", wheel: x.gifWheel || "", leaderboard: x.gifLeaderboard || "", tune: x.gifTune || "" },
       gifPlace: String(x.gifPlace || "top"),
@@ -2896,6 +2979,13 @@ function camOverlay() {
 }
 // (OmniPulse's own site, for the Powered by panel: none yet, so the panel says what it is without a link)
 const OMNIPULSE_SITE = "";
+// (the Scene Creator's scene (WIP): your pictures and the widgets in it, each where it's put, in a scene of
+// 1920 x 1080; the last is on top)
+function sceneSet() {
+  let items = [];
+  try { items = JSON.parse(String(S().sceneItems || "[]")); } catch (e) {}
+  return { id: "scene", kind: "scene", w: 1920, h: 1080, items: Array.isArray(items) ? items.filter((it) => it && typeof it === "object") : [] };
+}
 // (game HUD frames: where they're marked on the screenshot, in its pixels)
 function hudSet() {
   const x = S();
@@ -3033,7 +3123,7 @@ async function raidIn(ctx) {
 const fun = { hype: 0, plat: {}, level: 0, levelAt: 0, chatAt: {}, votes: new Set(), song: "", wheel: null, spunAt: {}, burst: 0, train: null, warm: [] };
 const funOn = (k) => yes(S()[k] === undefined ? true : S()[k]);
 // (Chat Games: whether a break's running, the round on now, the break's wins, and what just ended)
-const cg = { on: false, round: null, scores: {}, n: 0, t: null, hintT: null, doneT: null, last: "", next: 0, done: null, pick: null, bag: [], lastKind: "", spins: 0, qs: [], qsLevel: "", filling: null, asking: false };
+const cg = { always: false, on: false, round: null, scores: {}, n: 0, t: null, hintT: null, doneT: null, last: "", next: 0, done: null, pick: null, bag: [], lastKind: "", spins: 0, qs: [], qsLevel: "", filling: null, asking: false };
 // (Quick Answers: when each was last given, the ones waiting, and the one on stream now)
 const qa = { at: {}, queue: [], cur: null, n: 0, t: null };
 const hypeStep = () => Math.max(10, num(S().hypeLevel) || 100);
@@ -3156,7 +3246,8 @@ function qaFind(text) {
     if (!say) continue;
     for (const way of String(list[i].ask || "").split(/[,\n]/)) {
       const w = qaWords(way);
-      if (w.length && w.every(has)) return { i, say };
+      // (in chat too: this answer's own switch; one kept before each had its own: as the old switch for all of them was)
+      if (w.length && w.every(has)) return { i, say, chat: list[i].chat === undefined ? yes(S().qaChat) : !!list[i].chat };
     }
   }
   return null;
@@ -3173,7 +3264,7 @@ function qaChat(user, text, platform, id, own) {
   if (qa.at[hit.i] && now - qa.at[hit.i] < cool) return;
   qa.at[hit.i] = now;
   qaShow(user, hit.say, platform);
-  if (yes(S().qaChat)) reply(id, "@" + user + " " + qaText(hit.say, user), platform);
+  if (hit.chat) reply(id, "@" + user + " " + qaText(hit.say, user), platform);
 }
 // (one at a time on stream; five waiting at most)
 function qaShow(user, say, platform) {
@@ -3190,6 +3281,122 @@ function qaNext() {
     qa.t = setTimeout(qaNext, secs * 1000 + 600);
   }
   suitePush();
+}
+
+// ---------- Quotes: !addquote keeps one, !quote says one at random, !quote 549 that one alone. A quote can have
+// a sound, a video or a GIF with it (added in the app: the Suite, then Quotes), played on stream with it ----------
+const qt = { queue: [], cur: null, k: 0, t: null, last: [] };
+// (each quote's number is its own, kept with it, so a number never moves when another is taken away. One kept
+// before numbers were: its place in the list; one whose place is taken: the next free number. The app reads them
+// the same way: botpage.rs's quotes_of)
+function quotesAll() {
+  let raw = S().quotes;
+  if (typeof raw === "string") { try { raw = JSON.parse(raw); } catch (e) { raw = []; } }
+  const list = (Array.isArray(raw) ? raw : []).filter((q) => q && typeof q === "object" && String(q.text || "").trim()).map((q) => Object.assign({}, q));
+  const used = new Set();
+  for (const q of list) { const n = Math.floor(Number(q.n)); if (n > 0 && !used.has(n)) { q.n = n; used.add(n); } else q.n = 0; }
+  list.forEach((q, i) => {
+    if (q.n) return;
+    let n = i + 1;
+    if (used.has(n)) n = Math.max(0, ...used) + 1;
+    q.n = n; used.add(n);
+  });
+  return list;
+}
+async function quotesKeep(list) {
+  OmniPulse.settings.quotes = list;
+  await OmniPulse.app.saveSettings({ quotes: list });
+}
+function quotesOn() { return funOn("quotesOn"); }
+function quotesShown() { return quotesOn() && !widgetsOff().includes("quotes"); }
+const quoteSay = (q) => "#" + q.n + ": \"" + q.text + "\"" + (q.date ? " (" + q.date + ")" : "");
+const quoteDay = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+// (one added: the next number after the highest)
+async function quoteAddNew(text, by) {
+  const t = String(text || "").replace(/\s+/g, " ").trim().slice(0, 400);
+  if (!t) return null;
+  const list = quotesAll();
+  const q = { n: list.reduce((m, x) => Math.max(m, x.n), 0) + 1, text: t, by: String(by || ""), date: quoteDay() };
+  list.push(q);
+  await quotesKeep(list);
+  return q;
+}
+// (the one asked for: by its number ("549" or "#549"), one with these words in it, or any; the last few said are
+// left out of a random pick while there are others)
+function quotePick(arg) {
+  const list = quotesAll();
+  const a = String(arg || "").trim();
+  if (!list.length) return { miss: "There are no quotes yet." };
+  if (/^#?\d+$/.test(a)) {
+    const n = Number(a.replace("#", ""));
+    const q = list.find((x) => x.n === n);
+    return q ? { q } : { miss: "There's no quote #" + n + "." };
+  }
+  let from = list;
+  if (a) {
+    const want = a.toLowerCase().split(/\s+/).filter(Boolean);
+    from = list.filter((x) => { const t = String(x.text).toLowerCase(); return want.every((w) => t.includes(w)); });
+    if (!from.length) return { miss: "No quote has \"" + a.slice(0, 40) + "\" in it." };
+  }
+  const fresh = from.filter((x) => !qt.last.includes(x.n));
+  const pool = fresh.length ? fresh : from;
+  const q = pool[Math.floor(Math.random() * pool.length)];
+  qt.last = [q.n].concat(qt.last.filter((n) => n !== q.n)).slice(0, Math.min(5, Math.max(0, list.length - 1)));
+  return { q };
+}
+// (on stream, with its sound, video or GIF: one at a time, five waiting at most. It shows for as long as its
+// sound or video runs, or the seconds set, whichever is longer)
+function quoteShow(q, user, platform) {
+  if (!quotesShown() || qt.queue.length >= 5) return false;
+  const m = q.media && typeof q.media === "object" && /^(\/overlay\/[A-Za-z0-9.]+|https:\/\/\S+)$/.test(String(q.media.src || "")) ? q.media : null;
+  qt.queue.push({ n: q.n, text: String(q.text), date: String(q.date || ""), by: String(q.by || ""), user: String(user || ""), platform: platform || "twitch",
+    media: m ? { kind: String(m.kind || ""), src: String(m.src), secs: num(m.secs) } : null });
+  if (!qt.cur) quoteNext();
+  return true;
+}
+function quoteNext() {
+  clearTimeout(qt.t);
+  qt.cur = qt.queue.shift() || null;
+  if (qt.cur) {
+    const own = Math.max(3, Math.min(60, num(S().quoteSecs) || 8));
+    const m = qt.cur.media, runs = m && (m.kind === "audio" || m.kind === "video");
+    // (a sound or video whose length isn't known: 15 seconds at least)
+    const secs = Math.min(90, Math.max(own, runs ? (m.secs > 0 ? m.secs + 0.5 : 15) : 0));
+    Object.assign(qt.cur, { k: ++qt.k, secs, at: Date.now() });
+    qt.t = setTimeout(quoteNext, secs * 1000 + 600);
+  }
+  suitePush();
+}
+function quoteState() {
+  const v = S().quoteVolume;
+  return { on: quotesShown(), cur: qt.cur, now: Date.now(), volume: Math.max(0, Math.min(100, v === undefined || v === "" ? 80 : num(v))) };
+}
+// (one of your actions on the same command: it runs instead, so nothing answers twice)
+function actionTakes(cmd) {
+  return live.some((a) => a.trigger && a.trigger.type === "command" && [a.trigger.command].concat(String(a.trigger.aliases || "").split(",")).map((x) => String(x || "").trim().toLowerCase()).includes(cmd));
+}
+const quoteCmdOf = (v, d) => { const c = String(v || d).trim().toLowerCase(); return c.startsWith("!") ? c : "!" + c; };
+async function quoteCommand(cmd, args, r, id, platform, user) {
+  const x = S();
+  if (!quotesOn()) return false;
+  if (cmd === quoteCmdOf(x.quoteCommand, "!quote") && !actionTakes(cmd)) {
+    const got = quotePick(args);
+    if (got.miss) { reply(id, "@" + user + " " + got.miss, platform); return true; }
+    if (x.quoteChat === undefined || yes(x.quoteChat)) reply(id, quoteSay(got.q), platform);
+    quoteShow(got.q, user, platform);
+    noted(user, (cmd + " " + args).trim(), quoteSay(got.q), platform);
+    return true;
+  }
+  if (cmd === quoteCmdOf(x.quoteAddCommand, "!addquote") && !actionTakes(cmd)) {
+    const who = String(x.quoteAddWho || "mods");
+    if (!allowed(who, r)) { reply(id, "@" + user + " adding quotes is for " + (WHO_NAMES[who] || "moderators") + ".", platform); return true; }
+    if (!String(args || "").trim()) { reply(id, "@" + user + " what's the quote? " + cmd + " and their words.", platform); return true; }
+    const q = await quoteAddNew(args, user);
+    reply(id, "Quote #" + q.n + " added.", platform);
+    noted(user, (cmd + " " + args).trim().slice(0, 120), "Quote #" + q.n + " added.", platform);
+    return true;
+  }
+  return false;
 }
 
 // ---------- Chat Games: games chat plays on stream by typing, made for a break (you step away, they keep
@@ -3239,7 +3446,7 @@ function cgNumbers() {
   return { game: "numbers", name: "Numbers Game", how: "Type a sum that makes the target", tiles: ["100", "4", "7", "3", "9", "2"], target: 725, way: "(100 + 4) \u00d7 7 \u2212 3 = 725", best: null };
 }
 function cgMaths() {
-  const a = 6 + cgRnd(19), b = 3 + cgRnd(10), c = 1 + cgRnd(20), k = cgRnd(3);
+  const a = 6 + cgRnd(19), b = 3 + cgRnd(10), k = cgRnd(3), c = Math.min(1 + cgRnd(20), k === 1 ? a * b - 1 : 20);
   const [text, val] = k === 0 ? [a + " \u00d7 " + b + " + " + c, a * b + c] : k === 1 ? [a + " \u00d7 " + b + " \u2212 " + c, a * b - c] : [a * b + " \u00f7 " + b + " + " + c, a + c];
   return { game: "maths", name: "Quick Maths", how: "Type the answer in chat", text, answer: String(val), show: text + " = " + val };
 }
@@ -3473,6 +3680,17 @@ function cgNextKind() {
 // (the wheel: before a shuffled round, the switched-on games on a wheel that spins and lands on the next one; then
 // its round starts. Not shuffled, the wheel off, or one game only: straight to the round)
 const CG_SPIN = 4200, CG_LAND = 2000;
+// (what the games say in chat: "all" each round and its result, "wins" one line when someone wins, "none"
+// nothing, so they're on screen only. Not chosen yet: as the old Say Rounds in Chat switch was)
+function cgTalk() { const t = String(S().gamesTalk || ""); return ["all", "wins", "none"].includes(t) ? t : funOn("gamesChat") ? "all" : "none"; }
+// (Always On: a break that starts by itself and carries on for as long as its switch is on. Switched off, the
+// break it started stops)
+function cgAlways() {
+  const want = yes(S().gamesAlways) && cgLive();
+  if (want && !cg.on) { cg.always = true; cgBreak(true); }
+  else if (!want && cg.on && cg.always) { cg.always = false; cgBreak(false, true); }
+}
+setInterval(() => { try { cgAlways(); } catch (e) {} }, 4000);
 function cgSpin(force) {
   if (cg.round || cg.pick) return;
   const kinds = cgKinds(), kind = cgNextKind();
@@ -3521,7 +3739,7 @@ function cgStart(kind) {
   const secs = cgNum("gamesSecs", 45, 15, 180);
   cg.n++; cg.done = null; cg.next = 0;
   cg.round = Object.assign(r, { n: cg.n, secs, endsAt: Date.now() + secs * 1000 });
-  if (funOn("gamesChat")) reply(null, cgSay(r, secs), "all");
+  if (cgTalk() === "all") reply(null, cgSay(r, secs), "all");
   cg.t = setTimeout(() => cgEnd(""), secs * 1000);
   // (Unscramble, halfway: its first letter given)
   if (r.game === "unscramble") cg.hintT = setTimeout(() => { if (cg.round === r) { r.hint = "It starts with " + r.show[0]; suitePush(); } }, secs * 500);
@@ -3549,7 +3767,9 @@ function cgEnd(winner) {
     : r.game === "letters" ? (r.best ? r.best.word.toUpperCase() + (r.best.len < r.seed.length ? " (longer: " + r.show + ")" : "") : "One word: " + r.show)
     : r.show;
   cg.done = { game: r.game, name: r.name, winner: winner || "", exact: !!exact, off: (r.best && r.best.off) || 0, head, answer, prize, credit: r.credit || "", at: Date.now(), n: r.n };
-  if (funOn("gamesChat")) reply(null, (head ? head + " " : winner ? (exact ? winner + " got it! " : winner + " was closest, " + r.best.off + " away. ") : "Time's up! ") + answer + (prize ? " (+" + prize + " " + pointsName() + ")" : ""), "all");
+  const talk = cgTalk();
+  if (talk === "all") reply(null, (head ? head + " " : winner ? (exact ? winner + " got it! " : winner + " was closest, " + r.best.off + " away. ") : "Time's up! ") + answer + (prize ? " (+" + prize + " " + pointsName() + ")" : ""), "all");
+  else if (talk === "wins" && winner) reply(null, winner + " won " + r.name + "!" + (prize ? " (+" + prize + " " + pointsName() + ")" : ""), "all");
   if (winner) fire("gamewon", { user: winner, amount: String(prize), message: r.name, rawInput: answer, platform: "all", replay: true });
   if (cg.on) { const gap = cgNum("gamesGap", 15, 5, 300); cg.next = Date.now() + gap * 1000; cg.t = setTimeout(() => cgSpin(), gap * 1000); }
   suitePush();
@@ -3557,8 +3777,10 @@ function cgEnd(winner) {
   clearTimeout(cg.doneT); cg.doneT = setTimeout(suitePush, 9100);
 }
 // (a break: rounds one after another until it's stopped; its wins counted from its start)
-function cgBreak(on) {
+function cgBreak(on, quiet) {
   on = on === undefined ? !cg.on : !!on;
+  // (Always On: they don't stop till that's switched off)
+  if (!on && !quiet && yes(S().gamesAlways) && cgLive()) return "Games are set to Always On. Switch that off in Settings > Streaming > Suite > Games to stop them.";
   if (on === cg.on) return on ? "A break's running already." : "No break's running.";
   if (on && !cgLive()) return "Chat Games is switched off. Switch it on in the Suite's Widgets first.";
   cg.on = on;
@@ -3570,7 +3792,7 @@ function cgBreak(on) {
   clearTimeout(cg.t); clearTimeout(cg.hintT);
   cg.round = null; cg.done = null; cg.next = 0; cg.pick = null; cg.asking = false;
   const top = Object.entries(cg.scores).sort((a, b) => b[1] - a[1])[0];
-  if (funOn("gamesChat")) reply(null, "The break's over. Thanks for playing!" + (top ? " Most wins: " + top[0] + " (" + top[1] + ")." : ""), "all");
+  if (!quiet && cgTalk() !== "none") reply(null, "The break's over. Thanks for playing!" + (top ? " Most wins: " + top[0] + " (" + top[1] + ")." : ""), "all");
   suitePush();
   return "The break's stopped.";
 }
@@ -3811,6 +4033,8 @@ async function suiteCommand(cmd, args, r, id, platform, user) {
     if (r.mod) creditsGo(String(x.creditsTitle || "Thanks for watching!"), 25);
     return true;
   }
+  // (quotes: !quote and !addquote, unless one of your actions takes the command)
+  if (await quoteCommand(cmd, args, r, id, platform, user)) return true;
   const c = String(S().timerCommand || "!timer").trim().toLowerCase();
   if (!c || cmd !== c) return false;
   if (!r.mod) return true;
@@ -3882,6 +4106,12 @@ function suiteTest(kind) {
     const g = kind.slice(5);
     cgStart(CG_GAMES.some((x) => x[0] === g) ? g : undefined);
     return cg.round ? "A round of " + cg.round.name + " has started. Type in your own chat to play it." : "Getting a question. The round starts in a moment.";
+  }
+  if (kind === "quotes") {
+    if (!quotesShown()) return "Switch Quotes on first (and its widget, in the Widgets list).";
+    const got = quotePick("");
+    quoteShow(got.q || { n: 1, text: "It works on my machine.", date: quoteDay() }, "You", "twitch");
+    return got.q ? "Showing quote #" + got.q.n + "." : "Showing a sample quote. Add one to show your own.";
   }
   if (kind === "answers") {
     const a = qaList().find((q) => String(q.say || "").trim());
@@ -3960,7 +4190,7 @@ function dockTwitch(m) {
     // (from a Shared Chat partner: their badges in their own channel, and whose chat it is; each as Twitch
     // draws it, where it's known)
     badges: String((sharedFrom(m) && m.tags["source-badges"]) || m.tags.badges || "").split(",").map((b) => b.split("/")[0]).filter(Boolean),
-    badgeImgs: String((sharedFrom(m) && m.tags["source-badges"]) || m.tags.badges || "").split(",").filter(Boolean).map((b) => twitchBadges[b]).filter((b) => b && b.url), text, emotes: m.tags.emotes || "", first: m.tags["first-msg"] === "1", me: !!me,
+    badgeImgs: String((sharedFrom(m) && m.tags["source-badges"]) || m.tags.badges || "").split(",").filter(Boolean).map((b) => twitchBadges[b]).filter((b) => b && b.url), text, emotes: m.tags.emotes || "", gifs: m.tags.gifs || "", first: m.tags["first-msg"] === "1", me: !!me,
     // (Co-Stream: from a guest's chat, marked with their channel, for the dock's split and its tag)
     shared: isGuestChannel(m.channel) || !!sharedFrom(m), sharedFrom: isGuestChannel(m.channel) ? String(guestByChannel(m.channel).login) : (sharedFrom(m) || {}).name || "",
     channel: String(m.channel || S().login || "").replace(/^#/, "").toLowerCase(),
@@ -4081,7 +4311,7 @@ async function statsRefresh() {
   // (Co-Stream: each guest's numbers too, for the dock's tabs and its combined total)
   const gs = [];
   if (sharedOn()) {
-    for (const g of twitchGuests()) {
+    for (const g of twitchGuestsIn()) {
       try { gs.push(Object.assign({ plat: "twitch", name: String(g.login).toLowerCase(), label: g.login }, await twitchStatsFor(g.userId, g.token, "guest:" + g.login))); } catch (e) {}
     }
     for (const g of kickGuests()) {
@@ -4099,11 +4329,13 @@ async function statsRefresh() {
 }
 
 // ---------- the Stream Info dock: your title and category on Twitch and Kick, read and changed ----------
-const streamInfo = { twitch: null, kick: null, guests: [], found: { q: "", list: [] }, said: "", at: 0 };
+const streamInfo = { twitch: null, kick: null, guests: [], found: { q: "", list: [] }, said: "", at: 0, twitchWhy: "", kickWhy: "", kickSet: null };
+// (the Chat Dock's raid box: the Twitch channels found for what's typed, and the raid that's leaving)
+const raidBox = { q: "", list: [], going: null };
 // (Co-Stream: each guest's title and category, read with their own sign-in)
 async function infoReadGuests() {
   const out = [];
-  for (const g of twitchGuests()) {
+  for (const g of twitchGuestsIn()) {
     try {
       const c = ((await helix("GET", "channels?broadcaster_id=" + encodeURIComponent(g.userId), null, false, g.token, "guest:" + g.login)).data || [])[0] || {};
       out.push({ plat: "twitch", name: String(g.login).toLowerCase(), label: g.login, title: c.title || "", category: c.game_name || "" });
@@ -4120,10 +4352,25 @@ async function infoReadGuests() {
 }
 async function infoRead() {
   if (S().userId && apiToken) {
-    try { const c = ((await helix("GET", "channels?broadcaster_id=" + S().userId)).data || [])[0] || {}; streamInfo.twitch = { title: c.title || "", category: c.game_name || "" }; } catch (e) { streamInfo.twitch = null; }
+    try { const c = ((await helix("GET", "channels?broadcaster_id=" + S().userId)).data || [])[0] || {}; streamInfo.twitch = { title: c.title || "", category: c.game_name || "" }; streamInfo.twitchWhy = ""; } catch (e) { streamInfo.twitch = null; streamInfo.twitchWhy = e.message; }
   } else streamInfo.twitch = null;
   if (S().kickToken && S().kickUserId) {
-    try { const c = ((await kickApi("GET", "channels?broadcaster_user_id=" + encodeURIComponent(S().kickUserId))).data || [])[0] || {}; streamInfo.kick = { title: c.stream_title || "", category: (c.category && c.category.name) || "" }; } catch (e) { streamInfo.kick = null; }
+    try {
+      // (by your channel's id; with nothing back for it, asked again as "my own channel", which needs no id)
+      let c = ((await kickApi("GET", "channels?broadcaster_user_id=" + encodeURIComponent(S().kickUserId))).data || [])[0];
+      if (!c) c = ((await kickApi("GET", "channels")).data || [])[0];
+      if (!c) throw new Error("Kick sent nothing back for your channel");
+      streamInfo.kick = { title: c.stream_title || "", category: (c.category && c.category.name) || "" };
+      streamInfo.kickWhy = "";
+    } catch (e) { streamInfo.kick = null; streamInfo.kickWhy = e.message; }
+    // (just changed from here: Kick can take a while to send the new ones back, and may not let them be read at
+    // all, so what you set shows meanwhile, said as such)
+    const set = streamInfo.kickSet;
+    if (set && (!streamInfo.kick || Date.now() - set.at < 120000)) {
+      const k = streamInfo.kick || { title: "", category: "" };
+      const same = (!set.title || set.title === k.title) && (!set.category || set.category.toLowerCase() === String(k.category).toLowerCase());
+      if (!same) streamInfo.kick = { title: set.title || k.title, category: set.category || k.category, asSet: true };
+    }
   } else streamInfo.kick = null;
   streamInfo.guests = sharedOn() ? await infoReadGuests() : [];
   streamInfo.at = Date.now();
@@ -4190,14 +4437,19 @@ async function dockDo(cmd) {
         try {
           const body = {};
           if (title) body.stream_title = title;
-          if (cat) { const c = await kickApi("GET", "categories?q=" + encodeURIComponent(cat)); const hit = ((c.data || []).find((x) => String(x.name || "").toLowerCase() === cat.toLowerCase())) || (c.data || [])[0]; if (!hit) throw new Error("no category called " + cat); body.category_id = hit.id; }
+          let hitName = "";
+          if (cat) { const c = await kickApi("GET", "categories?q=" + encodeURIComponent(cat)); const hit = ((c.data || []).find((x) => String(x.name || "").toLowerCase() === cat.toLowerCase())) || (c.data || [])[0]; if (!hit) throw new Error("no category called " + cat); body.category_id = hit.id; hitName = String(hit.name || ""); }
           if (Object.keys(body).length) await kickApi("PATCH", "channels", body);
           done.push("Kick");
+          // (kept, to show under the button till Kick sends them back itself; read again a little later)
+          const was = streamInfo.kickSet || {};
+          streamInfo.kickSet = { title: title || was.title || "", category: cat ? hitName || cat : was.category || "", at: Date.now() };
+          [6000, 25000, 70000].forEach((ms) => setTimeout(() => infoRead().catch(() => {}), ms));
         } catch (e) { failed.push("Kick (" + e.message + ")"); }
       }
       // (Co-Stream: each guest's own title (cmd.titles, by "plat:name"), the one category for all of them)
       const titles = cmd.titles && typeof cmd.titles === "object" ? cmd.titles : {};
-      for (const g of sharedOn() ? twitchGuests() : []) {
+      for (const g of sharedOn() ? twitchGuestsIn() : []) {
         const key = "twitch:" + String(g.login).toLowerCase();
         if (!(key in titles) && !cat) continue;
         const gt = String(titles[key] || "").trim().slice(0, 140);
@@ -4223,7 +4475,79 @@ async function dockDo(cmd) {
       }
       streamInfo.said = (done.length ? "Updated on " + done.join(" and ") + "." : "") + (failed.length ? " Couldn't on " + failed.join(", ") + "." : "") || "Nothing to update: pick Twitch or Kick.";
       await infoRead();
+      // (asked from the Chat Dock's /title or /game: said there too)
+      return cmd.tell ? streamInfo.said : "";
+    }
+    // (the Chat Dock's "/" commands and its raid box. The raid box's Twitch channels: live ones that match first,
+    // then others by that name, yours left out)
+    case "raidfind": {
+      const q = String(cmd.q || "").replace(/^@/, "").trim().slice(0, 40);
+      const list = [], me = String(S().login || "").toLowerCase();
+      if (q && S().userId && apiToken) {
+        try {
+          const live = (await helix("GET", "search/channels?first=8&live_only=true&query=" + encodeURIComponent(q))).data || [];
+          const rest = live.length >= 6 ? [] : (await helix("GET", "search/channels?first=6&query=" + encodeURIComponent(q))).data || [];
+          for (const c of live.concat(rest)) {
+            const login = String(c.broadcaster_login || "").toLowerCase();
+            if (!login || login === me || list.some((x) => x.login === login) || list.length >= 8) continue;
+            list.push({ login, name: c.display_name || login, game: c.game_name || "", live: !!c.is_live });
+          }
+          // (the one whose name is exactly what's typed: first)
+          list.sort((a, b) => (b.login === q.toLowerCase()) - (a.login === q.toLowerCase()) || b.live - a.live);
+        } catch (e) { OmniPulse.log("raid search: " + e.message); }
+      }
+      raidBox.q = q; raidBox.list = list;
+      suitePush();
       return "";
+    }
+    case "raid": {
+      const tw = String(cmd.twitch || "").replace(/^@/, "").trim().toLowerCase(), kk = String(cmd.kick || "").replace(/^@/, "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      if (!tw && !kk) throw new Error("name a channel to raid");
+      const done = [], failed = [];
+      if (tw) {
+        try {
+          if (!(S().userId && apiToken)) throw new Error("sign in to Twitch first");
+          const id = await twitchUserId(tw);
+          await helix("POST", "raids?from_broadcaster_id=" + S().userId + "&to_broadcaster_id=" + id);
+          raidBox.going = { name: tw, at: Date.now() };
+          done.push(tw + " on Twitch (it leaves in 90 seconds, or when you click Raid Now on Twitch)");
+        } catch (e) { failed.push("Twitch (" + e.message + ")"); }
+      }
+      if (kk) {
+        // (Kick has no raid for other apps to start: sent as its own /host command, as you)
+        try {
+          if (!(S().kickToken && S().kickUserId)) throw new Error("sign in to Kick first");
+          await kickApi("POST", "chat", { content: "/host " + kk, type: "user", broadcaster_user_id: Number(S().kickUserId || 0) }, false, "channel");
+          done.push(kk + " on Kick (sent as Kick's /host)");
+        } catch (e) { failed.push("Kick (" + e.message + ")"); }
+      }
+      suitePush();
+      return (done.length ? "Raiding " + done.join(" and ") + "." : "") + (failed.length ? " Couldn't on " + failed.join(", ") + "." : "");
+    }
+    case "unraid":
+      await helix("DELETE", "raids?broadcaster_id=" + S().userId);
+      raidBox.going = null;
+      suitePush();
+      return "Cancelled the raid.";
+    case "shoutout": {
+      const name = String(cmd.user || "").replace(/^@/, "").trim();
+      const id = await twitchUserId(name);
+      await helix("POST", "chat/shoutouts?from_broadcaster_id=" + S().userId + "&to_broadcaster_id=" + id + "&moderator_id=" + S().userId);
+      return "Shouted out " + name + " on Twitch.";
+    }
+    case "announce": {
+      const text = String(cmd.text || "").trim().slice(0, 500);
+      if (!text) throw new Error("there's nothing to announce");
+      await helix("POST", "chat/announcements?broadcaster_id=" + S().userId + "&moderator_id=" + S().userId, { message: text, color: "primary" });
+      return "Announced on Twitch.";
+    }
+    case "marker":
+      await helix("POST", "streams/markers", { user_id: S().userId, description: String(cmd.text || "").trim().slice(0, 140) });
+      return "Added a stream marker.";
+    case "ad": {
+      const len = Math.min(180, Math.max(30, Math.round(num(cmd.seconds) / 30) * 30 || 60));
+      await helix("POST", "channels/commercial", { broadcaster_id: S().userId, length: len });
+      return "Running a " + len + " second ad on Twitch.";
     }
     // (Auto-Ban from the Chat Dock: on or off, a term added (which turns it on) or taken away; kept at once)
     case "autoban": {
@@ -4246,11 +4570,12 @@ async function dockDo(cmd) {
     case "chatmode":
       await helix("PATCH", "chat/settings?" + twitchMod, modeBody(cmd.mode, cmd.on, cmd.secs, cmd.mins));
       await modRead();
-      return "";
+      // (typed as a "/" command: said when it's done, in the words the dock gave)
+      return String(cmd.tell || "").slice(0, 80);
     case "shield":
       await helix("PUT", "moderation/shield_mode?" + twitchMod, { is_active: !!cmd.on });
       await modRead();
-      return "";
+      return String(cmd.tell || "").slice(0, 80);
     case "clearchat": {
       // (Twitch's through its API; Kick's as its own /clear command, sent as you, the broadcaster)
       const done = [];
@@ -4480,6 +4805,45 @@ OmniPulse.register({
   // (what OmniPulse hears on your TikTok LIVE, an event at a time)
   tiktok(ev) { ttEvent(ev); return true; },
   suiteTest(kind) { return suiteTest(String(kind || "")); },
+  // (Quotes, from its page in the app: one added, its words changed, one taken away, its media set or taken
+  // off ({ kind: "pic" | "video" | "audio", src, secs, name }; no kind: none), one shown on stream now)
+  async quoteAdd(v) {
+    const q = await quoteAddNew(v && v.text, "");
+    return q ? "Quote #" + q.n + " added." :"Type the quote first.";
+  },
+  async quoteEdit(v) {
+    const list = quotesAll(), q = list.find((x) => x.n === Number(v && v.n));
+    const t = String((v && v.text) || "").replace(/\s+/g, " ").trim().slice(0, 400);
+    if (!q) return "That quote isn't there any more.";
+    if (!t) return "A quote needs words. To take it away, use its bin.";
+    if (q.text === t) return "";
+    q.text = t;
+    await quotesKeep(list);
+    return "Quote #" + q.n + " changed.";
+  },
+  async quoteDel(v) {
+    const list = quotesAll(), n = Number(v && v.n);
+    if (!list.some((x) => x.n === n)) return "That quote isn't there any more.";
+    await quotesKeep(list.filter((x) => x.n !== n));
+    return "Quote #" + n + " taken away. The others keep their numbers.";
+  },
+  async quoteMedia(v) {
+    const list = quotesAll(), q = list.find((x) => x.n === Number(v && v.n));
+    if (!q) return "That quote isn't there any more.";
+    const kind = String((v && v.kind) || "");
+    if (!kind) { delete q.media; await quotesKeep(list); return "Quote #" + q.n + " has no media now."; }
+    if (!["pic", "video", "audio"].includes(kind) || !/^\/overlay\/[A-Za-z0-9.]+$/.test(String(v.src || ""))) return "That file can't be used.";
+    q.media = { kind, src: String(v.src), secs: Math.max(0, num(v.secs)), name: String(v.name || "").slice(0, 60) };
+    await quotesKeep(list);
+    return "Quote #" + q.n + " now plays " + (kind === "audio" ? "its sound" : kind === "video" ? "its video" : "its GIF") + " on stream.";
+  },
+  quoteTry(v) {
+    const got = quotePick(String(Number(v && v.n) || ""));
+    if (got.miss) return got.miss;
+    if (!quotesShown()) return "Switch Quotes on first (and its widget, in the Widgets list).";
+    quoteShow(got.q, "You", "twitch");
+    return "Showing quote #" + got.q.n + " on stream.";
+  },
   suiteShoutout() { return shoutout(); },
   suiteTimer(what) { return timerDo(String(what || "").split(":")[0], num(String(what || "").split(":")[1])) || "Done."; },
   suiteRefresh() { suitePush(); return "ok"; },
@@ -4489,7 +4853,7 @@ OmniPulse.register({
     const s = OmniPulse.settings, was = {}, add = vals && typeof vals === "object" ? vals : {};
     for (const k of Object.keys(add)) { was[k] = Object.prototype.hasOwnProperty.call(s, k) ? { v: s[k] } : null; s[k] = add[k]; }
     let out;
-    try { out = { list: [camOverlay(), hudSet()] }; } finally { for (const k of Object.keys(was)) { if (was[k]) s[k] = was[k].v; else delete s[k]; } }
+    try { out = { list: [camOverlay(), hudSet(), sceneSet()] }; } finally { for (const k of Object.keys(was)) { if (was[k]) s[k] = was[k].v; else delete s[k]; } }
     return out;
   },
   // the Actions page's pickers: your rewards on Twitch and Kick, and OBS's scenes and sources (each one only
@@ -4568,6 +4932,55 @@ OmniPulse.register({
     restart();
     return "Signed " + (who || "the guest") + " out of Twitch.";
   },
+  // (a guest's channel added by its name, nothing signed in: { plat: twitch | kick | youtube, name: typed, or a link })
+  async guestAdd(v) {
+    v = v && typeof v === "object" ? v : {};
+    const plat = String(v.plat || ""), raw = String(v.name || "").trim().replace(/[/]+$/, "");
+    const tail = raw.replace(/^https?:[/][/]/i, "").replace(/^(www[.]|m[.])/i, "").replace(/^(twitch[.]tv|kick[.]com|youtube[.]com)[/]/i, "").replace(/[?#].*$/, "");
+    if (!tail) return "Type their channel's name first.";
+    if (plat === "twitch") {
+      const name = tail.split("/")[0].replace(/^@/, "").toLowerCase();
+      if (!/^[a-z0-9_]{2,25}$/.test(name)) return "That isn't a Twitch name: letters, numbers and _ only.";
+      if (name === String(S().login || "").toLowerCase()) return "That's your own channel.";
+      if (guests().some((g) => g.plat === "twitch" && String(g.login).toLowerCase() === name)) return name + " is already a guest.";
+      let userId = "", shown = name;
+      if (apiToken) {
+        try { const u = ((await helix("GET", "users?login=" + encodeURIComponent(name))).data || [])[0]; if (!u) return "Twitch has no channel called " + name + "."; userId = String(u.id || ""); shown = u.display_name || name; } catch (e) {}
+      }
+      await guestKeep({ plat: "twitch", login: shown, userId, token: "", refresh: "", byName: true });
+      restart();
+      return "Added " + shown + " on Twitch. You get their chat. Their follows, subs and bits need their sign-in.";
+    }
+    if (plat === "kick") {
+      const name = tail.split("/")[0].replace(/^@/, ""), slug = name.toLowerCase().replace(/_/g, "-");
+      if (!/^[a-z0-9-]{2,40}$/.test(slug)) return "That isn't a Kick name.";
+      if (slug === String(S().kickChannel || "").toLowerCase() || name.toLowerCase() === String(S().kickLogin || "").toLowerCase()) return "That's your own channel.";
+      if (guests().some((g) => g.plat === "kick" && g.slug === slug)) return name + " is already a guest.";
+      const r = await OmniPulse.fetch("https://kick.com/api/v2/channels/" + encodeURIComponent(slug), { headers: { Accept: "application/json", "User-Agent": "OmniPulse" } });
+      if (r.status === 404) return "Kick has no channel called " + name + ".";
+      await guestKeep({ plat: "kick", slug, login: name, userId: "", token: "", refresh: "", byName: true });
+      restart();
+      return "Added " + name + " on Kick. You get their chat and alerts.";
+    }
+    if (plat === "youtube") {
+      const part = tail.replace(/^channel[/]/i, "").split("/")[0];
+      const chan = /^UC[A-Za-z0-9_-]{20,}$/.test(part) ? part : "@" + part.replace(/^@/, "");
+      if (chan.startsWith("@") && !/^@[A-Za-z0-9_.-]{3,30}$/.test(chan)) return "That isn't a YouTube name. Use their @name, or their channel's link.";
+      const slug = chan.toLowerCase();
+      if (slug === ytChannelUrl(S().ytChannel).replace(/^.*[/]/, "").toLowerCase()) return "That's your own channel.";
+      if (guests().some((g) => g.plat === "youtube" && g.slug === slug)) return chan + " is already a guest.";
+      await guestKeep({ plat: "youtube", slug, login: chan, userId: "", token: "", refresh: "", byName: true });
+      restart();
+      return "Added " + chan + " on YouTube. Their chat comes in once they're live. It's read only.";
+    }
+    return "Pick where they stream first.";
+  },
+  async signOutYouTubeGuest(values) {
+    const who = String((values && values.guestOut) || "").toLowerCase();
+    await saveGuests(guests().filter((g) => !(g.plat === "youtube" && g.slug === who)));
+    restart();
+    return "Took " + (who || "the guest") + " away.";
+  },
   signInKickGuest(values) { return signInKick(values, false, "guest"); },
   signInKickGuestCopy(values) { return signInKick(values, true, "guest"); },
   async signOutKickGuest(values) {
@@ -4592,7 +5005,7 @@ OmniPulse.register({
     return {
       running: !stopped,
       twitch: { clientId: !!String(S().twitchClientId || "").trim(), login: S().login || "", name: myName, bot: S().botLogin || "", up: !!(chat && chat.up) },
-      shared: { on: sharedOn(), guests: guests().map((g) => ({ plat: g.plat, name: g.plat === "kick" ? g.slug : g.login, up: g.plat === "kick" ? !!((kickGuestConns.get(g.slug) || {}).s || {}).up : !!((guestConns.get(String(g.login).toLowerCase()) || {}).chat || {}).up })) },
+      shared: { on: sharedOn(), guests: guests().map((g) => ({ plat: g.plat, name: g.plat === "twitch" ? g.login : g.slug, up: g.plat === "kick" ? !!((kickGuestConns.get(g.slug) || {}).s || {}).up : g.plat === "youtube" ? !!(ytReaders.get(g.slug) || {}).yt : !!((guestConns.get(String(g.login).toLowerCase()) || {}).chat || {}).up })) },
       kick: { on: yes(S().kickOn), app: !!String(S().kickClientId || "").trim() && (!!String(S().kickClientSecret || "").trim() || !!String(S().kickRelay || "").trim()), login: S().kickLogin || "", bot: S().kickBotLogin || "", channel: S().kickChannel || "", up: !!(kick && kick.up) },
       obs: { on: yes(S().obsOn), up: !!obsReady },
       meld: { on: yes(S().meldOn), up: !!meldReady },

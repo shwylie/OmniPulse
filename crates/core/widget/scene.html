@@ -1,0 +1,123 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<!--
+  A whole scene (WIP), put together in the Stream Suite (Settings > Streaming > Suite > Scene Creator) from your own
+  pictures and OmniPulse's widgets: one Browser source the size of your canvas in your streaming software, in
+  place of one source for each. /scene; it reads suite.creators (the one of kind "scene").
+
+  The scene is 1920 x 1080 and scales to the source. Each thing in it is a picture or a widget's own page (in a
+  frame, at the widget's own size, scaled to its box). They're kept between updates, so moving one in the app
+  doesn't start its widget again. The list's order is the order they're drawn in: the last is on top.
+
+  ?preview=1 shows it on a checked ground with each widget's sample; ?live=1 is the app's own preview (the scene
+  as its page has it now, changes not saved yet too).
+-->
+<title>OmniPulse Scene</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff; }
+  body.preview { background: #15151c repeating-conic-gradient(#1d1d27 0% 25%, #15151c 0% 50%) 0 0 / 32px 32px; }
+  #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; }
+  .it { position: absolute; overflow: hidden; }
+  .it img { display: block; width: 100%; height: 100%; }
+  .it iframe { position: absolute; left: 0; top: 0; border: 0; background: transparent; transform-origin: 0 0; }
+  #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 20px; color: #ffffffa0; text-align: center; padding: 24px; }
+  body.preview.none #empty { display: flex; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="empty">Your scene is empty. Add a picture or a widget in OmniPulse: Settings, Streaming, Suite, Scene Creator.</div>
+<script>
+  "use strict";
+  const PREVIEW = /[?&]preview=1/.test(location.search);
+  const LIVEPREV = /[?&]live=1/.test(location.search);
+  const stage = document.getElementById("stage");
+  // (each thing's element, kept while it's in the scene: a widget's frame isn't loaded again when it's moved)
+  const kept = new Map();
+  let sig = "", size = [1920, 1080];
+  document.body.classList.toggle("preview", PREVIEW && !LIVEPREV);
+
+  // (only pictures you added in the app, and the widgets' own pages: never another site, never this page again)
+  const okPicture = (src) => /^\/overlay\/[A-Za-z0-9.]+$/.test(src);
+  const okWidget = (src) => /^\/[a-z0-9\/-]*$/.test(src) && !src.startsWith("//") && !src.startsWith("/scene");
+  const ok = (it) => it && typeof it.src === "string" && (it.kind === "img" ? okPicture(it.src) : it.kind === "widget" && okWidget(it.src));
+  const n = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+
+  function fit() {
+    const k = Math.min(innerWidth / size[0], innerHeight / size[1]);
+    stage.style.width = size[0] + "px";
+    stage.style.height = size[1] + "px";
+    stage.style.transform = "scale(" + k + ")";
+  }
+  function make(it) {
+    const el = document.createElement("div");
+    el.className = "it";
+    if (it.kind === "img") {
+      const img = document.createElement("img");
+      img.src = it.src; img.alt = "";
+      el.append(img);
+    } else {
+      const fr = document.createElement("iframe");
+      fr.setAttribute("allowtransparency", "true");
+      fr.setAttribute("scrolling", "no");
+      fr.src = it.src + (PREVIEW || LIVEPREV ? "?preview=1" : "");
+      // (a widget's sample comes on a checked ground of its own: taken off here, so what's under it in the scene shows)
+      if (PREVIEW || LIVEPREV) fr.addEventListener("load", () => { try { const st = fr.contentDocument.createElement("style"); st.textContent = "html, body { background: transparent !important; }"; fr.contentDocument.head.append(st); } catch (e) {} });
+      el.append(fr);
+    }
+    return el;
+  }
+  function place(el, it, z) {
+    const w = n(it.w, 1), h = n(it.h, 1);
+    Object.assign(el.style, { left: (Number(it.x) || 0) + "px", top: (Number(it.y) || 0) + "px", width: w + "px", height: h + "px", zIndex: String(z + 1) });
+    const fr = el.querySelector("iframe");
+    if (fr) {
+      // (the widget's page at its own size, scaled to its box)
+      const nw = n(it.nw, w), nh = n(it.nh, h), k = Math.min(w / nw, h / nh);
+      Object.assign(fr.style, { width: nw + "px", height: nh + "px", transform: "scale(" + k + ")" });
+    }
+  }
+  function draw(sc) {
+    size = [n(sc.w, 1920), n(sc.h, 1080)];
+    fit();
+    const items = (Array.isArray(sc.items) ? sc.items : []).filter(ok);
+    document.body.classList.toggle("none", !items.length);
+    const next = JSON.stringify(items);
+    if (next === sig) return;
+    sig = next;
+    const seen = new Set(), count = {};
+    items.forEach((it, i) => {
+      const base = it.kind + "|" + it.src;
+      count[base] = (count[base] || 0) + 1;
+      const key = base + "|" + count[base];
+      let el = kept.get(key);
+      if (!el) { el = make(it); kept.set(key, el); stage.append(el); }
+      seen.add(key);
+      place(el, it, i);
+    });
+    for (const [key, el] of kept) { if (!seen.has(key)) { el.remove(); kept.delete(key); } }
+  }
+  // (switched off in OmniPulse: nothing shown, and its widgets' pages let go, so it costs nothing)
+  function off(s) {
+    const is = !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes("scene"));
+    document.documentElement.style.display = is ? "none" : "";
+    if (is && kept.size) { for (const el of kept.values()) el.remove(); kept.clear(); sig = ""; }
+    return is;
+  }
+  async function poll() {
+    try {
+      const s = await (await fetch("/now.json" + (PREVIEW ? "?preview=1" : ""), { cache: "no-store" })).json();
+      let sc = ((s.suite && s.suite.creators) || []).find((x) => x && x.kind === "scene");
+      if (LIVEPREV) { try { const pv = await (await fetch("/creators-preview.json", { cache: "no-store" })).json(); const mine = (Array.isArray(pv.list) ? pv.list : []).find((x) => x && x.kind === "scene"); if (mine) sc = mine; } catch (e) {} }
+      if (LIVEPREV || PREVIEW || !off(s)) draw(sc || { items: [] });
+    } catch (e) {}
+    setTimeout(poll, PREVIEW || LIVEPREV ? 300 : 1500);
+  }
+  addEventListener("resize", fit);
+  poll();
+</script>
+</body>
+</html>
