@@ -388,6 +388,8 @@ fn load_into(shared: &Shared, page: &'static str, title: String, fut: impl std::
 
 /// Rediscover at its shortest: topped up to this with the likes heard longest ago
 const REDISCOVER_MIN: usize = 100;
+/// Rediscover: at least this many songs between two versions of one tune (its remixes, edits, VIPs)
+const REDISCOVER_TUNE_GAP: usize = 40;
 /// Rediscover's top, as Refresh moves it on: this many at a time
 const REDISCOVER_TOP: usize = 50;
 
@@ -481,6 +483,13 @@ fn open_place(shared: &Shared, place: &Place) {
     }
 }
 
+/// Library's or Rediscover's view (List or Tiles), as you left it on that page
+fn track_view_show(shared: &Shared, page: &str) {
+    let v = shared.borrow().web.prefs["trackViews"][page].as_str().unwrap_or("list").to_string();
+    TILE_ART.with(|b| b.set(v == "tiles"));
+    if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_track_view(v.into()); }
+}
+
 /// OMNIPULSE_PAGE_TIMING: how long a page takes to open, and its parts (printed)
 fn page_timing(what: &str, since: std::time::Instant) {
     if std::env::var_os("OMNIPULSE_PAGE_TIMING").is_some() { println!("page timing: {what}: {:.1} ms", since.elapsed().as_secs_f64() * 1000.0); }
@@ -504,10 +513,24 @@ fn open_page(shared: &Shared, page: &str) {
 fn open_page_now(shared: &Shared, page: &str) {
     let ui = shared.borrow().ui.upgrade().unwrap();
     ui.set_side_on(-1);
+    // (small covers, unless Library's or Rediscover's tiles want big ones)
+    TILE_ART.with(|b| b.set(false));
     match page {
         "library" => {
-            let lib = shared.borrow().library.clone();
-            let sub = format!("Everything you've liked on each platform, plus your music files, in one list. {}.", plural(lib.len(), "track", "tracks"));
+            track_view_show(shared, "library");
+            let mut lib = shared.borrow().library.clone();
+            // (Hide Missing Songs: those that couldn't be found anywhere to play, left out)
+            let hide_missing = shared.borrow().web.prefs["libHideMissing"].as_bool() == Some(true);
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_lib_hide_missing(hide_missing); }
+            let mut gone = 0;
+            if hide_missing {
+                let missing = missing_keys(&shared.borrow().web.prefs);
+                let before = lib.len();
+                { let prefs = shared.borrow().web.prefs.clone(); lib.retain(|t| !missing.contains(t.key.as_str()) && !hide::no_version(&prefs, t)); }
+                gone = before - lib.len();
+            }
+            let sub = format!("Everything you've liked on each platform, plus your music files, in one list. {}.{}", plural(lib.len(), "track", "tracks"),
+                if gone > 0 { format!(" {} hidden because {} couldn't be found anywhere to play.", plural(gone, "missing song", "missing songs"), if gone == 1 { "it" } else { "they" }) } else { String::new() });
             show_tracks(shared, "library", "Library", sub, lib, true);
             page_albums_load(shared, "library", "Library");
         }
@@ -533,6 +556,7 @@ fn open_page_now(shared: &Shared, page: &str) {
             });
         }
         "rediscover" => {
+            track_view_show(shared, "rediscover");
             let (mut all, h) = { let a = shared.borrow(); (a.library.clone(), heard(&a)) };
             // (what can be played: shown, hidden and switched-off platforms left out, and with Stream-Safe Music
             // on, only what's safe on stream, so playing the page plays what's on it)
@@ -561,6 +585,10 @@ fn open_page_now(shared: &Shared, page: &str) {
             // been offered yet, not the same songs in a new order; opened afresh, it starts over)
             let refreshed = REDISCOVER_REFRESH.with(|r| r.replace(false));
             let pool = REDISCOVER_OFFERED.with(|o| queue::move_on(pool, &mut o.borrow_mut(), refreshed, REDISCOVER_TOP));
+            // (one tune's remixes and other versions far apart, and any version of a tune heard in the last day
+            // after the rest: likes of seven remixes of one song came up within an hour)
+            let recent: std::collections::HashSet<String> = { let a = shared.borrow(); a.library.iter().filter(|t| h.within(t, DAY_MS)).map(track::tune_key).filter(|k| !k.is_empty()).collect() };
+            let pool = queue::space_tunes(pool, REDISCOVER_TUNE_GAP, track::tune_key, &recent);
             let none = { let a = shared.borrow(); a.web.favourites.is_empty() && !a.library.iter().any(|t| t.plat() != "local") };
             // (nothing liked yet: asked for some, as the web app's card)
             let sub = if none { "For better recommendations, add some music to your likes or favourites with the heart or the star on any song. Discover and Rediscover will be built around it.".to_string() } else if safe && pool.len() < REDISCOVER_MIN { format!("Stream-Safe Music is on, so only your likes that are safe on stream are here: {}. Autoplay carries on with safe music after them. To have more, clear more artists or labels in Settings > Streaming > What Counts as Safe.", plural(pool.len(), "song", "songs")) } else if pool.is_empty() { "You've played all your likes recently.".to_string() } else if topped { "Likes you haven't heard in a while, the longest-forgotten first.".to_string() } else { "Likes you haven't heard in a month or more, the longest-forgotten first.".to_string() };
@@ -3408,7 +3436,14 @@ struct ArtCache {
 
 /// A small cover's address (SoundCloud's are sized in the address)
 fn thumb_url(t: &Track) -> String {
+    // (Tiles: big covers, kept apart from the small ones by "big|" before their address)
+    if TILE_ART.with(|b| b.get()) && !t.art.is_empty() { return format!("big|{}", t.art.replace("-t200x200", "-t300x300")); }
     t.art.replace("-t200x200", "-t120x120")
+}
+
+thread_local! {
+    /// the page's songs shown as tiles: their covers fetched big
+    static TILE_ART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// how many of the queue's rows get their covers
@@ -3477,7 +3512,7 @@ fn rows_art(shared: &Shared) {
         }
         let weak = weak.clone();
         rt.spawn(async move {
-            let px = player::fetch_art(url.clone(), art_px(44.0)).await;
+            let px = match url.strip_prefix("big|") { Some(big) => player::fetch_art(big.to_string(), art_px(170.0)).await, None => player::fetch_art(url.clone(), art_px(44.0)).await };
             let _ = weak.upgrade_in_event_loop(move |_| {
                 ROW_ART.with(|c| {
                     let mut c = c.borrow_mut();
@@ -3620,10 +3655,36 @@ fn find_link(t: &Track) -> Option<String> {
     }
 }
 
+/// Every song that couldn't be found to play (for Library's Hide Missing Songs): the long list, and the
+/// Missing Songs list's own (kept before the long one was)
+fn missing_keys(prefs: &serde_json::Value) -> std::collections::HashSet<String> {
+    let links = prefs["songLinks"].as_object();
+    prefs["missingKeys"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from))
+        .chain(prefs["missingSongs"].as_array().into_iter().flatten().filter_map(|x| x["key"].as_str().map(String::from)))
+        .filter(|k| !links.is_some_and(|l| l.contains_key(k))).collect()
+}
+
+/// A song taken off the long list of missing ones (found, given a link, or forgotten: None, all of them)
+fn missing_keys_drop(shared: &Shared, key: Option<&str>) {
+    let mut keys: Vec<serde_json::Value> = shared.borrow().web.prefs["missingKeys"].as_array().cloned().unwrap_or_default();
+    let n = keys.len();
+    match key { Some(k) => keys.retain(|x| x.as_str() != Some(k)), None => keys.clear() }
+    if keys.len() != n { pref_put(shared, "missingKeys", serde_json::json!(keys)); }
+}
+
 /// A song that didn't play because it couldn't be found (not one that failed for a while, as when you're
 /// offline): kept, newest first, for Settings > Library > Missing Songs
 fn missing_note(shared: &Shared, t: &Track, why: &str) {
     if !fail_is_the_songs(why) { return; }
+    // (and on the long list, for Library's Hide Missing Songs: the Missing Songs list keeps 50)
+    {
+        let mut keys: Vec<serde_json::Value> = shared.borrow().web.prefs["missingKeys"].as_array().cloned().unwrap_or_default();
+        if !keys.iter().any(|x| x.as_str() == Some(t.key.as_str())) {
+            keys.push(serde_json::json!(t.key));
+            let start = keys.len().saturating_sub(5000);
+            pref_put(shared, "missingKeys", serde_json::json!(keys[start..].to_vec()));
+        }
+    }
     let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
     list.retain(|x| x["key"].as_str() != Some(t.key.as_str()));
     list.insert(0, serde_json::json!({ "key": t.key, "title": t.title, "artist": t.artist }));
@@ -3667,6 +3728,7 @@ fn song_link_set(shared: &Shared, key: &str, title: &str, artist: &str, link: &s
     let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
     list.retain(|x| x["key"].as_str() != Some(key));
     pref_put(shared, "missingSongs", serde_json::json!(list));
+    missing_keys_drop(shared, Some(key));
     FAILED.with(|f| f.borrow_mut().remove(key));
     playfrom::undecide(key);
     paint_settings(&shared.borrow());
@@ -3677,6 +3739,7 @@ fn missing_forget(shared: &Shared, key: Option<&str>) {
     let mut list: Vec<serde_json::Value> = shared.borrow().web.prefs["missingSongs"].as_array().cloned().unwrap_or_default();
     match key { Some(k) => list.retain(|x| x["key"].as_str() != Some(k)), None => list.clear() }
     pref_put(shared, "missingSongs", serde_json::json!(list));
+    missing_keys_drop(shared, key);
     paint_settings(&shared.borrow());
 }
 
@@ -7358,8 +7421,14 @@ fn autoplay_fill(shared: &Shared, then_play: bool) -> bool {
         paint_queue(&mut a);
         let local: Vec<Track> = a.library.iter().filter(|t| t.plat() == "local").cloned().collect();
         let last_plat = a.queue.items.last().map(|q| q.t.plat()).unwrap_or("");
-        let taken: std::collections::HashSet<String> = a.queue.items.iter().map(|q| q.t.key.clone()).collect();
-        (seed, a.rt.clone(), a.ui.clone(), local, last_plat, taken, a.web.prefs.clone(), heard(&a))
+        let mut taken: std::collections::HashSet<String> = a.queue.items.iter().map(|q| q.t.key.clone()).collect();
+        // (no other version of a tune that's in the last 40 of the queue, or that you heard in the last three
+        // hours: a remix's similar tracks are mostly its other remixes)
+        let h = heard(&a);
+        let back = a.queue.items.len().saturating_sub(40);
+        let tunes = a.queue.items[back..].iter().map(|q| &q.t).chain(a.library.iter().filter(|t| h.within(t, 3 * 3_600_000))).map(track::tune_key).filter(|k| !k.is_empty()).map(|k| format!("tune:{k}"));
+        taken.extend(tunes.collect::<Vec<_>>());
+        (seed, a.rt.clone(), a.ui.clone(), local, last_plat, taken, a.web.prefs.clone(), h)
     };
     // (SoundCloud's similar tracks from a SoundCloud song played earlier too, picked at random, as the
     // web app's)
@@ -8161,7 +8230,7 @@ const SET_ROWS: [(&str, &str, &str, &str, bool); 30] = [
     ("Streaming", "Extended (WIP)", "Also leaves out music that isn't safe on stream. Only openly licensed music, and artists and labels cleared for streaming, play. The list of safe music is still being built (WIP).", "streamSafe", false),
     ("Integrations", "Discord Status", "Shows what you're playing on your Discord profile.", "presence", false),
     ("Streaming", "Stream Widget", "A now-playing card for your stream.", "widget", false),
-    ("Streaming", "Lyrics Widget", "Shows the playing song's lyrics on stream, karaoke style. The line being sung lights up, with the next lines below it.", "lyricsWidget", false),
+    ("Streaming", "Lyrics Widget (WIP)", "Shows the playing song's lyrics on stream, karaoke style. The line being sung lights up, with the next lines below it.", "lyricsWidget", false),
     ("Streaming", "Mod View in Its Own Window", "Click the sword in the title bar and Mod View opens as a window of its own, to keep on another screen. Off: it opens as a page in OmniPulse, and you can click Open in Its Own Window there.", "modWindow", false),
     ("Streaming", "Social Plug", "Your handles on other platforms, in turn, on stream.", "socials", false),
     ("Streaming", "Alerts", "Follows, subs, bits, raids and more, on stream.", "alertsOn", false),
@@ -10110,10 +10179,40 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
     if let Some(ui) = shared.borrow().ui.upgrade() {
         ui.set_pf_fields(ModelRc::from(Rc::new(VecModel::from(rows))));
         // (the Lyrics Widget's page: a preview of its look, as it's set)
-        ui.set_pf_preview(if name == "lyricsw" { "lyrics".into() } else if name == "socials" { "socials".into() } else if name == "multichat" { "multichat".into() } else if name == "alerts" { "alerts".into() } else if name == "widget" { "widget".into() } else if docksets::is_dock(name) { name.into() } else { "".into() });
+        ui.set_pf_preview(if name == "lyricsw" { "lyrics".into() } else if name == "socials" { "socials".into() } else if name == "multichat" { "multichat".into() } else if name == "alerts" || name.starts_with("alert:") { "alerts".into() } else if name == "widget" { "widget".into() } else if docksets::is_dock(name) { name.into() } else { "".into() });
         if name == "lyricsw" { ui.set_pf_lyrics(lyrics_look(vals)); }
         if name == "socials" { social_preview(&ui, &shared.borrow().web.prefs, vals); }
         if name == "multichat" { chat_preview(&ui, vals); }
+        // (the alerts as tiles; an alert's own page: the alert drawn to type on)
+        if name == "alertlist" {
+            let prefs = shared.borrow().web.prefs.clone();
+            let t: Vec<AlertTile> = alerts::tiles(&prefs, vals).into_iter().map(|t| alert_tile(&prefs, &accents, t)).collect();
+            ui.set_pf_alert_tiles(ModelRc::from(Rc::new(VecModel::from(t))));
+        }
+        if let Some(k) = name.strip_prefix("alert:") {
+            let prefs = shared.borrow().web.prefs.clone();
+            let mut t = alert_tile(&prefs, &accents, alerts::edit_tile(&prefs, k, vals));
+            let raw = |x: &str| vals.get(x).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            t.head_raw = raw("e.head").into();
+            t.line_raw = raw("e.main").into();
+            ui.set_pf_alert_edit(t);
+            // (and the real alert beside it, in the look set for them all, with its own colours if it has them)
+            let p = &prefs;
+            let th = ui.global::<Theme>();
+            let own_all = p["alertOwnCol"].as_bool() == Some(true);
+            let col = |c: Option<&str>, k: &str, d: slint::Color| c.and_then(look::Rgb::parse).or_else(|| if own_all { p[k].as_str().and_then(look::Rgb::parse) } else { None }).map(|c| c.slint()).unwrap_or(d);
+            let own = vals.get("own").and_then(|v| v.as_bool()) == Some(true);
+            ui.set_pf_alert(AlertLook {
+                theme: p["alertTheme"].as_str().unwrap_or("widget").into(),
+                c1: col(if own { vals.get("e.color").and_then(|v| v.as_str()) } else { None }, "alertCol1", th.get_accent()),
+                c2: col(if own { vals.get("e.color2").and_then(|v| v.as_str()) } else { None }, "alertCol2", th.get_accent_2()),
+                glow: p["alertDir"].as_str() == Some("glow"),
+                icon: p["alertIcon"].as_f64().unwrap_or(1.0) as f32,
+                transition: p["alertTrans"].as_str().unwrap_or("seamless").into(),
+                anim: vals.get("e.anim").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).or(p["alertAnim"].as_str()).unwrap_or("slide").into(),
+                in_widget: p["alertInWidget"].as_bool() == Some(true),
+            });
+        }
         if name == "widget" {
             let t = ui.global::<Theme>();
             let own = vals.get("widgetOwnCol").and_then(|v| v.as_bool()) == Some(true);
@@ -10145,6 +10244,34 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
                 in_widget: vals.get("alertInWidget").and_then(|v| v.as_bool()) == Some(true),
             });
         }
+    }
+}
+
+/// An alert's tile for the page: its colours (its own, those set for all the alerts, or the app theme's) and
+/// its picture, shrunk (decoded once each time it changes)
+fn alert_tile(prefs: &serde_json::Value, accents: &(String, String), t: alerts::Tile) -> AlertTile {
+    thread_local! { static PICS: RefCell<HashMap<String, (u64, slint::Image)>> = RefCell::new(HashMap::new()); }
+    let own_all = prefs["alertOwnCol"].as_bool() == Some(true);
+    let col = |c: &Option<String>, k: &str, d: &str| c.as_deref().and_then(look::Rgb::parse)
+        .or_else(|| if own_all { prefs[k].as_str().and_then(look::Rgb::parse) } else { None })
+        .or_else(|| look::Rgb::parse(d)).map(|c| c.slint()).unwrap_or_default();
+    let at = prefs["alertImages"][&t.key]["at"].as_u64().unwrap_or(0);
+    let pic = if t.pic {
+        PICS.with(|p| {
+            if let Some((a, img)) = p.borrow().get(&t.key) { if *a == at { return Some(img.clone()); } }
+            let img = omnipulse_core::widget::alert_media_bytes(&t.key, "image").ok().and_then(|b| image::load_from_memory(&b).ok()).map(|i| {
+                let i = i.thumbnail(160, 160).to_rgba8();
+                slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(i.as_raw(), i.width(), i.height()))
+            })?;
+            p.borrow_mut().insert(t.key.clone(), (at, img.clone()));
+            Some(img)
+        })
+    } else { None };
+    AlertTile {
+        key: t.key.into(), name: t.name.into(), head: t.head.into(), line: t.line.into(), on: t.on,
+        c1: col(&t.c1, "alertCol1", &accents.0), c2: col(&t.c2, "alertCol2", &accents.1), icon: t.icon.into(),
+        has_pic: pic.is_some(), video: t.pic && pic.is_none(), pic: pic.unwrap_or_default(), sound: t.sound, own: t.own,
+        head_raw: Default::default(), line_raw: Default::default(),
     }
 }
 
@@ -10209,6 +10336,18 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             PF_EDIT.with(|e| *e.borrow_mut() = Some((format!("panel:{name}"), vals.clone())));
             let rest = key.strip_prefix("out:").unwrap_or("");
             return panel_press(shared, &format!("{}:{rest}", if v == "btn:del" { "outDel" } else { "outEdit" }));
+        }
+        // (the alerts as tiles, and an alert's canvas: "act:<what>" pressed, "on:<alert>=true" switched,
+        // "set:<key>=<text>" typed on the canvas)
+        "alerttiles" | "alertcanvas" => {
+            if let Some(act) = v.strip_prefix("act:") {
+                PF_EDIT.with(|e| *e.borrow_mut() = Some((format!("panel:{name}"), vals.clone())));
+                panel_press(shared, act);
+                return pf_paint(shared);
+            }
+            if let Some((k, x)) = v.strip_prefix("on:").and_then(|r| r.split_once('=')) { vals.insert(format!("on:{k}"), serde_json::json!(x == "true")); true }
+            else if let Some((k, x)) = v.strip_prefix("set:").and_then(|r| r.split_once('=')) { vals.insert(k.to_string(), serde_json::json!(x)); true }
+            else { return }
         }
         // a row of a list (the alerts'): its switch, or one of its buttons
         "row" => {
@@ -10961,7 +11100,11 @@ fn live_widget(shared: &Shared) {
     if w < 2.0 || h < 2.0 { return; }
     // (the Lyrics Widget's: the size its source has on stream, 1280 by 400, so its lines are as big and as many
     // as they'll be there; its picture is shrunk to the spot, which has that shape)
-    let (vw, vh) = if ui.get_pf_preview() == "lyrics" { (1280.0, 400.0) } else { (w as f64, h as f64) };
+    // (the Multichat Overlay's: at least 720 wide, the spot's shape, so a narrow window shows it shrunk as a
+    // stream does, not its lines wrapped into a column and cut off at the top)
+    let (vw, vh) = if ui.get_pf_preview() == "lyrics" { (1280.0, 400.0) }
+        else if ui.get_pf_preview() == "multichat" { let k = (720.0 / w as f64).max(1.0); (w as f64 * k, h as f64 * k) }
+        else { (w as f64, h as f64) };
     let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(-vw - 400.0, 0.0).into(), size: wry::dpi::LogicalSize::new(vw, vh).into() };
     let at = (0.0, 0.0, w, h, true);
     let made = LIVE.with(|l| l.borrow().is_some());
@@ -11322,15 +11465,25 @@ fn bot_live(shared: &Shared) {
     });
     let win_h = ui.window().size().height as f32 / ui.window().scale_factor();
     let (x, y, w, h) = (g.get_x(), g.get_y(), g.get_w(), g.get_h());
-    // (all of it within the page's room: under the page's title, above the player)
-    let seen = y >= 150.0 && y + h <= win_h - 96.0;
+    // (all of it within the page's room: under the page's title, above the player. The HUD editor's, zoomed in, is
+    // bigger than its stage: some of it in sight is enough)
+    let seen = if which == "hud" { y + h > 150.0 && y < win_h - 96.0 } else { y >= 150.0 && y + h <= win_h - 96.0 };
     let show = seen && !menu && !live_covered(&ui, x, w) && w > 8.0 && h > 8.0 && !ui.window().is_minimized();
     let show = web_still("creator", (x, y, w, h)) && web_ok(&ui) && show;
     // (drawn from pictures: the real page out of sight to the window's left, the spot's size, never over the window)
     let (show, px) = if pictured { (w > 8.0 && h > 8.0, -(w as f64) - 400.0) } else { (show, x as f64) };
     let py = if pictured { 0.0 } else { y as f64 };
     let at = (x, y, w, h, show);
-    let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(px, py).into(), size: wry::dpi::LogicalSize::new(w as f64, h as f64).into() };
+    // (the HUD frames' real page: made at a 1080p stream's size whatever the spot's, so their lines are as thick as
+    // they'll be on stream, and zooming in on the screenshot shows them as they'll really look)
+    let (rw, rh) = if which == "hud" {
+        // (the screenshot's own size, which is the game's: 1920 wide if it isn't known)
+        let cur = bot_current(shared);
+        let r = ui.global::<HudLook>().get_ratio().max(0.1) as f64;
+        let sw = cur.get("hudW").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).filter(|w| *w >= 320.0).unwrap_or(1920.0).min(3840.0);
+        (sw, sw * r)
+    } else { (w as f64, h as f64) };
+    let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(if which == "hud" { -rw - 400.0 } else { px }, py).into(), size: wry::dpi::LogicalSize::new(rw, rh).into() };
     // (the page's settings as they are, given to the Suite for what the overlay would be: when they change)
     let tick = BLIVE_TICK.with(|t| { t.set(t.get().wrapping_add(1)); t.get() });
     if tick % 2 == 0 {
@@ -17249,6 +17402,20 @@ fn main() -> Result<(), slint::PlatformError> {
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref("listenNudge", serde_json::json!(n)); }
     });
     let s = shared.clone();
+    ui.on_track_view_set(move |v| {
+        let page = s.borrow().page.clone();
+        let mut views = s.borrow().web.prefs["trackViews"].as_object().cloned().unwrap_or_default();
+        views.insert(page.clone(), serde_json::json!(v.as_str()));
+        pref_put(&s, "trackViews", serde_json::Value::Object(views));
+        // (drawn again, its covers the size the view wants)
+        if page == "library" || page == "rediscover" { open_page(&s, &page); }
+    });
+    let s = shared.clone();
+    ui.on_lib_hide_missing_changed(move |on| {
+        pref_put(&s, "libHideMissing", serde_json::json!(on));
+        open_page(&s, "library");
+    });
+    let s = shared.clone();
     ui.on_sets_liked_changed(move |on| {
         if let Some(o) = s.borrow_mut().web.prefs.as_object_mut() { o.insert("setsLiked".into(), serde_json::json!(on)); }
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref("setsLiked", serde_json::json!(on)); }
@@ -18904,6 +19071,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 "botimpgo" => { let g = ui.global::<BotImp>(); println!("selftest: import dialog: {} rows, {} ticked, note \"{}\"", g.get_rows().row_count(), g.get_ticked(), g.get_note()); g.invoke_bring(); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("restore:") => { flows_restored(&s, botimport::restore_file(std::path::Path::new(&w[8..]))); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("flowpick:") => ui.invoke_flow_pick(w[9..].parse().unwrap_or(0)),
+                // (Library or Rediscover: List or Tiles)
+                w if w.starts_with("trackview:") => { ui.set_track_view(w[10..].into()); ui.invoke_track_view_set(w[10..].into()); }
+                // (Library: its first N songs marked missing, then Hide Missing Songs clicked)
+                w if w.starts_with("libmissing:") => {
+                    if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
+                        let n: usize = w[11..].parse().unwrap_or(1);
+                        let keys: Vec<String> = sh.borrow().library.iter().take(n).map(|t| t.key.clone()).collect();
+                        println!("selftest: library {} songs, {} marked missing", sh.borrow().library.len(), keys.len());
+                        pref_put(&sh, "missingKeys", serde_json::json!(keys));
+                    }
+                    ui.invoke_lib_hide_missing_changed(!ui.get_lib_hide_missing());
+                }
                 // (an action's random list: flowlist:<which>:<what>:<value>, "|" for a new line)
                 w if w.starts_with("flowlist:") => {
                     let mut p = w[9..].splitn(3, ':');

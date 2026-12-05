@@ -17,7 +17,7 @@ const SMALL: f64 = 24.0;
 pub const WIDGETS: [(&str, &str, &str, f64, f64); 24] = [
     ("np", "/", "Now Playing", 920.0, 260.0),
     ("alerts", "/alerts", "Alerts", 920.0, 260.0),
-    ("lyrics", "/lyrics", "Lyrics", 1280.0, 400.0),
+    ("lyrics", "/lyrics", "Lyrics (WIP)", 1280.0, 400.0),
     ("chat", "/chat", "Multichat Overlay", 600.0, 900.0),
     ("cam", "/cam/main", "Webcam Overlay", 712.0, 432.0),
     ("socials", "/socials", "Social Plug", 920.0, 180.0),

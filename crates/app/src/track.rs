@@ -467,6 +467,41 @@ pub fn song_key(t: &Track) -> String {
     if title.is_empty() { String::new() } else { format!("{}|{title}", words(artist).join("")) }
 }
 
+/// The tune under any version of it (its remixes, edits, VIPs, bootlegs and covers, whoever put them up):
+/// its title's words, with no tags in brackets, no "Artist - " before it and no "... Remix" after it.
+/// "Pendulum - The Island (Dirtyphonics Remix)" by Dirtyphonics and "The Island, Pt. 1 (Dawn)" by Pendulum
+/// are both "the island pt 1"... and "the island". A title of one short word keeps its artist with it, so
+/// every "Intro" isn't one tune.
+pub fn tune_key(t: &Track) -> String {
+    let mut title = String::new();
+    let mut depth = 0;
+    for c in t.title.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = (depth - 1).max(0),
+            _ if depth == 0 => title.push(c),
+            _ => {}
+        }
+    }
+    // (the artist before " - ", " – " or " — ": the title is after it)
+    let title = [" - ", " \u{2013} ", " \u{2014} "].iter().filter_map(|s| title.find(s).map(|i| (i, s.len()))).min().map_or(title.as_str(), |(i, n)| &title[i + n..]).to_string();
+    let low = title.to_lowercase();
+    let cut = [" feat.", " feat ", " ft.", " ft ", " featuring "].iter().filter_map(|w| low.find(w)).min().unwrap_or(low.len());
+    let mut words: Vec<String> = low[..cut].split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    // ("The Island Dirtyphonics Remix": the remix's name goes with it, as far as it can be told; "VIP", "Edit"
+    // at the end go)
+    const TAGS: [&str; 12] = ["remix", "rmx", "edit", "vip", "bootleg", "flip", "rework", "remake", "mix", "cover", "remaster", "remastered"];
+    if words.len() > 2 && words.last().is_some_and(|w| TAGS.contains(&w.as_str())) {
+        words.pop();
+        // (the remixer's name before "Remix": one word of it, when the title's long enough to spare one)
+        if words.len() > 2 { words.pop(); }
+    }
+    while words.len() > 1 && words.last().is_some_and(|w| TAGS.contains(&w.as_str()) || w == "original" || w == "extended" || w == "radio" || w == "club") { words.pop(); }
+    let key = words.join(" ");
+    if key.is_empty() { return String::new(); }
+    if words.len() == 1 && key.len() < 6 { format!("{}|{key}", t.artist.to_lowercase().split(|c: char| !c.is_alphanumeric()).collect::<String>()) } else { key }
+}
+
 /// What's in your likes, as keys and as songs, to leave out of new music
 pub struct Liked {
     keys: std::collections::HashSet<String>,

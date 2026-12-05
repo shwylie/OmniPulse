@@ -69,7 +69,7 @@ pub fn title(name: &str) -> String {
         "report" => "Report a Bug or Suggest a Feature",
         "lyrics" => "Lyrics",
         "widget" => "Stream Widget",
-        "lyricsw" => "Lyrics Widget",
+        "lyricsw" => "Lyrics Widget (WIP)",
         "alerts" => "Alerts",
         "remote" => "Stream Deck & Remote",
         "offset" => "OmniPulse Offset",
@@ -417,8 +417,28 @@ const GENERIC_EVENTS: [(&str, &str); 11] = [
 ];
 
 /// A panel's fields, for the values as they are in it (prefs: for the keys, Streamer Mode, the LAN address)
+/// What a widget or dock is, in a sentence or two: at the top of its own page (the Widgets page shows names only)
+pub fn about(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "widget" => "A card on your stream with the song that's playing: its cover, title and artist.",
+        "lyricsw" => "Shows the playing song's lyrics on stream, karaoke style. The line being sung lights up, with the next lines below it.",
+        "socials" => "Your handles on other platforms, shown on stream one at a time or all together.",
+        "multichat" => "Your Twitch and Kick chat together on your stream.",
+        "alerts" => "Follows, subs, bits, raids and more, shown on stream as they happen.",
+        "dockchat" => "Twitch and Kick chat beside your stream, with delete, time-out and ban on every message, and a box to chat back. The Moderation Dock's settings are here too.",
+        "dockfeed" => "Follows, subs, bits, raids, rewards and the rest as they happen. Click one to replay its alert.",
+        "dockinfo" => "Your title and category on Twitch and Kick, changed on both at once, without opening their dashboards.",
+        "dockviewers" => "Who's in your chat, with moderators, VIPs and subscribers first, and a time-out or ban a click away.",
+        "dockstats" => "Live or not, uptime, viewers, followers and subs, Twitch and Kick each in a block of their own.",
+        "dockcombined" => "Several docks at one address, stacked and in tabs. Made for apps with room for only a dock or two, like Meld Studio. Works in any other too.",
+        _ => return None,
+    })
+}
+
 pub fn fields(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) -> Vec<Value> {
     let mut f = fields_own(name, vals, prefs, lan);
+    // (what it is, first)
+    if let Some(t) = about(name) { f.insert(0, note(t)); }
     // (One Look for All Your Widgets on: a widget that follows it says so, first)
     if crate::lookall::of_panel(name).is_some_and(|id| crate::lookall::from_prefs(prefs).is_some_and(|l| l.takes(id))) { f.insert(0, note(crate::lookall::NOTE)); }
     f

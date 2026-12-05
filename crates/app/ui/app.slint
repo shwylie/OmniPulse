@@ -346,6 +346,9 @@ export struct ChatSample { name: string, text: string, kick: bool, colour: color
 export struct SocialItem { name: string, handle: string, c1: color, c2: color, d: string, letter: string }
 export struct SocialLook { style: string, coloured: bool, align: string, rounded: bool, all: bool, secs: int, motion: string, sample: bool }
 export struct LyricsLook { color: color, hi: color, own-hi: bool, dim: float, size: float, align: string, style: string, shadow: bool, outline: bool, outline-color: color, boxed: bool, box-color: color, box-opacity: float, title: bool, before: bool, lines: int, upper: bool, place: string, font: string }
+/// An alert as a tile (Alerts and Their Order) and as its editor's canvas: its words filled in (and as typed,
+/// on the canvas), its colours, its icon or picture (a video's: not drawn), whether it has a sound
+export struct AlertTile { key: string, name: string, head: string, line: string, head-raw: string, line-raw: string, on: bool, c1: color, c2: color, icon: string, pic: image, has-pic: bool, video: bool, sound: bool, own: bool }
 export struct PlugField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, changed: bool, cols: [color] }
 // the chatbot's page: a service's tile, a feature's card, a setup step, a line of what it did (or of a try), a sheet's line
 export struct BotTile { id: string, name: string, state: string, line1: string, line2: string }
@@ -2397,6 +2400,47 @@ component TabCover inherits Rectangle {
     BadgedCover { art: root.art; initial: ""; plat: root.plat; badge: root.viz == "ring" ? root.badge * 0.8 : root.badge; corner: root.viz == "ring" ? 4px : 6px; width: root.viz == "ring" ? parent.width * 0.7 : parent.width; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; badge-link: true; badge-clicked => { root.badge-clicked(); } }
 }
 
+/// A song as a tile (Library's and Rediscover's Tiles view): its cover, big, its title and artist under it;
+/// pointed at, its Play button and platform; playing, lit; right-click, the song's menu
+component TrackTile inherits Rectangle {
+    in property <Row> item;
+    in property <[string]> lists;
+    callback play();
+    callback act(string);
+    property <bool> hover: ta.has-hover;
+    width: 170px;
+    height: 228px;
+    VerticalLayout {
+        spacing: 8px;
+        Rectangle {
+            height: 170px;
+            border-radius: 9px;
+            border-width: root.item.playing ? 2px : 0px;
+            border-color: Theme.accent;
+            drop-shadow-blur: root.item.playing && Theme.glow ? 14px : 0px;
+            drop-shadow-color: Theme.accent.with-alpha(0.45);
+            Cover { art: root.item.art; initial: root.item.title; width: 100%; height: 100%; }
+            if root.hover || root.item.playing: Rectangle { border-radius: 8px; background: @linear-gradient(180deg, #00000000 55%, #00000088 100%); }
+            if root.hover: Rectangle { x: parent.width - 52px; y: parent.height - 52px; width: 42px; height: 42px; border-radius: 21px; background: Theme.accent;
+                Glyph { d: Icons.play; width: 22px; height: 22px; fill: Theme.on-accent; } }
+            if root.hover: PlatIcon { plat: root.item.plat; title-bar: true; x: 8px; y: 8px; width: 18px; height: 18px; }
+            if root.item.playing && !root.hover: Rectangle { x: 10px; y: parent.height - 30px; width: 58px; height: 20px; border-radius: 10px; background: Theme.accent;
+                Text { text: "PLAYING"; color: Theme.on-accent; font-size: 9px; font-weight: 800; letter-spacing: 1px; } }
+            if root.item.liked: Glyph { d: Icons.library; x: parent.width - 24px; y: 8px; width: 16px; height: 16px; fill: Theme.accent; visible: !root.hover; }
+        }
+        Text { text: root.item.title; color: root.item.playing ? Theme.accent : Theme.text; font-weight: 700; font-size: 13px; overflow: elide; }
+        Text { text: root.item.artist + (root.item.dur != "" ? "  \u{b7}  " + root.item.dur : ""); color: Theme.muted; font-size: 12px; overflow: elide; }
+    }
+    Rectangle {
+        ta := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { cm.open(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            clicked => { root.play(); }
+        }
+        cm := TrackMenu { width: 100%; height: 100%; item: root.item; lists: root.lists; act(a) => { root.act(a); } }
+    }
+}
+
 component TileView inherits Rectangle {
     in property <Tile> tile;
     /// your playlists on this PC (a song's Add to Playlist)
@@ -3083,6 +3127,8 @@ component StreamTile inherits Rectangle {
     in property <SetRow> r;
     // (its name here: the row's, unless it's called something else where it's shown)
     in property <string> name: root.r.label;
+    // (its line under its name: off on the Suite's Widgets page, where the widget's own page says what it is)
+    in property <bool> show-note: true;
     in property <string> addr;
     /// (its address's end ("/lyrics"), shown as the other widgets' tiles show theirs: none, its whole address)
     in property <string> path;
@@ -3110,7 +3156,7 @@ component StreamTile inherits Rectangle {
             }
             Text { text: root.name; color: Theme.text; font-weight: 800; font-size: 14px; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
         }
-        Text { text: root.r.note; color: Theme.muted; font-size: 12px; overflow: elide; }
+        if root.show-note: Text { text: root.r.note; color: Theme.muted; font-size: 12px; overflow: elide; }
         if root.path != "": Text { text: (root.r.on ? "On" : "Off") + " \u{b7} " + root.path; color: root.r.on ? root.tint.mix(Theme.text, 0.55) : Theme.muted; font-size: 11px; overflow: elide; }
         if root.path == "" && root.r.on && root.addr != "": Text { text: root.addr; color: Theme.accent.mix(Theme.text, 0.55); font-size: 11px; font-family: "Consolas"; overflow: elide; }
         Rectangle { vertical-stretch: 1; }
@@ -3933,8 +3979,10 @@ component HudFrame inherits Rectangle {
     property <bool> shaped: self.d != "";
     property <color> c1: HudLook.c1;
     property <color> c2: HudLook.c2;
+    // (the real frames drawn over the screenshot instead (the HUD editor's live picture): this one unseen)
+    in property <bool> hidden;
     // (A Slow Pulse: its light rising and falling)
-    opacity: self.pulse && Theme.motion ? 0.7 + 0.3 * sin(animation-tick() / 2400ms * 360deg) : 1;
+    opacity: self.hidden ? 0 : self.pulse && Theme.motion ? 0.7 + 0.3 * sin(animation-tick() / 2400ms * 360deg) : 1;
     if root.shaped: Path {
         commands: root.style == "brackets" ? root.db : root.d;
         viewbox-width: root.vw;
@@ -4117,11 +4165,14 @@ component HudEditor inherits Rectangle {
             width: stage.width * root.zoom;
             height: stage.height * root.zoom;
             Image { width: parent.width; height: parent.height; source: HudLook.shot; image-fit: fill; }
+            // (the frames as drawn here, until the real page's picture is in: then that, in their real styles and
+            // animations, made at the screenshot's own size, so zooming in shows them as they'll be on stream)
             for f in HudLook.frames: HudFrame {
                 x: parent.width * (f.x - f.px);
                 y: parent.height * (f.y - f.py);
                 width: parent.width * (f.w + 2 * f.px);
                 height: parent.height * (f.h + 2 * f.py);
+                hidden: BLive.live && BLive.shot-of == "hud";
                 style: f.style;
                 label: f.label;
                 pulse: f.pulse;
@@ -4130,12 +4181,15 @@ component HudEditor inherits Rectangle {
                 db: f.db;
                 vw: f.vw;
                 vh: f.vh;
-                // (the picked one, while it isn't being moved: its box outlined, its corner to size it by)
+            }
+            BotLiveSpot { which: "hud"; x: 0; y: 0; width: parent.width; height: parent.height; }
+            // (the picked one, while it isn't being moved: its box outlined, its corner to size it by)
+            for f in HudLook.frames: Rectangle {
+                x: parent.width * f.x;
+                y: parent.height * f.y;
+                width: parent.width * f.w;
+                height: parent.height * f.h;
                 if f.picked && !root.busy: Rectangle {
-                    x: parent.width * f.px / (f.w + 2 * f.px);
-                    y: parent.height * f.py / (f.h + 2 * f.py);
-                    width: parent.width * f.w / (f.w + 2 * f.px);
-                    height: parent.height * f.h / (f.h + 2 * f.py);
                     border-width: 1px;
                     border-color: #ffffffc0;
                     Rectangle { x: parent.width - 6px; y: parent.height - 6px; width: 12px; height: 12px; border-radius: 2px; background: #ffffff; border-width: 1px; border-color: #00000080; }
@@ -5946,6 +6000,160 @@ component ThemeGrid inherits Rectangle {
 }
 
 /// Two colours picked as a pair: each choice with its two colours beside its name (cols: two to a choice)
+/// The alert itself, small: its colours, its picture or icon, its words
+component AlertMini inherits Rectangle {
+    in property <AlertTile> t;
+    in property <length> pic: 60px;
+    in property <length> head-size: 9px;
+    in property <length> line-size: 14px;
+    border-radius: 10px;
+    clip: true;
+    background: @linear-gradient(115deg, root.t.c1 0%, root.t.c2 100%);
+    Rectangle { background: @linear-gradient(180deg, #ffffff18 0%, #00000030 100%); }
+    picbox := Rectangle {
+        x: (root.height - root.pic) / 2;
+        y: (root.height - root.pic) / 2;
+        width: root.pic;
+        height: root.pic;
+        border-radius: 8px;
+        background: #ffffff2a;
+        clip: true;
+        if root.t.has-pic: Image { width: 100%; height: 100%; source: root.t.pic; image-fit: cover; }
+        if !root.t.has-pic: Text { width: 100%; height: 100%; text: root.t.video ? "\u{25B6}" : root.t.icon; font-size: root.pic * 0.46; color: white; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    VerticalLayout {
+        x: picbox.x * 2 + root.pic;
+        width: root.width - self.x - 10px;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.t.head; font-size: root.head-size; font-weight: 800; letter-spacing: 1px; color: #ffffffd0; overflow: elide; }
+        Text { text: root.t.line; font-size: root.line-size; font-weight: 800; color: white; overflow: elide; }
+    }
+}
+
+/// One alert's tile: the alert, small; its place in the order; its name and switch; Test, Edit and its arrows.
+/// Clicked anywhere else, its page
+component AlertTileCard inherits Rectangle {
+    in property <AlertTile> t;
+    in property <int> n;
+    in property <bool> first;
+    in property <bool> last;
+    callback act(string);
+    width: 222px;
+    height: 198px;
+    border-radius: 14px;
+    background: ta.has-hover ? Theme.elevated : Theme.panel;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.accent.with-alpha(0.7) : Theme.line;
+    ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("act:alEdit:" + root.t.key); } }
+    AlertMini { x: 10px; y: 10px; width: parent.width - 20px; height: 92px; t: root.t; opacity: root.t.on ? 1 : 0.4; }
+    // (its place: 1 shows first)
+    Rectangle { x: 16px; y: 16px; width: 22px; height: 22px; border-radius: 11px; background: #000000b0; Text { text: root.n + 1; color: white; font-size: 11px; font-weight: 800; } }
+    if root.t.sound: Rectangle { x: parent.width - 38px; y: 16px; width: 22px; height: 22px; border-radius: 11px; background: #000000b0; Text { text: "\u{266A}"; color: white; font-size: 12px; } }
+    Text { x: 12px; y: 112px; width: parent.width - 80px; text: root.t.name; font-weight: 700; font-size: 13px; color: Theme.text; overflow: elide; }
+    Text { x: 12px; y: 131px; width: parent.width - 80px; text: (root.t.on ? "On" : "Off") + (root.t.own ? " \u{b7} Your own" : ""); font-size: 11px; color: Theme.muted; overflow: elide; }
+    CenterToggle { x: parent.width - 62px; y: 110px; height: 40px; checked: root.t.on; toggled => { root.act("on:" + root.t.key + "=" + (self.checked ? "true" : "false")); } }
+    HorizontalLayout {
+        x: 10px;
+        y: 156px;
+        width: parent.width - 20px;
+        height: 32px;
+        spacing: 6px;
+        Chip { label: "\u{2039}"; opacity: root.first ? 0.3 : 1; clicked => { if (!root.first) { root.act("act:alUp:" + root.t.key); } } }
+        Chip { horizontal-stretch: 1; label: "Test"; clicked => { root.act("act:alTest:" + root.t.key); } }
+        Chip { horizontal-stretch: 1; label: "Edit"; clicked => { root.act("act:alEdit:" + root.t.key); } }
+        Chip { label: "\u{203A}"; opacity: root.last ? 0.3 : 1; clicked => { if (!root.last) { root.act("act:alDown:" + root.t.key); } } }
+    }
+}
+
+/// Every alert as a tile, in their order, as many to a row as fit
+component AlertTileGrid inherits Rectangle {
+    in property <[AlertTile]> tiles;
+    callback act(string);
+    property <length> tw: 222px;
+    property <length> th: 198px;
+    property <length> gap: 12px;
+    property <int> cols: max(1, floor((self.width + self.gap) / (self.tw + self.gap)));
+    height: ceil(root.tiles.length / root.cols) * (root.th + root.gap);
+    for t[i] in root.tiles: AlertTileCard {
+        x: mod(i, root.cols) * (root.tw + root.gap);
+        y: floor(i / root.cols) * (root.th + root.gap);
+        t: t;
+        n: i;
+        first: i == 0;
+        last: i == root.tiles.length - 1;
+        act(a) => { root.act(a); }
+    }
+}
+
+/// An alert's page, first: the alert itself, big, to change on the spot. Its heading and main line typed on
+/// it, its picture or icon clicked to choose another, its sound and colours from the chips under it
+component AlertCanvas inherits Rectangle {
+    in property <AlertTile> t;
+    callback act(string);
+    height: 236px;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: 168px;
+        border-radius: 14px;
+        clip: true;
+        background: @linear-gradient(115deg, root.t.c1 0%, root.t.c2 100%);
+        Rectangle { background: @linear-gradient(180deg, #ffffff18 0%, #00000038 100%); }
+        // (its picture or icon: click for your own)
+        pic := Rectangle {
+            x: 24px;
+            y: 24px;
+            width: 120px;
+            height: 120px;
+            border-radius: 12px;
+            background: pta.has-hover ? #ffffff40 : #ffffff2a;
+            border-width: pta.has-hover ? 2px : 0px;
+            border-color: white;
+            clip: true;
+            if root.t.has-pic: Image { width: 100%; height: 100%; source: root.t.pic; image-fit: cover; }
+            if !root.t.has-pic: Text { width: 100%; height: 100%; text: root.t.video ? "\u{25B6}" : root.t.icon; font-size: 54px; color: white; horizontal-alignment: center; vertical-alignment: center; }
+            if pta.has-hover: Rectangle { y: parent.height - 30px; height: 30px; background: #000000a0; Text { text: root.t.has-pic || root.t.video ? "Change Picture" : "Image or GIF..."; color: white; font-size: 12px; font-weight: 700; } }
+            pta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("act:alPic:" + root.t.key); } }
+        }
+        // (its words: typed straight onto it; empty, its usual ones, shown faintly)
+        VerticalLayout {
+            x: 168px;
+            width: parent.width - 192px;
+            alignment: center;
+            spacing: 8px;
+            Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: hin.has-focus ? #00000040 : #00000018;
+                border-width: 1px;
+                border-color: hin.has-focus ? white : #ffffff30;
+                if hin.text == "": Text { x: 10px; text: root.t.head; color: #ffffff80; font-size: 13px; font-weight: 800; letter-spacing: 1.5px; vertical-alignment: center; height: 100%; }
+                hin := TextInput { x: 10px; width: parent.width - 20px; height: 100%; vertical-alignment: center; single-line: true; color: white; font-size: 13px; font-weight: 800; letter-spacing: 1.5px; text: root.t.head-raw; edited => { root.act("set:e.head=" + self.text); } }
+            }
+            Rectangle {
+                height: 46px;
+                border-radius: 6px;
+                background: lin.has-focus ? #00000040 : #00000018;
+                border-width: 1px;
+                border-color: lin.has-focus ? white : #ffffff30;
+                if lin.text == "": Text { x: 10px; text: root.t.line; color: #ffffff80; font-size: 24px; font-weight: 800; vertical-alignment: center; height: 100%; }
+                lin := TextInput { x: 10px; width: parent.width - 20px; height: 100%; vertical-alignment: center; single-line: true; color: white; font-size: 24px; font-weight: 800; text: root.t.line-raw; edited => { root.act("set:e.main=" + self.text); } }
+            }
+            Text { text: "Type on it. {user}, {amount} and {message} are filled in. Empty: its usual words, shown faintly."; color: #ffffffb0; font-size: 11px; wrap: word-wrap; }
+        }
+    }
+    HorizontalLayout {
+        y: 182px;
+        height: 38px;
+        spacing: 8px;
+        alignment: start;
+        Pill { label: root.t.sound ? "\u{266A}  Change Sound" : "\u{266A}  Add a Sound"; clicked => { root.act("act:alSnd:" + root.t.key); } }
+        Pill { label: "Test It on Stream"; clicked => { root.act("act:alTest:" + root.t.key); } }
+    }
+}
+
 component PaletteGrid inherits Rectangle {
     in property <BotField> f;
     // (on a settings page: its words, choices and swatches given one by one, and the picked one by its place)
@@ -6209,7 +6417,8 @@ component BotFieldRow inherits VerticalLayout {
         }
         HorizontalLayout {
             alignment: start;
-            padding-left: 30px;
+            // (under the boxes when there are some; at the start, under its words, when there are none)
+            padding-left: root.f.opts.length > 0 ? 30px : 0px;
             Chip { label: "+ Add one"; on: false; clicked => { root.act("list:" + root.f.key + ":add"); } }
         }
     }
@@ -7376,9 +7585,9 @@ component BotPage inherits Rectangle {
                         min-width: 0px;
                         padding-right: r.key == "widget" || r.key == "lyricsWidget" ? 10px : 0px;
                         // (in the Suite, the Stream Widget is its Now Playing)
-                        if r.key == "widget": StreamTile { path: "/"; tint: BotLook.tile(0); horizontal-stretch: 1; r: r; name: "Now Playing"; d: Icons.broadcast; addr: "http://127.0.0.1:" + root.port + "/"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
-                        if r.key == "lyricsWidget": StreamTile { path: "/lyrics"; tint: BotLook.tile(1); horizontal-stretch: 1; r: r; d: Icons.lyrics; addr: "http://127.0.0.1:" + root.port + "/lyrics"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
-                        if r.key == "socials": StreamTile { path: "/socials"; tint: BotLook.tile(2); horizontal-stretch: 1; r: r; d: Icons.link; addr: "http://127.0.0.1:" + root.port + "/socials"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
+                        if r.key == "widget": StreamTile { show-note: false; path: "/"; tint: BotLook.tile(0); horizontal-stretch: 1; r: r; name: "Now Playing"; d: Icons.broadcast; addr: "http://127.0.0.1:" + root.port + "/"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
+                        if r.key == "lyricsWidget": StreamTile { show-note: false; path: "/lyrics"; tint: BotLook.tile(1); horizontal-stretch: 1; r: r; d: Icons.lyrics; addr: "http://127.0.0.1:" + root.port + "/lyrics"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
+                        if r.key == "socials": StreamTile { show-note: false; path: "/socials"; tint: BotLook.tile(2); horizontal-stretch: 1; r: r; d: Icons.link; addr: "http://127.0.0.1:" + root.port + "/socials"; toggle(k) => { root.act("row-toggle:" + k); } more(k) => { root.act("row-more:" + k); } copy(a) => { root.act("copy:" + a); } }
                     }
                 }
                 if root.widgets-view == "docks": ArtHead { text: "In Your Streaming Software, Just for You"; }
@@ -7402,7 +7611,7 @@ component BotPage inherits Rectangle {
                             height: 92px;
                             wrap-note: true;
                             tint: BotLook.tile(di + ri * 3 + 3); name: d.n; d: d.i; on: root.widget-on; has-toggle: false; has-gear: d.k != ""; gear-tip: d.n + ": its settings";
-                            note: root.widget-on ? d.t : "Turn on the Stream Suite first. Its addresses work while it's running.";
+                            note: root.widget-on ? "" : "Turn on the Stream Suite first. Its addresses work while it's running.";
                             open-tip: "See it: opens the real dock in a window";
                             open => { root.act("dockprev:" + d.p); }
                             copy => { root.act("copy:http://127.0.0.1:" + root.port + d.p); }
@@ -8173,6 +8382,10 @@ export component AppWindow inherits Window {
     in property <string> pf-head;
     in property <[PlugField]> pf-fields;
     callback pf-set(int, string);
+    in property <[AlertTile]> pf-alert-tiles;
+    in property <AlertTile> pf-alert-edit;
+    // (where a settings page's last field ends: its scrolling stops there)
+    in-out property <length> pf-last-bottom;
     callback pf-save();
     in property <[SetRow]> set-rows-library;
     // (Missing Songs: the ones not found, then the ones given somewhere to play from (`on`); all of them shown or the first few)
@@ -8205,6 +8418,10 @@ export component AppWindow inherits Window {
     callback play-row(int);
     /// the track list's rows in view (first, how many), for loading their covers
     callback rows-in-view(int, int);
+    // Library's and Rediscover's view: "list" (rows) or "tiles" (covers in a grid)
+    in-out property <string> track-view: "list";
+    callback track-view-set(string);
+    property <bool> track-tiles: (root.page == "library" || root.page == "rediscover") && root.track-view == "tiles";
     callback tile(int, int);
     callback lucky();
     callback search(string);
@@ -8297,6 +8514,9 @@ export component AppWindow inherits Window {
     callback follow-more-click();
     // Sets & Podcasts: only the ones in your likes (the web app's setsLiked)
     in-out property <bool> sets-liked;
+    // Library: songs that couldn't be found anywhere to play, left out
+    in-out property <bool> lib-hide-missing;
+    callback lib-hide-missing-changed(bool);
     callback sets-liked-changed(bool);
     // Search: leave out what you've liked (the web app's Hide likes)
     in-out property <bool> hide-likes;
@@ -9284,6 +9504,28 @@ export component AppWindow inherits Window {
                         if root.page == "playlist" && root.pl-merged: Rectangle { width: rp2.width; rp2 := Pill { label: "Unmerge"; tip: "Take out what each playlist combined into this one brought"; y: 7px; clicked => { root.page-pl("unmerge"); } } }
                         if root.page == "playlist" && root.pl-own: Rectangle { width: rp3.width; rp3 := Pill { label: "Delete playlist"; y: 7px; clicked => { root.page-pl("delete"); } } }
                         Rectangle { horizontal-stretch: 1; }
+                        // (Library and Rediscover: a list, or tiles)
+                        if (root.page == "library" || root.page == "rediscover") && root.page-kind == "tracks": Rectangle {
+                            width: viewbox.width;
+                            viewbox := Rectangle {
+                                y: 7px;
+                                height: 38px;
+                                width: views.preferred-width + 8px;
+                                border-radius: 19px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                views := HorizontalLayout {
+                                    x: 4px;
+                                    y: 3px;
+                                    spacing: 4px;
+                                    for k[i] in ["list", "tiles"]: Chip {
+                                        label: i == 0 ? "List" : "Tiles";
+                                        on: root.track-view == k;
+                                        clicked => { root.track-view = k; root.track-view-set(k); }
+                                    }
+                                }
+                            }
+                        }
                         // the Library's sort, clicked through: A to Z, Z to A, off
                         if root.page == "library": Rectangle {
                             width: sortbox.width;
@@ -9306,6 +9548,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                        if root.page == "library": Rectangle { width: rp7.width; rp7 := Pill { label: "Hide Missing Songs"; tip: "Leave out songs that couldn't be found on any platform when you tried to play them. Settings > Library > Missing Songs lists them, so you can give one a link."; on: root.lib-hide-missing; y: 7px; clicked => { root.lib-hide-missing = !root.lib-hide-missing; root.lib-hide-missing-changed(root.lib-hide-missing); } } }
                         if root.page == "sets": Rectangle { width: rp4.width; rp4 := Pill { label: "Liked only"; d: Icons.library; on: root.sets-liked; y: 7px; clicked => { root.sets-liked = !root.sets-liked; root.sets-liked-changed(root.sets-liked); } } }
                         if root.page == "artist" && root.follow-more != "": Rectangle { width: rp5.width; rp5 := PlatPill { to: root.follow-more; label: "Also follow"; tip: root.follow-more == "spotify" ? "Also follow them on Spotify" : "Also follow them on SoundCloud"; y: 7px; clicked => { root.follow-more-click(); } } }
                         // (right-click: each platform on its own, as the web app's)
@@ -9332,7 +9575,7 @@ export component AppWindow inherits Window {
                         Rectangle { width: rp6.width; rp6 := Pill { label: "Favourites only"; d: Icons.star; on: root.fav-only; y: 7px; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } } }
                     }
                     // the list's column heads
-                    if root.page-kind == "tracks": VerticalLayout {
+                    if root.page-kind == "tracks" && !root.track-tiles: VerticalLayout {
                         HorizontalLayout {
                             height: 30px;
                             padding-left: 8px;
@@ -9348,7 +9591,32 @@ export component AppWindow inherits Window {
                     if root.page-kind != "tracks": Rectangle { height: 4px; }
                     if root.load-steps.length > 0 && root.load-page == root.page: LoadingView { steps: root.load-steps; }
                     // a list of tracks (Library, playlists, Search, Favourites, Sets, Rediscover)
-                    if root.page-kind == "tracks": track-list := ListView {
+                    // (Tiles: the songs as covers in a grid; only those in view made, their covers asked for as the
+                    // list's are)
+                    if root.page-kind == "tracks" && root.track-tiles: tgrid := ScrollView {
+                        vertical-stretch: 1;
+                        property <int> cols: max(1, floor((self.visible-width - 8px) / 186px));
+                        property <int> first: max(0, floor(-self.viewport-y / 244px)) * self.cols;
+                        property <int> count: (ceil(self.visible-height / 244px) + 1) * self.cols;
+                        changed first => { root.rows-in-view(self.first, self.count); }
+                        changed count => { root.rows-in-view(self.first, self.count); }
+                        init => { root.rows-in-view(self.first, self.count); }
+                        content-width: self.visible-width;
+                        viewport-height: ceil(root.rows.length / self.cols) * 244px + 88px;
+                        for r[i] in root.rows: Rectangle {
+                            x: mod(i, tgrid.cols) * 186px;
+                            y: floor(i / tgrid.cols) * 244px + 8px;
+                            width: 170px;
+                            height: 228px;
+                            if i >= tgrid.first - tgrid.cols && i < tgrid.first + tgrid.count + tgrid.cols: TrackTile {
+                                item: r;
+                                lists: root.own-lists;
+                                play => { root.play-row(i); keys.focus(); }
+                                act(a) => { root.row-action(i, a); }
+                            }
+                        }
+                    }
+                    if root.page-kind == "tracks" && !root.track-tiles: track-list := ListView {
                         vertical-stretch: 1;
                         property <int> first: max(0, floor(-self.content-y / Theme.row-h));
                         property <int> count: ceil(self.visible-height / Theme.row-h) + 1;
@@ -10740,7 +11008,7 @@ export component AppWindow inherits Window {
                                 if !root.bot-on: SectionHead { text: "Your Chat"; }
                                 VerticalLayout {
                                     for r in root.set-rows-streaming: VerticalLayout {
-                                        if (r.key == "req" && !root.bot-on) || (r.key != "req" && r.key != "streamerMode" && r.key != "streamSafe" && r.key != "widget" && r.key != "lyricsWidget" && r.key != "socials" && r.key != "out2On" && r.key != "remoteOn" && r.key != "plugRun_modsuite" && !(root.bot-on && r.key == "plugRun_chatbot")): VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
+                                        if (r.key == "req" && !root.bot-on) || (r.key != "req" && r.key != "streamerMode" && r.key != "streamSafe" && r.key != "widget" && r.key != "lyricsWidget" && r.key != "socials" && r.key != "out2On" && r.key != "remoteOn" && r.key != "plugRun_modsuite" && !(root.bot-on && r.key == "plugRun_chatbot") && !(root.bot-on && r.key == "alertsOn")): VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
                                     }
                                 }
                                 // ---- your setup ----
@@ -11014,6 +11282,9 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                             property <int> hin: Hi.n;
                             changed hin => { self.content-y = max(min(0px, self.content-y - (Hi.y - self.absolute-position.y - 120px)), self.visible-height - self.content-height); }
+                            // (as far as its last field, not the layout's own guess: that measures each description
+                            // as if squeezed to nothing, a word to a line, and left thousands of pixels of empty space)
+                            viewport-height: root.pf-last-bottom > 0 ? max(self.visible-height, root.pf-last-bottom + 24px) : self.visible-height;
                             vertical-stretch: 1;
                             VerticalLayout {
                             spacing: 12px;
@@ -11035,15 +11306,21 @@ export component AppWindow inherits Window {
                             // (its height from its layout, which knows how its notes wrap: a preferred height
                             // reads them as one line)
                             for f[i] in root.pf-fields: Rectangle {
-                             background: f.kind == "note" ? transparent : Theme.panel;
-                             border-radius: f.kind == "note" ? 0px : 12px;
-                             border-width: f.kind == "note" ? 0px : 1px;
+                             property <bool> bare: f.kind == "note" || f.kind == "alerttiles" || f.kind == "alertcanvas";
+                             background: self.bare ? transparent : Theme.panel;
+                             border-radius: self.bare ? 0px : 12px;
+                             border-width: self.bare ? 0px : 1px;
                              border-color: Theme.line;
                              // (changed, not saved yet: a ring round it, breathing)
                              if f.changed: Pulse { x: -10px; y: -6px; width: parent.width + 20px; height: parent.height + 12px; r: 10px; }
                              HiGlow { x: -10px; y: -6px; width: parent.width + 20px; height: parent.height + 12px; r: 10px; lit: Hi.label != "" && Hi.label == f.label; }
+                             property <bool> last: i == root.pf-fields.length - 1;
+                             property <length> bottom: self.y + self.height;
+                             init => { if (self.last) { root.pf-last-bottom = self.bottom; } }
+                             changed last => { if (self.last) { root.pf-last-bottom = self.bottom; } }
+                             changed bottom => { if (self.last) { root.pf-last-bottom = self.bottom; } }
                              fcol := VerticalLayout {
-                             padding: f.kind == "note" ? 0px : 14px;
+                             padding: parent.bare ? 0px : 14px;
                              spacing: 6px;
                              // instructions: just text
                              if f.kind == "note" && f.label.character-count <= 32: VerticalLayout { padding-top: 8px; SectionHead { text: f.label; } }
@@ -11125,9 +11402,12 @@ export component AppWindow inherits Window {
                                   for c in 3: ThemeSketch { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; k: r * 3 + c; name: f.options[r * 3 + c]; on: f.at == r * 3 + c; clicked => { root.pf-set(i, "\u{2}" + (r * 3 + c)); } }
                               }
                              }
+                             // (the alerts as tiles; an alert's own, to change on the spot)
+                             if f.kind == "alerttiles": AlertTileGrid { tiles: root.pf-alert-tiles; act(a) => { root.pf-set(i, a); } }
+                             if f.kind == "alertcanvas": AlertCanvas { t: root.pf-alert-edit; act(a) => { root.pf-set(i, a); } }
                              // (colours picked by eye: your app theme's, a ready-made pair, or your own two)
                              if f.kind == "palette": PaletteGrid { title: f.label; sub: f.note; names: f.options; swatches: f.cols; at: f.at; set(k, v) => { root.pf-set(i, "\u{2}" + v); } }
-                             if f.kind != "note" && f.kind != "info" && f.kind != "output" && f.kind != "wave" && f.kind != "designpick" && f.kind != "themepick" && f.kind != "alertpick" && f.kind != "palette": HorizontalLayout {
+                             if f.kind != "note" && f.kind != "info" && f.kind != "output" && f.kind != "wave" && f.kind != "designpick" && f.kind != "themepick" && f.kind != "alertpick" && f.kind != "palette" && f.kind != "alerttiles" && f.kind != "alertcanvas": HorizontalLayout {
                               spacing: 12px;
                               // (the words take what's left of the row and wrap in it: a long note never pushes the control over)
                               VerticalLayout {

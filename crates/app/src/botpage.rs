@@ -629,9 +629,36 @@ pub fn theme_font(cur: &Map<String, Value>, theme: &str) -> String {
     serde_json::from_str::<Value>(s(cur, "themeFonts")).ok().and_then(|m| m[theme].as_str().map(String::from)).unwrap_or_default()
 }
 
+/// What a widget is, in a sentence or two: shown at the top of its own page (the Widgets page shows names only)
+pub fn about(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "goals" => "Bars on your stream that fill up as you get closer to a follower, sub, bits or tips goal.",
+        "timer" => "A countdown or a subathon timer on your stream. Subs, bits and tips can add time to it.",
+        "latest" => "Your newest follower and newest subscriber, on your stream, changing as new ones come in.",
+        "raid" => "When someone raids you, a card with their name, their picture and what they were playing, to send your viewers their way.",
+        "hype" => "Twitch's hype train on your stream: a bar that fills as chat subs and cheers, with its level and time left.",
+        "voteskip" => "Chat votes to skip the song that's playing. When enough of them vote, it skips, and the votes show on stream.",
+        "wheel" => "A prize wheel on your stream. Chat or you spin it, and it lands on one of the prizes you list.",
+        "leaderboard" => "Your top viewers on stream: the most points, bits, subs gifted or messages.",
+        "tune" => "A music guessing game. A song plays, and the first viewer to type its name in chat wins.",
+        "emoterain" => "Emotes from chat falling down your stream as people use them.",
+        "credits" => "A roll of credits for the end of your stream: everyone who followed, subbed, cheered, raided or chatted.",
+        "vis" => "A visualiser on your stream that moves with the music that's playing.",
+        "answers" => "Answers your chat's common questions for you. When a message has words you choose, like \"what song\", a pop-up on stream answers that viewer by name. Chat itself isn't changed.",
+        "games" => "Quick games chat plays by typing, like trivia and unscramble, for a break between games or songs.",
+        "quotes" => "Your chat's best lines, kept and numbered. !addquote keeps one, !quote shows one. Each quote can have a sound, video or GIF that plays on stream with it.",
+        "sponsors" => "Your sponsors on your stream, one at a time or all together, each with its logo, name and a line like a code or a deal.",
+        _ => return None,
+    })
+}
+
 /// A Suite widget's sheet, with its look's choices after its theme: the colours, and a GIF with it
 pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let (title, mut v) = sheet_of(id, cur);
+    // (what it is, at the top: the page's own first line about it goes, so it isn't said twice)
+    if about(id).is_some() {
+        if let Some(at) = v.iter().take(4).position(|x| x.kind == "note") { v.remove(at); }
+    }
     // (One Look for All Your Widgets on: a widget that follows it says so, before its own settings)
     if matches!(id, "panels" | "cam" | "sponsors" | "vis") && crate::lookall::of(cur).is_some_and(|l| l.takes(id)) {
         let at = v.iter().position(|x| !matches!(&*x.kind, "wizard" | "suiteprev")).unwrap_or(0);
@@ -700,6 +727,11 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(f("link", "", "One Look for All Your Widgets", if on(cur, "lookAll", false) { "On: Now Playing, alerts, lyrics, panels and the rest take this look too." } else { "Make Now Playing, alerts, lyrics, panels and the rest take this look too." }, "", "sheet:look"));
             v.extend(look);
         }
+    }
+    // (what it is: first, after its preview)
+    if let Some(t) = about(id) {
+        let at = v.iter().position(|x| x.kind != "suiteprev").unwrap_or(v.len());
+        v.insert(at, f("note", "", t, "", "", ""));
     }
     // (its own Timing and Motion, last: how it comes in and goes out, and how fast)
     let motion = match id { "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" => id, _ => "" };
@@ -1063,6 +1095,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 return ("Game HUD Frames (WIP)".into(), v);
             }
             v.push(f("hudedit", "", "", "", "", ""));
+            v.push(f("note", "", "The frames on the screenshot are the real ones, with their animations, made at your stream's size. Zoom in to see them as they'll look on stream.", "", "", ""));
             // (each frame, to pick it here as well as on the picture)
             if !frames.is_empty() {
                 let opts = frames.iter().enumerate().map(|(i, fr)| { let l = fr["label"].as_str().filter(|l| !l.is_empty()).map(|l| format!(": {l}")).unwrap_or_default(); format!("{i}=Frame {}{}", i + 1, l.replace(['|', '='], " ")) }).collect::<Vec<_>>().join("|");
@@ -1084,7 +1117,6 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("text", "hudF_label", "Label", "Words above it, like MAP. Leave it empty for none.", &g("label", ""), "MAP"));
                 v.push(f("chips", "hudF_labelStyle", "Label Style", "", &g("labelStyle", "plain"), "plain=Plain|glow=Glowing|tag=Tag|pill=Pill|cut=Cut Corner"));
                 v.push(f("chips", "hudF_pad", "Room round it", "", &fr["pad"].as_f64().unwrap_or(6.0).to_string(), "0=None|6=A Little|14=More|24=Lots"));
-                v.push(f("hudlive", "", "", "", "", ""));
                 v.push(f("head", "", &format!("Frame {}: Where It Is", sel + 1), "", "", ""));
                 v.push(f("buttons", "", "", "Move it a pixel at a time. On the screenshot, the arrow keys do the same (with Shift, 10 at a time).", "", "hudn:left=← Left|hudn:right=→ Right|hudn:up=↑ Up|hudn:down=↓ Down"));
                 v.push(f("buttons", "", "", "Make it bigger or smaller, from its middle.", "", "hudn:wider=Wider|hudn:narrower=Narrower|hudn:taller=Taller|hudn:shorter=Shorter"));

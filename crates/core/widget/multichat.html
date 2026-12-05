@@ -20,12 +20,12 @@
   body.shadow .m { text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85), 0 0 2px rgba(0, 0, 0, 0.9); }
   /* its themes (Settings > Streaming > Suite > Widgets > Multichat Overlay, or the gear): Plain uses the
      Background as set; the rest bring their own */
-  body.t-bubbles .m { background: rgba(10, 12, 18, max(var(--bg), 0.55)); border-left: 3px solid var(--pc, #9146ff); border-radius: 4px 12px 12px 4px; }
+  body.t-bubbles .m { background: rgba(10, 12, 18, max(var(--bg), 0.55)); border-left: 3px solid var(--ac, #9146ff); border-radius: 4px 12px 12px 4px; }
   body.t-glass .m { background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 14px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
-  body.t-neon .m { background: rgba(6, 4, 18, 0.72); border: 1px solid var(--pc); border-radius: 12px; box-shadow: 0 0 10px var(--pc), inset 0 0 8px rgba(255, 255, 255, 0.05); }
+  body.t-neon .m { background: rgba(6, 4, 18, 0.72); border: 1px solid var(--ac); border-radius: 12px; box-shadow: 0 0 10px var(--ac), inset 0 0 8px rgba(255, 255, 255, 0.05); }
   body.t-neon .who { text-shadow: 0 0 8px currentColor; }
-  body.t-cards .m { background: #191c28; border-radius: 10px; border-top: 3px solid var(--pc); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); }
-  body.t-cards .m > div > .who { display: block; font-size: 0.8em; margin-bottom: 0.1em; }
+  body.t-cards .m { background: #191c28; border-radius: 10px; border-top: 3px solid var(--ac); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); }
+  body.t-cards .m > div > .head { display: block; font-size: 0.8em; margin-bottom: 0.1em; }
   body.t-terminal, body.t-terminal .who { font-family: "Cascadia Mono", Consolas, "Courier New", monospace; }
   body.t-terminal .m { background: rgba(0, 0, 0, 0.78); border-radius: 3px; color: #b6ffbe; border-left: 2px solid #3cff6e; }
   body.t-terminal .text { color: #b6ffbe; }
@@ -39,17 +39,18 @@
   @property --edge { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
   body.t-edge .m { position: relative; background: rgba(12, 10, 24, 0.66); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 14px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
   body.t-edge .m::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 2px; pointer-events: none;
-    background: conic-gradient(from var(--edge), transparent 0 62%, var(--pc) 80%, #fff 86%, var(--pc) 90%, transparent 96%);
+    background: conic-gradient(from var(--edge), transparent 0 62%, var(--ac) 80%, #fff 86%, var(--ac) 90%, transparent 96%);
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; animation: edge 3.6s linear infinite; }
   @keyframes edge { to { --edge: 360deg; } }
   /* Y2K Window: a little old-computer window, the name in its title bar */
   body.t-y2k .m { position: relative; flex-direction: column; gap: 0; padding: 0; background: #fdf6ff; color: #2b1b40; border: 2px solid #2b1b40; border-radius: 6px; box-shadow: 4px 4px 0 #2b1b40; text-shadow: none !important; overflow: hidden; }
   body.t-y2k .m > div { width: 100%; }
-  body.t-y2k .m .who { display: flex; align-items: center; gap: 0.3em; padding: 0.12em 0.5em; background: linear-gradient(90deg, #ff9ad5, #b9a4ff 55%, #9ad0ff); border-bottom: 2px solid #2b1b40; font-size: 0.8em; color: #2b1b40 !important; }
-  body.t-y2k .m .who::after { content: "\2013  \25A1  \00D7"; margin-left: auto; font-weight: 900; letter-spacing: 0.25em; }
+  body.t-y2k .who { color: #2b1b40 !important; }
+  body.t-y2k .m .head { display: flex; align-items: center; gap: 0.3em; padding: 0.12em 0.5em; background: linear-gradient(90deg, #ff9ad5, #b9a4ff 55%, #9ad0ff); border-bottom: 2px solid #2b1b40; font-size: 0.8em; color: #2b1b40 !important; }
+  body.t-y2k .m .head::after { content: "\2013  \25A1  \00D7"; margin-left: auto; font-weight: 900; letter-spacing: 0.25em; }
   body.t-y2k .m .text { display: block; padding: 0.25em 0.55em 0.35em; color: #2b1b40; }
   body.t-y2k .pf { position: absolute; left: 0.45em; top: 0.18em; width: 0.8em; height: 0.8em; fill: #2b1b40; }
-  body.t-y2k.marks .m .who { padding-left: 1.6em; }
+  body.t-y2k.marks .m .head { padding-left: 1.8em; }
   body.t-y2k .badge { margin: 0; vertical-align: 0; }
   /* Pastel: soft bubbles in each chatter's colour, the name a pill */
   body.t-pastel .m { background: color-mix(in srgb, var(--uc) 16%, #fffafc); color: #3a2a4a; border-radius: 18px; box-shadow: 0 3px 10px rgba(40, 20, 60, 0.25); text-shadow: none !important; }
@@ -58,12 +59,12 @@
   body.t-pastel .pf { fill: color-mix(in srgb, var(--pc) 70%, #3a2a4a); }
   /* Pixel: an old game's text box, square corners and a stepped edge */
   body.t-pixel, body.t-pixel .who { font-family: "Cascadia Mono", Consolas, "Courier New", monospace; }
-  body.t-pixel .m { background: #1b1030; border-radius: 0; margin: 4px; padding: 6px 10px; box-shadow: 0 -4px 0 0 #f4f0ff, 0 4px 0 0 #f4f0ff, -4px 0 0 0 #f4f0ff, 4px 0 0 0 #f4f0ff, 0 0 0 4px var(--pc) inset; }
+  body.t-pixel .m { background: #1b1030; border-radius: 0; margin: 4px; padding: 6px 10px; box-shadow: 0 -4px 0 0 #f4f0ff, 0 4px 0 0 #f4f0ff, -4px 0 0 0 #f4f0ff, 4px 0 0 0 #f4f0ff, 0 0 0 4px var(--ac) inset; }
   body.t-pixel .text { color: #f4f0ff; }
   /* Ribbon: made for In a Row. Each message a card in warm shifting colours, the name and badges over the
      words, a chat mark in its corner, little dots joining one to the next */
   body.t-ribbon .m { position: relative; padding: 8px 16px 9px 14px; border-radius: 12px; min-width: 150px; background: linear-gradient(105deg, var(--g1, #3a2a6a), var(--g2, #a86a3a)); border: 1px solid rgba(255, 255, 255, 0.14); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45); }
-  body.t-ribbon .m > div > .who { display: inline; }
+  body.t-ribbon .m > div > .head { display: inline; }
   body.t-ribbon .m .text { display: block; margin-top: 2px; font-weight: 600; }
   body.t-ribbon .m .badge { margin: 0 0 0 0.35em; background: rgba(0, 0, 0, 0.35); color: #fff; border: 1px solid rgba(255, 255, 255, 0.25); }
   /* its corner mark (a chat bubble, a heart, a star, a note, the platform's own, or none) */
@@ -83,8 +84,76 @@
   body.t-ribbon.row #list { gap: calc(var(--gap) + 6px); }
   body.t-ribbon .pf { fill: #fff; opacity: 0.85; }
   /* the name above the message, not beside it (and Cards' and Y2K's always) */
-  body.above .m > div > .who, body.t-cards .m > div > .who { display: block; }
-  body.above.t-pastel .m > div > .who { display: inline-block; margin-bottom: 0.2em; }
+  body.above .m > div > .head, body.t-cards .m > div > .head { display: block; }
+  body.above.t-pastel .m > div > .head { display: inline-block; margin-bottom: 0.2em; }
+  /* Tab: the name in a tab of colour, the words beside it on a dark bar */
+  body.t-tab .m { padding: 0; gap: 0; background: rgba(14, 14, 22, 0.88); border-radius: 8px; overflow: hidden; align-items: stretch; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }
+  body.t-tab .m > .pf { margin: 0.3em 0 0 0.45em; }
+  body.t-tab .m > div { display: flex; flex-wrap: wrap; align-items: stretch; width: 100%; }
+  body.t-tab .m > div > .head { display: flex; align-items: center; gap: 0.25em; padding: 0.2em 0.6em; background: var(--ac); }
+  body.t-tab.above .m > div > .head { width: 100%; }
+  body.t-tab .who { color: #fff !important; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55); }
+  body.t-tab .text { flex: 1; min-width: 6em; padding: 0.2em 0.6em; }
+  body.t-tab .sep { display: none; }
+  /* Outline: see-through, a line round it in the accent colour */
+  body.t-outline .m { background: rgba(0, 0, 0, 0.22); border: 2px solid var(--ac); border-radius: 14px; }
+  /* Gradient: dark glass, the name in a blend of the accent and the chatter's colour */
+  body.t-gradient .m { background: linear-gradient(120deg, rgba(16, 14, 30, 0.84), rgba(34, 18, 48, 0.84)); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 14px; }
+  body.t-gradient .who { background: linear-gradient(90deg, var(--ac), var(--uc)); -webkit-background-clip: text; background-clip: text; color: transparent !important; text-shadow: none; }
+  /* Sticky Notes: each message a note, in turn yellow, pink, blue and green, a little tilted */
+  body.t-sticky .m { --note: #fff3a6; background: var(--note); color: #3a3220; border-radius: 2px 2px 10px 2px; padding: 8px 12px; box-shadow: 0 6px 12px rgba(0, 0, 0, 0.35); transform: rotate(var(--tilt, -0.8deg)); text-shadow: none !important; }
+  body.t-sticky .m:nth-child(2n) { --tilt: 0.8deg; }
+  body.t-sticky .m:nth-child(4n+2) { --note: #ffd1e6; } body.t-sticky .m:nth-child(4n+3) { --note: #c9e8ff; } body.t-sticky .m:nth-child(4n) { --note: #d4f5c4; }
+  body.t-sticky, body.t-sticky .who { font-family: "Segoe Print", "Comic Sans MS", cursive; }
+  body.t-sticky .text { color: #3a3220; }
+  body.t-sticky .who { filter: brightness(0.5) saturate(1.6); }
+  /* Messenger: the name small above, the words in a phone chat's bubble */
+  body.t-messenger .m { background: transparent; padding: 0 4px; }
+  body.t-messenger .m > div > .head { display: block; font-size: 0.72em; margin: 0 0 0.15em 0.7em; }
+  body.t-messenger .text { display: inline-block; background: color-mix(in srgb, var(--ac) 78%, #000); color: #fff; padding: 0.3em 0.75em; border-radius: 1.1em 1.1em 1.1em 0.3em; }
+  body.right.t-messenger .text { border-radius: 1.1em 1.1em 0.3em 1.1em; }
+  body.right.t-messenger .m > div > .head { margin: 0 0.7em 0.15em 0; }
+  /* Glitch: dark, scan lines, the name split in two colours and jumping now and then */
+  body.t-glitch .m { position: relative; overflow: hidden; background: rgba(8, 8, 14, 0.86); border-left: 3px solid var(--ac); border-radius: 2px; }
+  body.t-glitch .m::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.045) 0 1px, transparent 1px 3px); pointer-events: none; }
+  body.t-glitch, body.t-glitch .who { font-family: Bahnschrift, "Segoe UI", sans-serif; }
+  body.t-glitch .who { display: inline-block; text-transform: uppercase; text-shadow: -2px 0 #ff2bd6, 2px 0 #00f0ff !important; animation: glitch 4.2s steps(1) infinite; }
+  @keyframes glitch { 0%, 91%, 100% { transform: none; } 92% { transform: translateX(2px) skewX(-10deg); } 94% { transform: translateX(-3px); } 96% { transform: translateX(1px) skewX(8deg); } }
+  /* Luxe: near-black, a thin gold frame, serif type */
+  body.t-luxe .m { background: linear-gradient(180deg, rgba(22, 20, 17, 0.93), rgba(12, 11, 10, 0.93)); border: 1px solid #c9a45a; border-radius: 4px; box-shadow: inset 0 0 0 3px rgba(12, 11, 10, 0.93), inset 0 0 0 4px rgba(201, 164, 90, 0.45); }
+  body.t-luxe, body.t-luxe .who { font-family: Georgia, "Times New Roman", serif; }
+  body.t-luxe .who { color: #e6c47a !important; letter-spacing: 0.03em; }
+  body.t-luxe .text { color: #f3ead8; }
+  body.t-luxe .pf { fill: #c9a45a; }
+
+  /* ---- options over every theme ---- */
+  /* the name and its badges: badges before or after it, their size, the name's size and case */
+  .head .badge { margin: 0 0.25em 0 0; }
+  body.b-after .head .badge, body.b-after .head .xb img { margin: 0 0 0 0.25em; }
+  body.bs-small .badge { font-size: 0.5em; } body.bs-small .badge.bimg, body.bs-small .xb img { height: 0.85em; }
+  body.bs-large .badge { font-size: 0.78em; } body.bs-large .badge.bimg, body.bs-large .xb img { height: 1.4em; }
+  body.ns-small .who { font-size: 0.82em; }
+  body.ns-large .who { font-size: 1.2em; }
+  body.upper .who { text-transform: uppercase; letter-spacing: 0.04em; }
+  /* the time each was sent */
+  .tm { display: inline-block; font-size: 0.62em; font-weight: 700; opacity: 0.65; margin-right: 0.45em; vertical-align: 0.15em; }
+  /* a black outline round the letters, for busy pictures */
+  body.outline .m { text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000 !important; }
+  /* the font, over the theme's own */
+  body.f-segoe, body.f-segoe .who { font-family: "Segoe UI", system-ui, sans-serif !important; }
+  body.f-condensed, body.f-condensed .who { font-family: Bahnschrift, "Arial Narrow", sans-serif !important; }
+  body.f-rounded, body.f-rounded .who { font-family: "Trebuchet MS", "Segoe UI", sans-serif !important; }
+  body.f-mono, body.f-mono .who { font-family: "Cascadia Mono", Consolas, monospace !important; }
+  body.f-serif, body.f-serif .who { font-family: Georgia, "Times New Roman", serif !important; }
+  body.f-hand, body.f-hand .who { font-family: "Segoe Print", "Comic Sans MS", cursive !important; }
+  body.f-heavy, body.f-heavy .who { font-family: "Arial Black", "Segoe UI Black", sans-serif !important; }
+  /* the corners, over the theme's own */
+  body.c-square .m { border-radius: 0 !important; } body.c-soft .m { border-radius: 6px !important; } body.c-round .m { border-radius: 16px !important; } body.c-pill .m { border-radius: 999px !important; padding-left: 16px; padding-right: 16px; }
+  body.c-square.t-messenger .text { border-radius: 0; } body.c-pill.t-messenger .text { border-radius: 999px; }
+  /* each message as wide as its words, or at most half the width */
+  body.w-fit .m, body.w-half .m { align-self: flex-start; } body.right.w-fit .m, body.right.w-half .m { align-self: flex-end; }
+  body.w-half:not(.row) .m { max-width: 50%; }
+
   /* how a message comes in */
   body.a-slide .m { animation-name: slide; }
   body.a-pop .m { animation-name: pop; animation-timing-function: cubic-bezier(0.2, 0.9, 0.3, 1.4); }
@@ -93,11 +162,11 @@
   /* lined up on the right: each message's words to the right, its platform mark after them, sliding in from the right */
   body.right .m { flex-direction: row-reverse; text-align: right; }
   body.right.t-y2k .m { flex-direction: column; }
-  body.right.t-y2k .m .who { flex-direction: row-reverse; }
-  body.right.t-y2k .m .who::after { margin-left: 0; margin-right: auto; }
+  body.right.t-y2k .m .head { flex-direction: row-reverse; }
+  body.right.t-y2k .m .head::after { margin-left: 0; margin-right: auto; }
   body.right.t-y2k .pf { left: auto; right: 0.45em; }
-  body.right.t-y2k.marks .m .who { padding-left: 0.5em; padding-right: 1.6em; }
-  body.right.t-bubbles .m { border-left: 0; border-right: 3px solid var(--pc, #9146ff); border-radius: 12px 4px 4px 12px; }
+  body.right.t-y2k.marks .m .head { padding-left: 0.5em; padding-right: 1.6em; }
+  body.right.t-bubbles .m { border-left: 0; border-right: 3px solid var(--ac, #9146ff); border-radius: 12px 4px 4px 12px; }
   body.right.t-terminal .m { border-left: 0; border-right: 2px solid #3cff6e; }
   body.right.t-comic .m { border-radius: 18px 18px 4px 18px; }
   body.right.a-slide .m { animation-name: slideR; }
@@ -105,7 +174,8 @@
   @keyframes pop { from { opacity: 0; transform: scale(0.6); } }
   @keyframes fade { from { opacity: 0; } }
   /* events (a follow, a sub, a raid...) in with chat, as their own cards */
-  .m.ev { --pc: var(--ec); align-items: center; }
+  .m { --ac: var(--pc); }
+  .m.ev { --pc: var(--ec); --ac: var(--ec); align-items: center; }
   .m.ev .ic { flex: none; width: 1.5em; height: 1.5em; border-radius: 50%; background: var(--ec); color: #111; display: flex; align-items: center; justify-content: center; font-size: 0.8em; font-weight: 900; }
   .m.ev .text { font-weight: 700; }
   .m.ev .text b { color: var(--ec); }
@@ -128,6 +198,13 @@
   body.row .m { max-width: min(60vw, 560px); }
   body.row.a-slide .m { animation-name: slideR; }
   body.row.right.a-slide .m { animation-name: slide; }
+  /* a scrolling ticker: one long line moving right to left all the time, each message joining its end and
+     going off the left edge (moved by the script, so no layout here but the line itself) */
+  body.row.ticker #list { inset: auto; left: 0; bottom: 0; right: auto; width: max-content; justify-content: flex-start; overflow: visible; will-change: transform; }
+  body.row.ticker.top #list { bottom: auto; top: 0; }
+  body.row.ticker.right #list { flex-direction: row; }
+  body.row.ticker .m { max-width: none; white-space: nowrap; }
+  body.row.ticker .m .text { white-space: nowrap; }
   /* how a message goes out, and how fast they all move (every theme) */
   body.o-slide .m.out { animation-name: outSlide; }
   body.o-shrink .m.out { animation-name: outShrink; }
@@ -175,14 +252,28 @@
   <label>Follows, subs and raids <input type="checkbox" id="oEvents"></label>
   <label>First-time chatters stand out <input type="checkbox" id="oFirst" checked></label>
   <h2>Look</h2>
-  <label>Theme <select id="oStyle"><option value="plain">Plain</option><option value="bubbles">Bubbles</option><option value="glass">Glass</option><option value="neon">Neon</option><option value="cards">Cards</option><option value="terminal">Terminal</option><option value="comic">Comic</option><option value="minimal">Minimal</option><option value="edge">Edge Light</option><option value="y2k">Y2K Window</option><option value="pastel">Pastel</option><option value="pixel">Pixel</option><option value="ribbon">Ribbon (for In a Row)</option></select></label>
+  <label>Theme <select id="oStyle"><option value="plain">Plain</option><option value="bubbles">Bubbles</option><option value="glass">Glass</option><option value="neon">Neon</option><option value="cards">Cards</option><option value="terminal">Terminal</option><option value="comic">Comic</option><option value="minimal">Minimal</option><option value="edge">Edge Light</option><option value="y2k">Y2K Window</option><option value="pastel">Pastel</option><option value="pixel">Pixel</option><option value="ribbon">Ribbon (for In a Row)</option><option value="tab">Tab</option><option value="outline">Outline</option><option value="gradient">Gradient</option><option value="sticky">Sticky Notes</option><option value="messenger">Messenger</option><option value="glitch">Glitch</option><option value="luxe">Luxe</option></select></label>
+  <label>Accent <select data-k="accent"><option value="platform">The platform's</option><option value="user">The chatter's colour</option><option value="theme">Your theme's</option><option value="custom">Your own colour</option></select></label>
+  <label>Your accent colour <input type="color" data-k="accentc"></label>
+  <label>Name colour <select data-k="ncol"><option value="user">The chatter's own</option><option value="accent">The accent</option><option value="white">White</option></select></label>
+  <label>Name size <select data-k="nsize"><option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option></select></label>
+  <label>Names in capitals <input type="checkbox" data-k="upper"></label>
+  <label>Badges go <select data-k="bpos"><option value="before">Before the name</option><option value="after">After the name</option></select></label>
+  <label>Badge size <select data-k="bsize"><option value="small">Small</option><option value="normal">Normal</option><option value="large">Large</option></select></label>
+  <label>Font <select data-k="font"><option value="theme">The theme's</option><option value="segoe">Clean</option><option value="condensed">Condensed</option><option value="rounded">Friendly</option><option value="mono">Typewriter</option><option value="serif">Serif</option><option value="hand">Handwritten</option><option value="heavy">Heavy</option></select></label>
+  <label>Corners <select data-k="corner"><option value="theme">The theme's</option><option value="square">Square</option><option value="soft">Slightly round</option><option value="round">Round</option><option value="pill">Pill</option></select></label>
+  <label>Width <select data-k="width"><option value="full">Full width</option><option value="fit">As wide as the words</option><option value="half">At most half</option></select></label>
+  <label>Space between <select data-k="space"><option value="tight">Tight</option><option value="normal">Normal</option><option value="roomy">Roomy</option></select></label>
+  <label>Letter outline <input type="checkbox" data-k="outline"></label>
+  <label>Times <input type="checkbox" data-k="time"></label>
   <label>Name <select id="oName"><option value="beside">Beside the message</option><option value="above">Above it</option></select></label>
   <label>Ribbon colours <select id="oRcol"><option value="sunset">Sunset</option><option value="ocean">Ocean</option><option value="candy">Candy</option><option value="forest">Forest</option><option value="fire">Fire</option><option value="mono">Mono</option><option value="theme">Your theme's</option></select></label>
   <label>Ribbon icon <select id="oRicon"><option value="chat">Chat bubble</option><option value="heart">Heart</option><option value="star">Star</option><option value="note">Music note</option><option value="platform">The platform's</option><option value="none">None</option></select></label>
   <label>Ribbon dots <input type="checkbox" id="oRdots" checked></label>
   <label>Ribbon glow <input type="checkbox" id="oRglow"></label>
   <label>Ribbon shine <input type="checkbox" id="oRshine"></label>
-  <label>Layout <select id="oFlow"><option value="stack">Stacked</option><option value="row">In a row (a ticker)</option></select></label>
+  <label>Layout <select id="oFlow"><option value="stack">Stacked</option><option value="row">In a row</option><option value="ticker">Scrolling ticker</option></select></label>
+  <label>Ticker speed <select data-k="tspeed"><option value="slow">Slow</option><option value="normal">Normal</option><option value="fast">Fast</option></select></label>
   <label>Coming in <select id="oAnim"><option value="rise">Rise</option><option value="slide">Slide</option><option value="pop">Pop</option><option value="fade">Fade</option><option value="none">No animation</option></select></label>
   <label>Going out <select id="oOut"><option value="fade">Fade</option><option value="slide">Slide</option><option value="shrink">Shrink</option><option value="none">No animation</option></select></label>
   <label>Animation speed <select id="oSpeed"><option value="slow">Slow</option><option value="normal">Normal</option><option value="fast">Fast</option></select></label>
@@ -199,7 +290,7 @@
 <script>
   "use strict";
   const $ = (id) => document.getElementById(id);
-  const DEFAULTS = { from: "all", cmds: false, bot: true, badges: true, marks: true, style: "plain", size: 20, bg: "0", shadow: true, dir: "bottom", align: "left", flow: "stack", out: "fade", speed: "normal", rcol: "sunset", ricon: "chat", rdots: true, rglow: false, rshine: false, fade: 0, max: 30, bttv: true, ffz: true, stv: true, name: "beside", anim: "rise", events: false, pronouns: false, first: true };
+  const DEFAULTS = { from: "all", cmds: false, bot: true, badges: true, marks: true, style: "plain", size: 20, bg: "0", shadow: true, dir: "bottom", align: "left", flow: "stack", out: "fade", speed: "normal", rcol: "sunset", ricon: "chat", rdots: true, rglow: false, rshine: false, fade: 0, max: 30, bttv: true, ffz: true, stv: true, name: "beside", anim: "rise", events: false, pronouns: false, first: true, accent: "platform", accentc: "#a970ff", ncol: "user", nsize: "normal", upper: false, bpos: "before", bsize: "normal", font: "theme", corner: "theme", width: "full", space: "normal", outline: false, time: false, tspeed: "normal" };
   // (/chat/2, /chat/3...: another output, its settings kept apart from the first's)
   const OUT = (location.pathname.match(/^\/chat\/(\d+)/) || [])[1];
   const KEY = "omnipulse.multichat" + (OUT ? "." + OUT : "");
@@ -214,7 +305,7 @@
 
   // (how long animations take: slow, normal, fast)
   const ANIM_SPEED = () => ({ slow: 1.8, fast: 0.55 })[opt.speed] || 1;
-  const THEMES = ["plain", "bubbles", "glass", "neon", "cards", "terminal", "comic", "minimal", "edge", "y2k", "pastel", "pixel", "ribbon"];
+  const THEMES = ["plain", "bubbles", "glass", "neon", "cards", "terminal", "comic", "minimal", "edge", "y2k", "pastel", "pixel", "ribbon", "tab", "outline", "gradient", "sticky", "messenger", "glitch", "luxe"];
   // (Ribbon's colours: a warm pair for each card in turn, so the row shifts along like a sunset)
   // (its palettes, a pair for each card in turn; "theme": your app theme's own colours)
   const RIBBONS = {
@@ -252,17 +343,27 @@
     document.body.classList.toggle("marks", !!opt.marks);
     ["slide", "pop", "fade", "none"].forEach((a) => document.body.classList.toggle("a-" + a, opt.anim === a));
     ["slide", "shrink", "none"].forEach((a) => document.body.classList.toggle("o-" + a, opt.out === a));
-    document.body.classList.toggle("row", opt.flow === "row");
+    document.body.classList.toggle("row", opt.flow === "row" || opt.flow === "ticker");
+    document.body.classList.toggle("ticker", opt.flow === "ticker");
+    if (opt.flow !== "ticker") list.style.transform = "";
     ["chat", "heart", "star", "note", "platform", "none"].forEach((i) => document.body.classList.toggle("ri-" + i, (opt.ricon || "chat") === i));
     document.body.classList.toggle("r-dots", opt.rdots !== false);
     document.body.classList.toggle("r-glow", !!opt.rglow);
     document.body.classList.toggle("r-shine", !!opt.rshine);
     document.documentElement.style.setProperty("--as", ANIM_SPEED());
+    // (the options over every theme)
+    const cls = (pre, vals, v) => vals.forEach((x) => document.body.classList.toggle(pre + x, v === x));
+    cls("b-", ["after"], opt.bpos); cls("bs-", ["small", "large"], opt.bsize); cls("ns-", ["small", "large"], opt.nsize);
+    cls("f-", ["segoe", "condensed", "rounded", "mono", "serif", "hand", "heavy"], opt.font);
+    cls("c-", ["square", "soft", "round", "pill"], opt.corner); cls("w-", ["fit", "half"], opt.width);
+    document.body.classList.toggle("upper", !!opt.upper); document.body.classList.toggle("outline", !!opt.outline);
+    document.documentElement.style.setProperty("--gap", ({ tight: "2px", roomy: "14px" })[opt.space] || "6px");
+    document.querySelectorAll("#panel [data-k]").forEach((e) => { if (e.type === "checkbox") e.checked = !!opt[e.dataset.k]; else e.value = opt[e.dataset.k]; });
     $("oRcol").value = opt.rcol || "sunset"; $("oRicon").value = opt.ricon || "chat"; $("oRdots").checked = opt.rdots !== false; $("oRglow").checked = !!opt.rglow; $("oRshine").checked = !!opt.rshine;
     $("oFlow").value = opt.flow; $("oOut").value = opt.out; $("oSpeed").value = opt.speed;
     $("oName").value = opt.name; $("oAnim").value = opt.anim; $("oEvents").checked = opt.events; $("oPronouns").checked = opt.pronouns; $("oFirst").checked = opt.first;
     document.body.classList.toggle("top", opt.dir === "top");
-    document.body.classList.toggle("down", opt.dir === "down" && opt.flow !== "row");
+    document.body.classList.toggle("down", opt.dir === "down" && opt.flow === "stack");
     fit();
     document.body.classList.toggle("right", opt.align === "right");
     $("oAlign").value = opt.align;
@@ -299,6 +400,7 @@
   bind("oStyle", "style", (t) => t.value); bind("oSize", "size", (t) => Number(t.value) || 20); bind("oBg", "bg", (t) => t.value); bind("oShadow", "shadow", (t) => t.checked); bind("oDir", "dir", (t) => t.value); bind("oAlign", "align", (t) => t.value); bind("oFlow", "flow", (t) => t.value); bind("oRcol", "rcol", (t) => t.value); bind("oRicon", "ricon", (t) => t.value); bind("oRdots", "rdots", (t) => t.checked); bind("oRglow", "rglow", (t) => t.checked); bind("oRshine", "rshine", (t) => t.checked); bind("oOut", "out", (t) => t.value); bind("oSpeed", "speed", (t) => t.value);
   bind("oName", "name", (t) => t.value); bind("oAnim", "anim", (t) => t.value); bind("oEvents", "events", (t) => t.checked); bind("oPronouns", "pronouns", (t) => t.checked); bind("oFirst", "first", (t) => t.checked);
   bind("oFade", "fade", (t) => Math.max(0, Number(t.value) || 0)); bind("oMax", "max", (t) => Math.max(1, Number(t.value) || 30));
+  document.querySelectorAll("#panel [data-k]").forEach((e) => { e.onchange = () => { opt[e.dataset.k] = e.type === "checkbox" ? e.checked : e.value; store.set(kept()); apply(); sendSettings(); }; });
   $("gear").onclick = () => $("panel").classList.toggle("open");
 
   const MARK = {
@@ -415,20 +517,26 @@
     if (opt.marks) { const NS = "http://www.w3.org/2000/svg"; const s = document.createElementNS(NS, "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.classList.add("pf"); const p = document.createElementNS(NS, "path"); p.setAttribute("d", MARK[["kick", "youtube", "tiktok"].includes(m.platform) ? m.platform : "twitch"]); s.append(p); r.append(s); }
     const body = document.createElement("div");
     if (m.shared && opt.shared !== false) { const f = document.createElement("span"); f.className = "from"; f.textContent = m.sharedFrom ? "@" + m.sharedFrom : "Shared"; body.append(f); }
-    if (opt.badges) body.append(...platformBadges(m, () => BADGES.filter(([k]) => (m.badges || []).includes(k)).map(([, cls, l]) => { const b = document.createElement("span"); b.className = "badge b-" + cls; b.textContent = l; return b; })));
-    // (no colon when the name's on a line of its own)
-    const own = opt.name === "above" || ["cards", "y2k", "pastel", "ribbon"].includes(opt.style);
-    const who = document.createElement("span"); who.className = "who"; who.textContent = (m.user || m.login || "") + (m.me || own ? " " : ": "); who.style.color = colourOf(m);
+    // (the accent: the platform's colour, the chatter's, your theme's or your own)
+    const ac = opt.accent === "user" ? colourOf(m) : opt.accent === "custom" && /^#[0-9a-f]{6}$/i.test(opt.accentc || "") ? opt.accentc : opt.accent === "theme" && ribbonTheme && ribbonTheme.accent ? ribbonTheme.accent : pc;
+    r.style.setProperty("--ac", ac);
+    // (the name with its badges, always together: before it or after it, as set)
+    const head = document.createElement("span"); head.className = "head";
+    if (opt.time) { const tm = document.createElement("span"); tm.className = "tm"; tm.textContent = new Date(m.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); head.append(tm); }
+    if (opt.first && m.first) { r.classList.add("first"); const nw = document.createElement("span"); nw.className = "new"; nw.textContent = "NEW"; head.append(nw); }
+    const bs = opt.badges ? platformBadges(m, () => BADGES.filter(([k]) => (m.badges || []).includes(k)).map(([, cls, l]) => { const b = document.createElement("span"); b.className = "badge b-" + cls; b.textContent = l; return b; })) : [];
+    const who = document.createElement("span"); who.className = "who"; who.textContent = m.user || m.login || "";
+    who.style.color = opt.ncol === "accent" ? ac : opt.ncol === "white" ? "#fff" : colourOf(m);
+    if (opt.bpos === "after") head.append(who, ...bs); else head.append(...bs, who);
     r.style.setProperty("--uc", colourOf(m));
     if (opt.pronouns && m.platform !== "kick" && m.platform !== "youtube" && m.platform !== "tiktok" && m.login) pronounsOf(m.login).then((p) => { if (!p) return; const s = document.createElement("span"); s.className = "pr"; s.textContent = p; who.after(s); });
-    if (opt.first && m.first) { r.classList.add("first"); const nw = document.createElement("span"); nw.className = "new"; nw.textContent = "NEW"; body.append(nw); }
+    // (no colon when the name's on a line of its own)
+    const own = opt.name === "above" || ["cards", "y2k", "pastel", "ribbon", "tab", "messenger"].includes(opt.style);
+    const sep = document.createElement("span"); sep.className = "sep"; sep.textContent = m.me || own ? " " : ": ";
     const t = document.createElement("span"); t.className = "text"; t.append(...textNodes(m));
-    body.append(who, t);
-    // (Y2K: the badges in the window's title bar, with the name)
-    if (opt.style === "y2k") [...body.querySelectorAll(".badge")].reverse().forEach((b) => who.prepend(b));
-    // (Ribbon: the badges after the name, on its line; each card the next warm pair)
+    body.append(head, sep, t);
+    // (Ribbon: each card the next warm pair)
     if (opt.style === "ribbon") {
-      [...body.querySelectorAll(".badge")].reverse().forEach((b) => who.after(b));
       const pairs = RIBBON_PAIRS(), g = pairs[ribbonAt++ % pairs.length];
       r.style.setProperty("--g1", g[0]); r.style.setProperty("--g2", g[1]);
       r.style.setProperty("--sd", (ribbonAt % 5) * 0.7 + "s");
@@ -445,12 +553,60 @@
       if (opt.rshine) { const sh = document.createElement("span"); sh.className = "sh"; r.prepend(sh); }
     }
     r.append(body);
-    list.append(r);
-    rows.set(m.n, r);
-    while (list.children.length > Math.max(1, Number(opt.max) || 30)) { const x = list.firstChild; for (const [n, v] of rows) if (v === x) rows.delete(n); x.remove(); }
-    fit();
-    if (Number(opt.fade) > 0) setTimeout(() => gone(m.n), Number(opt.fade) * 1000);
+    place(r, m.n);
   }
+  // ---------- where a new message goes ----------
+  const TICKER = () => opt.flow === "ticker";
+  const GAP = () => parseFloat(getComputedStyle(list).columnGap) || 0;
+  function drop(x) { for (const [n, v] of rows) if (v === x) rows.delete(n); x.remove(); }
+  function place(r, n) {
+    if (TICKER()) {
+      // (joins the line's end; if the line has already moved clear of the right edge, it starts there, off
+      // to the right, and scrolls in)
+      if (tx === null || !list.children.length) tx = innerWidth;
+      const end = tx + list.scrollWidth;
+      list.append(r);
+      rows.set(n, r);
+      if (list.children.length > 1 && end < innerWidth) r.style.marginLeft = (innerWidth - end) + "px";
+      return;
+    }
+    // (in a row: the ones before it slide along to make room, rather than jumping)
+    const row = opt.flow === "row";
+    list.append(r);
+    rows.set(n, r);
+    if (row && list.children.length > 1 && opt.anim !== "none" && list.animate) {
+      const by = (r.offsetWidth + GAP()) * (opt.align === "right" ? -1 : 1);
+      list.animate([{ transform: "translateX(" + by + "px)" }, { transform: "none" }], { duration: 420 * ANIM_SPEED(), easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+    }
+    while (list.children.length > Math.max(1, Number(opt.max) || 30)) drop(list.firstChild);
+    fit();
+    if (Number(opt.fade) > 0) setTimeout(() => gone(n), Number(opt.fade) * 1000);
+  }
+  // (the ticker moving: right to left at its speed, faster while a lot is waiting off the right edge; each one
+  // gone once it's off the left)
+  let tx = null, tLast = 0;
+  function tick(t) {
+    requestAnimationFrame(tick);
+    if (!TICKER()) { tx = null; tLast = 0; return; }
+    // (by the time passed, so it keeps its pace even where frames come slowly)
+    const dt = tLast ? Math.min(1, (t - tLast) / 1000) : 0;
+    tLast = t;
+    if (!list.children.length) { tx = innerWidth; list.style.transform = "translateX(" + tx + "px)"; return; }
+    if (tx === null) tx = innerWidth;
+    const W = innerWidth, end = tx + list.scrollWidth;
+    let v = ({ slow: 55, fast: 190 })[opt.tspeed] || 110;
+    if (end > W * 3) v *= 2.5; else if (end > W * 2) v *= 1.6;
+    tx -= v * dt;
+    while (list.firstElementChild && tx + list.firstElementChild.offsetWidth < 0) {
+      const x = list.firstElementChild;
+      tx += x.offsetWidth + GAP();
+      drop(x);
+      if (list.firstElementChild) list.firstElementChild.style.marginLeft = "";
+    }
+    list.style.transform = "translateX(" + tx + "px)";
+  }
+  requestAnimationFrame(tick);
+
   // (pronouns, as viewers set them at pronouns.alejo.io: the list once, each chatter's once)
   let pronounList = null;
   const pronounsSeen = new Map();
@@ -495,12 +651,7 @@
     const b = document.createElement("b"); b.textContent = who || "";
     t.append(b, document.createTextNode(what));
     r.append(ic, t);
-    list.append(r);
-    const n = "ev" + e.n;
-    rows.set(n, r);
-    while (list.children.length > Math.max(1, Number(opt.max) || 30)) { const x = list.firstChild; for (const [i, v] of rows) if (v === x) rows.delete(i); x.remove(); }
-    fit();
-    if (Number(opt.fade) > 0) setTimeout(() => gone(n), Number(opt.fade) * 1000);
+    place(r, "ev" + e.n);
   }
   let evLast = -1;
   async function pollEvents() {
@@ -513,7 +664,12 @@
     }
     setTimeout(pollEvents, 1000);
   }
-  function gone(n) { const r = rows.get(n); if (!r) return; rows.delete(n); r.classList.add("out"); setTimeout(() => r.remove(), opt.out === "none" ? 0 : 600 * ANIM_SPEED()); }
+  function gone(n) {
+    const r = rows.get(n); if (!r) return; rows.delete(n);
+    // (on the ticker: faded where it is, its room kept, so the line doesn't jump; it goes off the left as the rest do)
+    if (TICKER()) { r.style.transition = "opacity 0.4s"; r.style.opacity = "0"; return; }
+    r.classList.add("out"); setTimeout(() => r.remove(), opt.out === "none" ? 0 : 600 * ANIM_SPEED());
+  }
 
   let last = -1;
   // (switched off in OmniPulse (its Widgets page): nothing shown, chat not fetched; looked at every 5 s)

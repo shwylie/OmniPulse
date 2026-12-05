@@ -60,22 +60,69 @@ pub fn order(prefs: &Value) -> Vec<String> {
 fn off(prefs: &Value, k: &str) -> bool { prefs["alertOff"].as_array().is_some_and(|l| l.iter().any(|x| x == k)) }
 
 // ---------- the list ----------
+/// An alert as its tile (and the editor's canvas) shows it: its words filled in with its test values, its
+/// colours (its own, or none for the ones set for all), its icon as a character, whether it has a picture
+/// and a sound
+pub struct Tile { pub key: String, pub name: String, pub head: String, pub line: String, pub on: bool, pub c1: Option<String>, pub c2: Option<String>, pub icon: &'static str, pub pic: bool, pub sound: bool, pub own: bool }
+
+/// An icon's character, for a tile: the alert's own icon, or the one picked for it
+fn icon_char(id: &str) -> &'static str {
+    match id {
+        "follow" => "\u{2665}", "sub" => "\u{2605}", "gift" => "\u{2756}", "bits" => "\u{25C6}", "kicks" => "\u{26A1}", "donation" => "$",
+        "raid" => "\u{00BB}", "hypetrain" => "\u{25B2}", "poll" => "\u{2261}", "ban" => "\u{00D7}", "watchstreak" => "\u{25CF}", "liked" => "\u{2665}", "game" => "\u{25B6}",
+        "bell" => "\u{266B}", "trophy" => "\u{2605}", "hammer" => "\u{00D7}", "rocket" => "\u{25B2}", "music" => "\u{266A}", "sparkle" => "\u{2605}",
+        _ => "\u{25C6}",
+    }
+}
+
+/// Its words with the test values in: {user}, {amount}, {message}
+fn filled(t: &str, k: &str) -> String {
+    let s = test_alert(k);
+    let g = |x: &str| s.get(x).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    t.replace("{user}", &g("user")).replace("{amount}", &g("amount")).replace("{message}", &g("message"))
+}
+
+/// One alert's tile; `e` its settings as they are (the page's, unsaved, on its own page)
+pub fn tile_of(prefs: &Value, k: &str, e: &Map<String, Value>, on: bool) -> Tile {
+    let b = builtin(k);
+    let get = |x: &str| e.get(x).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let head = get("head").unwrap_or_else(|| b.map(|b| b.3).unwrap_or("{user}").to_string());
+    let line = get("main").unwrap_or_else(|| b.map(|b| b.4).unwrap_or("{message}").to_string());
+    let icon = get("icon").unwrap_or_else(|| if b.is_some() { k.to_string() } else { "bell".into() });
+    Tile {
+        key: k.to_string(), name: name(prefs, k), head: filled(&head, k), line: filled(&line, k), on,
+        c1: get("color"), c2: get("color2"), icon: icon_char(&icon),
+        pic: prefs["alertImages"][k].is_object(), sound: prefs["alertSounds"][k].is_object(), own: b.is_none(),
+    }
+}
+
+/// Every alert's tile, in their order, switched on or off as the page has them
+pub fn tiles(prefs: &Value, vals: &Map<String, Value>) -> Vec<Tile> {
+    order(prefs).into_iter().map(|k| {
+        let on = vals.get(&format!("on:{k}")).and_then(|v| v.as_bool()).unwrap_or(!off(prefs, &k));
+        tile_of(prefs, &k, &edits(prefs, &k), on)
+    }).collect()
+}
+
+/// The editor's own settings as a tile's (the page's values: e.color only with Own Colours on)
+pub fn edit_tile(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Tile {
+    let own = vals.get("own").and_then(|v| v.as_bool()) == Some(true);
+    let mut e = Map::new();
+    for key in EDIT_KEYS {
+        if let Some(v) = vals.get(&format!("e.{key}")) { if (key != "color" && key != "color2") || own { e.insert(key.into(), v.clone()); } }
+    }
+    tile_of(prefs, k, &e, !off(prefs, k))
+}
+
 pub fn list_values(prefs: &Value) -> Map<String, Value> {
     order(prefs).into_iter().map(|k| (format!("on:{k}"), json!(!off(prefs, &k)))).collect()
 }
 
 pub fn list_fields(prefs: &Value) -> Vec<Value> {
-    let ks = order(prefs);
-    let mut f = vec![json!({ "key": "", "label": "Which alerts show, and which goes first when several are waiting (the higher, the sooner). Edit for each one's words, look, picture and sound; Test sends it to the widget.", "note": "", "type": "note" })];
-    let n = ks.len();
-    for (i, k) in ks.iter().enumerate() {
-        let mut acts = vec![format!("alEdit:{k}"), format!("alTest:{k}")];
-        let mut labels = vec!["Edit".to_string(), "Test".to_string()];
-        if i > 0 { acts.push(format!("alUp:{k}")); labels.push("\u{2191}".into()); }
-        if i + 1 < n { acts.push(format!("alDown:{k}")); labels.push("\u{2193}".into()); }
-        let note = if builtin(k).is_none() { format!("Your own: set off by type={k}") } else { String::new() };
-        f.push(json!({ "key": format!("on:{k}"), "label": name(prefs, k), "note": note, "type": "row", "actions": acts, "labels": labels }));
-    }
+    let _ = prefs;
+    let mut f = vec![json!({ "key": "", "label": "Click an alert to change its words, picture and sound. Test shows it on stream. When several are waiting, the one further left shows first: move one with its arrows.", "note": "", "type": "note" })];
+    // (each one as a tile: a small picture of the alert itself, its place, its name and switch)
+    f.push(json!({ "key": "alTiles", "label": "", "note": "", "type": "alerttiles" }));
     f.push(json!({ "key": "alNew", "label": "", "note": "One of your own, set off by a web request with its trigger.", "type": "button", "value": "New Alert" }));
     f
 }
@@ -175,6 +222,7 @@ pub fn edit_fields(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Vec<Val
     let button = |key: String, label: &str, press: &str, note: &str| json!({ "key": key, "label": label, "note": note, "type": "button", "value": press });
     let note = |t: &str| json!({ "key": "", "label": t, "note": "", "type": "note" });
     let mut f = Vec::new();
+    f.push(json!({ "key": "alCanvas", "label": "", "note": "", "type": "alertcanvas", "kind": k }));
     match b {
         Some(b) => f.push(field("e.name", "Name", &format!("In Settings. Empty: {}.", b.1), "text")),
         None => {

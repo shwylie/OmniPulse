@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 
 /// The widgets it reaches, beyond the Suite's own (which always share that look): (id, name)
 pub const WIDGETS: [(&str, &str); 9] = [
-    ("np", "Now Playing"), ("alerts", "Alerts"), ("lyrics", "Lyrics"), ("socials", "Social Plug"), ("sponsors", "Sponsor Plug"),
+    ("np", "Now Playing"), ("alerts", "Alerts"), ("lyrics", "Lyrics (WIP)"), ("socials", "Social Plug"), ("sponsors", "Sponsor Plug"),
     ("panels", "Panels"), ("cam", "Webcam Overlay"), ("chat", "Multichat Overlay"), ("vis", "Visualiser"),
 ];
 

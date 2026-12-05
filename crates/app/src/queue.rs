@@ -416,6 +416,27 @@ pub fn move_on(list: Vec<Track>, seen: &mut (std::collections::HashSet<String>, 
     out
 }
 
+/// No tune twice close together (its remixes and other versions count as it): each next is the first in the
+/// list's order whose tune hasn't come up in the last `gap`; tunes heard lately (`recent`) go after the rest.
+/// When nothing else is left, a tune comes up again sooner.
+pub fn space_tunes(list: Vec<Track>, gap: usize, tune: impl Fn(&Track) -> String, recent: &HashSet<String>) -> Vec<Track> {
+    let (late, now): (Vec<(String, Track)>, Vec<(String, Track)>) = list.into_iter().map(|t| (tune(&t), t)).partition(|(k, _)| !k.is_empty() && recent.contains(k));
+    let mut out = Vec::with_capacity(late.len() + now.len());
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for part in [now, late] {
+        let mut rest: std::collections::VecDeque<(String, Track)> = part.into();
+        while !rest.is_empty() {
+            let n = out.len();
+            let ok = |k: &String| k.is_empty() || at.get(k).map_or(true, |&p| n - p > gap);
+            let i = rest.iter().position(|(k, _)| ok(k)).unwrap_or(0);
+            let (k, t) = rest.remove(i).unwrap();
+            if !k.is_empty() { at.insert(k, n); }
+            out.push(t);
+        }
+    }
+    out
+}
+
 /// Shuffling your Library or a playlist (as the web app's spaceRecent): what you've heard within the
 /// time frame comes up by how much of the list it is: 10% of it, once every 10 songs; 50%, once every
 /// 2. The rest play in between, in the order given.
@@ -442,7 +463,8 @@ pub const AUTOPLAY_BATCH: usize = 10;
 
 /// Takes turns between the platforms' lists (each list's own order kept), starting with one other
 /// than `last_plat`. A platform isn't used twice in a row unless it's the only one with anything to
-/// add; at most two per artist; nothing already `taken`; only what `ok` allows.
+/// add; at most two per artist; nothing already `taken` (a key, or "tune:" and a tune_key: no other version of
+/// that tune either), one version of a tune at most; only what `ok` allows.
 pub fn take_turns(mut lists: Vec<(&'static str, Vec<Track>)>, last_plat: &str, taken: &HashSet<String>, ok: impl Fn(&Track) -> bool) -> Vec<Track> {
     lists.retain(|(_, l)| !l.is_empty());
     let several = lists.len() > 1;
@@ -462,7 +484,9 @@ pub fn take_turns(mut lists: Vec<(&'static str, Vec<Track>)>, last_plat: &str, t
                     None => break None,
                     Some(t) => {
                         let a = t.artist.to_lowercase();
-                        if !taken.contains(&t.key) && per_artist.get(&a).copied().unwrap_or(0) < 2 && ok(&t) {
+                        // (nor a version of a tune that's in it, or just was: "tune:" and its tune_key)
+                        let tune = crate::track::tune_key(&t);
+                        if !taken.contains(&t.key) && (tune.is_empty() || !taken.contains(&format!("tune:{tune}"))) && per_artist.get(&a).copied().unwrap_or(0) < 2 && ok(&t) {
                             break Some(t);
                         }
                     }
@@ -478,6 +502,8 @@ pub fn take_turns(mut lists: Vec<(&'static str, Vec<Track>)>, last_plat: &str, t
                 }
                 Some(t) => {
                     taken.insert(t.key.clone());
+                    let tune = crate::track::tune_key(&t);
+                    if !tune.is_empty() { taken.insert(format!("tune:{tune}")); }
                     *per_artist.entry(t.artist.to_lowercase()).or_insert(0) += 1;
                     out.push(t);
                     k += 1;
@@ -590,6 +616,43 @@ mod tests {
         let list = vec![t("a0", "x", true), t("b0", "y", false), t("b1", "y", false), t("b2", "y", false), t("a1", "x", true), t("a2", "x", true)];
         let out = spread_platforms_in_groups(list, |x| if x.key == "a1" || x.key == "a2" { 1 } else { 0 });
         assert_eq!(out.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["b0", "a0", "b1", "b2", "a1", "a2"]);
+    }
+
+    #[test]
+    fn remixes_of_one_tune_are_spaced_out() {
+        let mk = |key: &str, title: &str, artist: &str| { let mut x = t(key, artist, true); x.title = title.into(); x };
+        let k = |x: &Track| crate::track::tune_key(x);
+        // (versions of one tune, whoever put them up, share its key; another tune doesn't)
+        let a = k(&mk("1", "Pendulum - The Island (Dirtyphonics Remix)", "Dirtyphonics"));
+        assert_eq!(a, "the island");
+        assert_eq!(k(&mk("2", "The Island (Wilkinson Remix)", "Pendulum")), a);
+        assert_eq!(k(&mk("3", "The Island - Pt. 1 [VIP]", "Pendulum")), "pt 1");
+        assert_eq!(k(&mk("4", "The Island Feat. Someone", "Pendulum")), a);
+        assert_eq!(k(&mk("5", "Pendulum - The Island Dirtyphonics Remix", "x")), a);
+        assert_ne!(k(&mk("6", "Intro", "A")), k(&mk("7", "Intro", "B")));
+        // (seven of them in a row: each at least `gap` apart while there's other music to put between)
+        let mut list: Vec<Track> = (0..7).map(|i| mk(&format!("r{i}"), &format!("The Island (Remix {i})"), "x")).collect();
+        list.extend((0..30).map(|i| mk(&format!("o{i}"), &format!("Other Song {i}"), "y")));
+        let out = space_tunes(list, 5, k, &HashSet::new());
+        assert_eq!(out.len(), 37);
+        let at: Vec<usize> = out.iter().enumerate().filter(|(_, x)| x.key.starts_with('r')).map(|(i, _)| i).collect();
+        assert!(at.windows(2).all(|w| w[1] - w[0] > 5), "{at:?}");
+        assert_eq!(out[0].key, "r0");
+        // (one heard lately: after the rest)
+        let list = vec![mk("a", "The Island (A Remix)", "x"), mk("b", "Other", "y"), mk("c", "Another Song", "y")];
+        let out = space_tunes(list, 5, k, &HashSet::from(["the island".to_string()]));
+        assert_eq!(out.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn autoplay_takes_one_version_of_a_tune() {
+        let mk = |key: &str, title: &str, artist: &str| { let mut x = t(key, artist, true); x.title = title.into(); x };
+        let sc = vec![mk("a", "The Island (A Remix)", "A"), mk("b", "The Island (B Remix)", "B"), mk("c", "Watercolour", "P")];
+        let out = take_turns(vec![("soundcloud", sc.clone())], "", &HashSet::new(), |_| true);
+        assert_eq!(out.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        // (one in the queue already, or heard just now: none of its versions)
+        let out = take_turns(vec![("soundcloud", sc)], "", &HashSet::from(["tune:the island".to_string()]), |_| true);
+        assert_eq!(out.iter().map(|x| x.key.as_str()).collect::<Vec<_>>(), ["c"]);
     }
 
     #[test]

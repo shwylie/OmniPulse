@@ -54,6 +54,12 @@ fn defaults(page: &str) -> Map<String, Value> {
             "hlKey": "", "hlKeyAll": "", "hlSound": false, "hlTone": "chime", "hlVol": "0.6", "hlDevice": "" });
         if let Some(o) = more.as_object() { for (k, x) in o { m.insert(k.clone(), x.clone()); } }
     }
+    // (the Multichat Overlay's look over every theme)
+    if page == "multichat" {
+        let more = json!({ "accent": "platform", "accentc": "#a970ff", "ncol": "user", "nsize": "normal", "upper": false, "bpos": "before", "bsize": "normal",
+            "font": "theme", "corner": "theme", "width": "full", "space": "normal", "outline": false, "time": false, "tspeed": "normal" });
+        if let Some(o) = more.as_object() { for (k, x) in o { m.insert(k.clone(), x.clone()); } }
+    }
     m
 }
 
@@ -137,6 +143,7 @@ pub fn cue_volume(set: &Map<String, Value>) -> f32 {
 fn typed(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "text" }) }
 fn press(key: &str, label: &str, says: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "button", "value": says }) }
 fn tog(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "toggle" }) }
+fn color(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "color" }) }
 fn note(t: &str) -> Value { json!({ "key": "", "label": t, "note": "", "type": "note" }) }
 fn info(label: &str, value: &str, n: &str) -> Value { json!({ "key": "", "label": label, "note": n, "type": "info", "value": value, "copy": value }) }
 fn sel(key: &str, label: &str, n: &str, opts: &[(Value, &str)]) -> Value {
@@ -340,9 +347,21 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 note("In Your Streaming Software"),
                 info("Address", &format!("{base}/chat"), "Add it as a Browser source. Changes here show there within a few seconds. For another with its own settings, add /2 to the end of the address, then change those in your streaming software: right-click it, choose Interact, and click its gear."),
                 note("How It Looks"),
-                sel("style", "Theme", "The preview above shows it with made-up chat.", &[(json!("plain"), "Plain"), (json!("bubbles"), "Bubbles"), (json!("glass"), "Glass"), (json!("neon"), "Neon"), (json!("cards"), "Cards"), (json!("terminal"), "Terminal"), (json!("comic"), "Comic"), (json!("minimal"), "Minimal"), (json!("edge"), "Edge Light"), (json!("y2k"), "Y2K Window"), (json!("pastel"), "Pastel"), (json!("pixel"), "Pixel"), (json!("ribbon"), "Ribbon")]),
+                sel("style", "Theme", "The preview shows it with made-up chat.", &[(json!("plain"), "Plain"), (json!("bubbles"), "Bubbles"), (json!("glass"), "Glass"), (json!("neon"), "Neon"), (json!("cards"), "Cards"), (json!("terminal"), "Terminal"), (json!("comic"), "Comic"), (json!("minimal"), "Minimal"), (json!("edge"), "Edge Light"), (json!("y2k"), "Y2K Window"), (json!("pastel"), "Pastel"), (json!("pixel"), "Pixel"), (json!("ribbon"), "Ribbon"), (json!("tab"), "Tab"), (json!("outline"), "Outline"), (json!("gradient"), "Gradient"), (json!("sticky"), "Sticky Notes"), (json!("messenger"), "Messenger"), (json!("glitch"), "Glitch"), (json!("luxe"), "Luxe")]),
                 sel("name", "Names", "", &[(json!("beside"), "Beside the Message"), (json!("above"), "Above It")]),
+                sel("accent", "Accent Colour", "The colour of the theme's edges, lines and bubbles.", &[(json!("platform"), "The Platform's (Twitch Purple, Kick Green)"), (json!("user"), "Each Chatter's Own"), (json!("theme"), "Your App Theme's"), (json!("custom"), "A Colour You Pick")]),
             ];
+            if vals.get("accent").and_then(|v| v.as_str()) == Some("custom") { f.push(color("accentc", "Your Accent Colour", "")); }
+            f.extend([
+                sel("ncol", "Name Colour", "", &[(json!("user"), "Each Chatter's Own"), (json!("accent"), "The Accent Colour"), (json!("white"), "White")]),
+                sel("nsize", "Name Size", "", &[(json!("small"), "Small"), (json!("normal"), "Normal"), (json!("large"), "Large")]),
+                tog("upper", "Names in Capitals", ""),
+                sel("font", "Font", "The Theme's keeps each theme's own.", &[(json!("theme"), "The Theme's"), (json!("segoe"), "Clean"), (json!("condensed"), "Condensed"), (json!("rounded"), "Friendly"), (json!("mono"), "Typewriter"), (json!("serif"), "Serif"), (json!("hand"), "Handwritten"), (json!("heavy"), "Heavy")]),
+                sel("corner", "Corners", "", &[(json!("theme"), "The Theme's"), (json!("square"), "Square"), (json!("soft"), "Slightly Round"), (json!("round"), "Round"), (json!("pill"), "Pill")]),
+                sel("width", "Width", "As Wide as the Words keeps short messages short.", &[(json!("full"), "Full Width"), (json!("fit"), "As Wide as the Words"), (json!("half"), "At Most Half")]),
+                sel("space", "Space Between Messages", "", &[(json!("tight"), "Tight"), (json!("normal"), "Normal"), (json!("roomy"), "Roomy")]),
+                tog("outline", "Letter Outline", "A thin black line round the letters, easier to read over a bright game."),
+            ]);
             // (Ribbon's own: its colours, its corner icon, its effects)
             if vals.get("style").and_then(|v| v.as_str()) == Some("ribbon") {
                 f.extend([
@@ -354,12 +373,18 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 ]);
             }
             f.extend([
-                sel("flow", "Layout", "In a Row shows them side by side, like a ticker along the top or bottom of your stream.", &[(json!("stack"), "Stacked"), (json!("row"), "In a Row")]),
+                sel("flow", "Layout", "In a Row puts them side by side, sliding along as new ones come in. Scrolling Ticker moves them right to left all the time, like a news ticker along the top or bottom of your stream.", &[(json!("stack"), "Stacked"), (json!("row"), "In a Row"), (json!("ticker"), "Scrolling Ticker")]),
                 sel("anim", "How Messages Come In", "", &[(json!("rise"), "Rise"), (json!("slide"), "Slide"), (json!("pop"), "Pop"), (json!("fade"), "Fade"), (json!("none"), "No Animation")]),
                 sel("out", "How Messages Go Out", "When they fade after a while, or there are too many.", &[(json!("fade"), "Fade"), (json!("slide"), "Slide"), (json!("shrink"), "Shrink"), (json!("none"), "No Animation")]),
                 sel("speed", "Animation Speed", "", &[(json!("slow"), "Slow"), (json!("normal"), "Normal"), (json!("fast"), "Fast")]),
                 sel("size", "Text Size", "", &[(json!(16), "Small"), (json!(20), "Normal"), (json!(26), "Large"), (json!(34), "Huge")]),
             ]);
+            // (the Scrolling Ticker's speed, after its Layout)
+            if vals.get("flow").and_then(|v| v.as_str()) == Some("ticker") {
+                if let Some(at) = f.iter().position(|x| x["key"] == "flow") {
+                    f.insert(at + 1, sel("tspeed", "Ticker Speed", "It speeds up by itself when chat's busy, so nobody waits long to be seen. Fade After isn't used: messages leave by scrolling off.", &[(json!("slow"), "Slow"), (json!("normal"), "Normal"), (json!("fast"), "Fast")]));
+                }
+            }
             // (only Plain has a background of your choosing: the others bring their own)
             if plain { f.push(sel("bg", "Background", "Behind each message. None lets your stream show through.", &[(json!("0"), "None"), (json!("0.35"), "Faint"), (json!("0.6"), "Half"), (json!("0.85"), "Solid")])); }
             f.extend([
@@ -369,6 +394,9 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 note("What It Shows"),
                 sel("from", "Chat From", "", &[(json!("all"), "Every Platform"), (json!("twitch"), "Twitch"), (json!("kick"), "Kick"), (json!("youtube"), "YouTube"), (json!("tiktok"), "TikTok")]),
                 tog("badges", "Badges", "Subscriber, moderator and VIP badges next to names."),
+                sel("bpos", "Badges Go", "", &[(json!("before"), "Before the Name"), (json!("after"), "After the Name")]),
+                sel("bsize", "Badge Size", "", &[(json!("small"), "Small"), (json!("normal"), "Normal"), (json!("large"), "Large")]),
+                tog("time", "Times", "The time each message was sent, before the name."),
                 tog("marks", "Platform Marks", "A small Twitch or Kick mark before each name."),
                 tog("events", "Follows, Subs and Raids", "Shown in with chat, as cards of their own: follows, subs, gifts, cheers, Kicks, donations and raids."),
                 tog("first", "First-Time Chatters Stand Out", "A NEW tag and a glow on someone's first message in your channel, so you can say hello. Twitch tells OmniPulse who they are."),
