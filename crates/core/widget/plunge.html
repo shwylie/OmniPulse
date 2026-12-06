@@ -1,0 +1,410 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Plunge It!</title>
+<!--
+  Plunge It!: a Chat Games round. A toilet, a clog, a plunger. Each plunge comes every 5 seconds, and its force is
+  how much chat said in those 5 seconds, against how much chat usually says. The screen asks for GENTLE, STEADY or
+  HARD, one plunge ahead (stream delay). Get it right and the clog moves; too hard when it wanted gentle and it
+  SPLASHES. Three splashes floods the bathroom. Clear the clog before time runs out and everyone who plunged wins.
+  Started by Chat Games (/play/state.json?g=plunge); the copy that runs it sends its state to /play/live; the
+  others show that. 1920 x 1080, or 1080 x 1920 (?tall=1, or a source taller than it is wide). ?look=<c1>,<c2>
+  (hex) is the Chat Games stage's colours. ?preview=1 plays with made-up chat.
+-->
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;transition:opacity .6s}
+body.idle canvas{opacity:0}
+</style></head>
+<body class="idle">
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+"use strict";
+const GAME = "plunge";
+const $ = (id) => document.getElementById(id);
+const cv = $("c"), ctx = cv.getContext("2d");
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const Q = new URLSearchParams(location.search);
+const PREVIEW = Q.get("preview") === "1";
+// (the screen: 1920 x 1080, or the portrait version's 1080 x 1920)
+const tallNow = () => Q.get("tall") === "1" || (Q.get("tall") !== "0" && innerHeight > innerWidth * 1.2);
+let TALL = false, W = 1920, H = 1080;
+function size() { TALL = tallNow(); W = TALL ? 1080 : 1920; H = TALL ? 1920 : 1080; cv.width = W; cv.height = H; }
+addEventListener("resize", size); size();
+const font = (w, px) => w + " " + px + "px 'Segoe UI', system-ui, sans-serif";
+const hexOk = (v, d) => (/^#[0-9a-f]{6}$/i.test(String(v || "")) ? v : d);
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return "rgba(" + (n >> 16) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")"; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function srand(n) { let s = (n * 9301 + 49297) % 233280; return () => (s = (s * 9301 + 49297) % 233280) / 233280; }
+function fit(t, w) { t = String(t); if (ctx.measureText(t).width <= w) return t; while (t.length > 1 && ctx.measureText(t + "…").width > w) t = t.slice(0, -1); return t + "…"; }
+
+// ---------------- the look: the Chat Games stage's colours, or your Suite's ----------------
+const LOOK = /^[0-9a-f]{6},[0-9a-f]{6}$/i.test(Q.get("look") || "") ? Q.get("look").split(",").map((c) => "#" + c) : null;
+let C1 = LOOK ? LOOK[0] : "#5fd4ff", C2 = LOOK ? LOOK[1] : "#ff5fa2", TITLE = "Plunge It!", OPT = {}, OFF = false;
+async function nowPoll() {
+  try {
+    const s = await (await fetch("/now.json" + (PREVIEW ? "?preview=1" : ""), { cache: "no-store" })).json();
+    const su = s.suite || {}, g = su.games || {};
+    OFF = !PREVIEW && Array.isArray(su.off) && su.off.includes("games");
+    OPT = (g.play && g.play[GAME]) || {};
+    if (g.titles && g.titles[GAME]) TITLE = String(g.titles[GAME]);
+    if (!LOOK && su.colors && su.colors.c1) { C1 = hexOk(su.colors.c1, C1); C2 = hexOk(su.colors.c2, C2); }
+    if (OFF && G.state !== "idle" && role === "host") stop();
+  } catch (e) {}
+  setTimeout(nowPoll, PREVIEW ? 1000 : 2000);
+}
+
+// ---------------- the game ----------------
+const WIN = 5, LIMIT = 180;
+const CLOGS = {
+  hair: { name: "The Hairball", level: "Easy", hp: 80 },
+  toy: { name: "The Mystery Toy", level: "Normal", hp: 120 },
+  evil: { name: "The Ancient Evil", level: "Hard", hp: 160, fights: true },
+};
+const BANDS = {
+  gentle: { name: "GENTLE", hint: "Only a few messages", col: "#7fd8ff" },
+  steady: { name: "STEADY", hint: "Chat like normal", col: "#8dff8a" },
+  hard: { name: "HARD", hint: "Spam the chat!", col: "#ff6a6a" },
+};
+const ORDER = ["gentle", "steady", "hard"];
+// (how hard a plunge was: chat's messages in its 5 seconds against what chat usually says)
+const zone = (r) => (r <= 0 ? "none" : r <= 0.6 ? "gentle" : r <= 1.4 ? "steady" : "hard");
+function fresh(state) { return { id: "", state, t: 0, clog: "hair", hp: 60, max: 60, water: 0, win: 0, winAt: 0, want: "steady", next: "steady", count: 0, base: 4, plunges: [], players: {}, banner: null, result: "", overAt: 0, n: 0, jig: 0 }; }
+let G = fresh("idle");
+// (the host's own, not sent: who's said how much in this plunge's 5 seconds)
+let per = new Map(), inWin = new Set();
+function pickBand(prev, prev2) {
+  let b;
+  do { const r = Math.random(); b = r < 0.3 ? "gentle" : r < 0.7 ? "steady" : "hard"; } while (b === prev && b === prev2);
+  return b;
+}
+function start() {
+  const want = String(OPT.clog || "random");
+  const clog = CLOGS[want] ? want : ["hair", "toy", "evil"][Math.floor(Math.random() * 3)];
+  G = fresh("play");
+  G.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  G.clog = clog; G.hp = G.max = CLOGS[clog].hp;
+  // (the first plunge asks for STEADY, so chat finds its feet)
+  G.want = "steady"; G.next = pickBand("steady", "");
+  G.winAt = 4; G.banner = { text: TITLE + ": " + CLOGS[clog].name, at: 0 };
+  per = new Map(); inWin = new Set();
+  tell("start", {});
+}
+function stop() { if (G.state === "play") tell("stopped", {}); G = fresh("idle"); }
+function heard(key, user, login, platform, text) {
+  if (G.state !== "play" || G.t < G.winAt - WIN) return;
+  // (each viewer counts for 2 messages a plunge at most, so one spammer can't make it HARD alone)
+  const n = per.get(key) || 0;
+  if (!G.players[key]) G.players[key] = { user, login, platform, hits: 0 };
+  if (n >= 2) return;
+  per.set(key, n + 1); inWin.add(key);
+  G.count++; G.jig++;
+}
+function plunge() {
+  const r = G.count / Math.max(2, G.base), got = zone(r), want = G.want;
+  const wi = ORDER.indexOf(want), gi = ORDER.indexOf(got);
+  let result = "none", dmg = 0;
+  if (got === "none") result = "none";
+  else if (got === want) { result = "hit"; dmg = 14 + Math.floor(Math.random() * 7); }
+  else if (Math.abs(wi - gi) === 1) { result = "near"; dmg = 5; }
+  else if (want === "gentle") result = "splash";
+  else result = "weak";
+  if (result === "hit") for (const k of inWin) if (G.players[k]) G.players[k].hits++;
+  if (result === "splash") { G.water++; G.hp = Math.min(G.max, G.hp + 4); }
+  G.hp = Math.max(0, G.hp - dmg);
+  G.n++;
+  G.plunges.push({ n: G.n, at: G.t, r: Math.round(r * 100) / 100, want, got, result, dmg });
+  // (the Ancient Evil fights back, every fourth plunge)
+  if (CLOGS[G.clog].fights && G.n % 4 === 0 && G.hp > 0) { G.hp = Math.min(G.max, G.hp + 8); G.plunges.push({ n: ++G.n, at: G.t + 0.8, result: "fight", dmg: 8 }); }
+  while (G.plunges.length > 8) G.plunges.shift();
+  // (what chat usually says: a running average, never under 2)
+  G.base = Math.max(2, G.base * 0.7 + G.count * 0.3);
+  G.count = 0; per = new Map(); inWin = new Set();
+  G.want = G.next; G.next = pickBand(G.want, want);
+  if (G.hp <= 0) return over(true, "Clog cleared!");
+  if (G.water >= 3) return over(false, "Flooded!");
+}
+function over(won, text) {
+  G.state = "over"; G.overAt = G.t; G.result = won ? "won" : "lost"; G.banner = { text, at: G.t };
+  const list = Object.values(G.players);
+  const top = list.filter((p) => p.hits > 0).sort((a, b) => b.hits - a.hits)[0];
+  tell("over", { won, winner: won && top ? top.user : "", text, players: won ? list.filter((p) => p.hits > 0).map((p) => ({ user: p.user, login: p.login })) : [], clog: CLOGS[G.clog].name });
+}
+function step(dt) {
+  if (G.state === "idle") { if (PREVIEW && (previewWait += dt) > 2.5) { previewWait = 0; start(); } return; }
+  G.t += dt;
+  if (G.state === "over") { if (G.t - G.overAt > 9) { G = fresh("idle"); } return; }
+  if (PREVIEW) fakeChat(dt);
+  if (G.t >= G.winAt) { G.winAt += WIN; plunge(); }
+  if (G.state === "play" && G.t >= LIMIT) over(false, "Out of time!");
+}
+let previewWait = 0;
+
+// ---------------- the preview's made-up chat: it mostly does as it's asked ----------------
+const FAKE = ["PixelPanda", "Moth_Lamp", "CaptainCrunch", "SirLurksALot", "ZippyBadger", "NoodleKing", "LadyLag", "Bean_Machine", "HyperTaco", "GlitchGoblin"];
+let fakeAt = 0, fakeWant = 0;
+function fakeChat(dt) {
+  if (G.t - fakeAt > WIN || fakeWant === 0) {
+    fakeAt = G.t;
+    const want = Math.random() < 0.2 ? ORDER[Math.floor(Math.random() * 3)] : G.want;
+    fakeWant = { gentle: 1 + Math.random() * 2, steady: 4 + Math.random() * 3, hard: 9 + Math.random() * 6 }[want];
+  }
+  if (Math.random() < (fakeWant / WIN) * dt) { const u = FAKE[Math.floor(Math.random() * FAKE.length)]; heard("x:" + u, u, u.toLowerCase(), "twitch", "plunge"); }
+}
+
+// ---------------- telling OmniPulse: the round's start and end (never from the preview) ----------------
+function tell(ev, more) {
+  if (PREVIEW || role !== "host") return;
+  fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ do: GAME, ev, id: G.id }, more)) }).catch(() => {});
+}
+
+// ---------------- chat ----------------
+let chatAfter = null;
+async function chatPoll() {
+  try {
+    const j = await (await fetch("/dock/chat.json?after=" + (chatAfter === null ? "999999999999" : chatAfter), { cache: "no-store" })).json();
+    const last = +j.last || 0;
+    if (chatAfter === null || last < chatAfter) chatAfter = last;
+    else for (const m of j.items || []) {
+      chatAfter = Math.max(chatAfter, +m.n || 0);
+      if (role !== "host" || m.notice || m.gone || m.self || OFF) continue;
+      const login = String(m.login || m.user || "").toLowerCase();
+      if (login) heard((m.platform || "twitch") + ":" + login, String(m.user || login).slice(0, 24), login, m.platform || "twitch", String(m.text || ""));
+    }
+  } catch (e) {}
+  setTimeout(chatPoll, 250);
+}
+
+// ---------------- one game everywhere: the copy that runs it, and the copies that show it ----------------
+const ME = Math.random().toString(36).slice(2, 10);
+let role = PREVIEW ? "preview" : "wait", pokes = null, lastSnap = null, frameAt = performance.now(), recvAt = 0;
+const stalled = () => document.hidden || performance.now() - frameAt > 1200;
+async function syncLoop() {
+  let wait = 100;
+  try {
+    if (role === "host" && stalled()) role = "follow";
+    if (role === "host") {
+      const j = await (await fetch("/play/live", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ g: GAME, id: ME, snap: G }) })).json();
+      if (!j.host) role = "follow"; else lastSnap = JSON.parse(JSON.stringify(G));
+    } else if (role !== "preview") {
+      const j = await (await fetch("/play/state.json?g=" + GAME + "&snap=1", { cache: "no-store" })).json();
+      const alive = j.host && j.host !== ME && j.age < 2500;
+      if (alive) { role = "follow"; if (j.snap && j.snap.state) { G = j.snap; recvAt = performance.now(); lastSnap = j.snap; } }
+      else if (stalled()) wait = 500;
+      else { if (lastSnap && lastSnap.state !== "idle") G = lastSnap; role = "host"; wait = 0; }
+    }
+  } catch (e) { wait = 500; }
+  setTimeout(syncLoop, wait);
+}
+// (Chat Games' start and stop; a copy opened just after a round started (the stage's frame) joins it)
+async function pokePoll() {
+  try {
+    if (role === "host") {
+      const j = await (await fetch("/play/state.json?g=" + GAME, { cache: "no-store" })).json();
+      if (!pokes && j.roundAge < 5000 && G.state === "idle" && !OFF) start();
+      if (pokes) {
+        if (j.round !== pokes.round && !OFF) start();
+        if (j.stop !== pokes.stop && G.state !== "idle") stop();
+      }
+      pokes = { round: j.round, stop: j.stop };
+    }
+  } catch (e) {}
+  setTimeout(pokePoll, 400);
+}
+
+// ---------------- drawing ----------------
+// (the time now: a copy that shows the game runs its clock on from the last it heard)
+const tNow = () => G.t + (role === "follow" && G.state === "play" ? Math.min(0.4, (performance.now() - recvAt) / 1000) : 0);
+function draw() {
+  const t = tNow();
+  ctx.clearRect(0, 0, W, H);
+  document.body.classList.toggle("idle", G.state === "idle" && !PREVIEW);
+  if (G.state === "idle") { if (PREVIEW) { ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(800, 40); ctx.textAlign = "center"; ctx.fillText("A new game starts in a moment…", W / 2, H / 2); } return; }
+  // (the scene: the bathroom, fitted to its part of the screen; the panel beside it, or under it)
+  const S = TALL ? [40, 120, 1000, 1060] : [80, 60, 1080, 960];
+  const P = TALL ? [40, 1210, 1000, 670] : [1220, 40, 640, 1000];
+  const k = Math.min(S[2] / 900, S[3] / 960);
+  ctx.save(); ctx.translate(S[0] + (S[2] - 900 * k) / 2, S[1] + (S[3] - 960 * k) / 2); ctx.scale(k, k); scene(t); ctx.restore();
+  panel(P, t);
+  banner(t);
+}
+// (the last plunge's moment, for the plunger and the splash)
+function lastPlunge(t) { for (let i = G.plunges.length - 1; i >= 0; i--) if (G.plunges[i].at <= t && G.plunges[i].result !== "fight") return G.plunges[i]; return null; }
+function scene(t) {
+  // (the wall: tiles in the colours; the floor; a puddle as big as the splashes)
+  rr(0, 0, 900, 960, 40); ctx.save(); ctx.clip();
+  const wall = ctx.createLinearGradient(0, 0, 0, 860); wall.addColorStop(0, rgba(C1, 0.22)); wall.addColorStop(1, rgba(C2, 0.16));
+  ctx.fillStyle = "#0e0c1c"; ctx.fillRect(0, 0, 900, 960); ctx.fillStyle = wall; ctx.fillRect(0, 0, 900, 860);
+  ctx.strokeStyle = "rgba(255,255,255,.07)"; ctx.lineWidth = 3;
+  for (let x = 0; x <= 900; x += 75) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 860); ctx.stroke(); }
+  for (let y = 0; y <= 860; y += 75) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(900, y); ctx.stroke(); }
+  ctx.fillStyle = "#26223a"; ctx.fillRect(0, 860, 900, 100);
+  // (under the floor, cut away: the pipe, and the clog in it, moved along as it's beaten)
+  ctx.fillStyle = "#3a3550"; rr(430, 872, 470, 76, 38); ctx.fill();
+  ctx.fillStyle = "#1a1728"; rr(440, 882, 460, 56, 28); ctx.fill();
+  const done = G.state === "over" && G.result === "won", gone = done ? clamp((t - G.overAt) / 1.5, 0, 1) : 0;
+  const prog = 1 - G.hp / G.max, cx = 520 + prog * 240 + gone * 300, cs = 0.45 + 0.55 * (G.hp / G.max);
+  const fight = G.plunges.find((p) => p.result === "fight" && t - p.at >= 0 && t - p.at < 1);
+  clog(cx - (fight ? Math.sin((t - fight.at) * 30) * 10 : 0), 910, cs * (fight ? 1.15 : 1), t);
+  // (the puddle)
+  if (G.water > 0) { ctx.fillStyle = "rgba(120,200,255,.35)"; ctx.beginPath(); ctx.ellipse(450, 866, 120 + G.water * 110, 14 + G.water * 4, 0, 0, Math.PI * 2); ctx.fill(); }
+  ctx.restore();
+  // (the toilet)
+  const white = ctx.createLinearGradient(250, 0, 650, 0); white.addColorStop(0, "#d9dbe6"); white.addColorStop(0.45, "#ffffff"); white.addColorStop(1, "#c4c7d6");
+  ctx.fillStyle = white; rr(320, 110, 260, 230, 26); ctx.fill();
+  ctx.fillStyle = "#b9bccb"; rr(560, 150, 40, 18, 9); ctx.fill();
+  ctx.fillStyle = white; ctx.beginPath(); ctx.moveTo(360, 640); ctx.lineTo(540, 640); ctx.lineTo(560, 860); ctx.lineTo(340, 860); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(240, 400); ctx.bezierCurveTo(250, 560, 330, 650, 450, 650); ctx.bezierCurveTo(570, 650, 650, 560, 660, 400); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#eef0f6"; ctx.beginPath(); ctx.ellipse(450, 400, 212, 58, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#8f93a8"; ctx.beginPath(); ctx.ellipse(450, 404, 178, 42, 0, 0, Math.PI * 2); ctx.fill();
+  // (the water: murky while it's clogged, a swirl when it's cleared)
+  const murk = G.hp / G.max;
+  ctx.fillStyle = "rgba(" + Math.round(90 + 60 * murk) + "," + Math.round(160 - 40 * murk) + "," + Math.round(220 - 120 * murk) + ",.95)";
+  ctx.beginPath(); ctx.ellipse(450, 410, 165, 34, 0, 0, Math.PI * 2); ctx.fill();
+  if (done) { ctx.strokeStyle = "rgba(255,255,255,.7)"; ctx.lineWidth = 5; for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.ellipse(450, 410, 140 - i * 40, 28 - i * 8, 0, t * 6 + i, t * 6 + i + 4); ctx.stroke(); } }
+  // (the plunger: it bobs with chat's messages; each plunge, up, then down as hard as it was)
+  const lp = lastPlunge(t), since = lp ? t - lp.at : 9;
+  let lift = Math.sin(G.jig * 0.9) * 4, squash = 0;
+  if (since < 1.2 && !done) {
+    const depth = clamp(lp.r || 0, 0, 2.2) * 40;
+    if (since < 0.3) lift = -70 * (since / 0.3);
+    else if (since < 0.5) { const a = (since - 0.3) / 0.2; lift = -70 + (70 + depth) * a; squash = a * clamp(lp.r || 0, 0, 2.2) * 0.25; }
+    else { const a = (since - 0.5) / 0.7; lift = depth * (1 - a); squash = (1 - a) * clamp(lp.r || 0, 0, 2.2) * 0.25; }
+  }
+  if (done) lift = -260 * clamp((t - G.overAt) / 0.8, 0, 1);
+  const py = 405 + lift;
+  ctx.fillStyle = "#b07a45"; rr(438, py - 360, 24, 330, 10); ctx.fill();
+  ctx.fillStyle = "#8a5a2e"; rr(438, py - 360, 8, 330, 4); ctx.fill();
+  ctx.fillStyle = "#d8344a"; ctx.beginPath(); ctx.ellipse(450, py - 10, 80 * (1 + squash), 46 * (1 - squash * 0.6), 0, Math.PI, 0); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#a81f33"; ctx.beginPath(); ctx.ellipse(450, py - 10, 80 * (1 + squash), 10, 0, 0, Math.PI * 2); ctx.fill();
+  // (the splash: drops thrown up and out, the same in every copy)
+  if (lp && (lp.result === "splash" || lp.got === "hard") && since < 1.6) {
+    const rnd = srand(lp.n * 7 + 3), many = lp.result === "splash" ? 40 : 14;
+    ctx.fillStyle = "rgba(150,210,255,.9)";
+    for (let i = 0; i < many; i++) {
+      const a = -Math.PI / 2 + (rnd() - 0.5) * 2.4, v = 300 + rnd() * (lp.result === "splash" ? 700 : 350), s = Math.max(0, since - 0.45);
+      const x = 450 + Math.cos(a) * v * s, y = 400 + Math.sin(a) * v * s + 900 * s * s;
+      if (s > 0 && y < 870) { ctx.beginPath(); ctx.arc(x, y, 5 + rnd() * 7, 0, Math.PI * 2); ctx.fill(); }
+    }
+  }
+}
+// (the clog, by its kind)
+function clog(x, y, s, t) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  if (G.clog === "hair") {
+    ctx.fillStyle = "#6b4a2b"; ctx.beginPath(); ctx.arc(0, 0, 34, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#9b7046"; ctx.lineWidth = 3; const r = srand(5);
+    for (let i = 0; i < 40; i++) { const a = r() * Math.PI * 2, l = 28 + r() * 20; ctx.beginPath(); ctx.moveTo(Math.cos(a) * 10, Math.sin(a) * 10); ctx.quadraticCurveTo(Math.cos(a + 0.6) * l, Math.sin(a + 0.6) * l, Math.cos(a) * l, Math.sin(a) * l); ctx.stroke(); }
+  } else if (G.clog === "toy") {
+    ctx.fillStyle = "#ffd23f"; ctx.beginPath(); ctx.ellipse(0, 6, 36, 24, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(22, -18, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ff8a1f"; ctx.beginPath(); ctx.moveTo(36, -20); ctx.lineTo(54, -14); ctx.lineTo(36, -10); ctx.fill();
+    ctx.fillStyle = "#111"; ctx.beginPath(); ctx.arc(26, -22, 3.5, 0, Math.PI * 2); ctx.fill();
+  } else {
+    ctx.fillStyle = "#5b2a86"; ctx.beginPath();
+    for (let i = 0; i <= 24; i++) { const a = (i / 24) * Math.PI * 2, r = 34 + Math.sin(a * 5 + t * 3) * 6; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); }
+    ctx.fill();
+    ctx.strokeStyle = "#7d3db8"; ctx.lineWidth = 7; ctx.lineCap = "round";
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(-20 + i * 20, 26); ctx.quadraticCurveTo(-30 + i * 20 + Math.sin(t * 4 + i) * 12, 50, -14 + i * 20, 64); ctx.stroke(); }
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(-12, -6, 9, 0, Math.PI * 2); ctx.arc(14, -6, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#ff2d55"; ctx.beginPath(); ctx.arc(-10, -5, 4, 0, Math.PI * 2); ctx.arc(16, -5, 4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+function box(x, y, w, h) { ctx.fillStyle = "rgba(10,8,24,.84)"; rr(x, y, w, h, 20); ctx.fill(); ctx.strokeStyle = rgba(C1, 0.55); ctx.lineWidth = 2; ctx.stroke(); }
+function panel([px, py, pw, ph], t) {
+  const cols = TALL ? 2 : 1, gap = 16, cw = (pw - gap * (cols - 1)) / cols;
+  const blocks = [blockTitle, blockNow, blockForce, blockClog, blockLog, blockTop];
+  // (the blocks, top to bottom; in the portrait version, in two columns)
+  const split = TALL ? 3 : blocks.length;
+  let x = px, y = py;
+  blocks.forEach((b, i) => {
+    if (i === split) { x += cw + gap; y = py; }
+    y += b(x, y, cw, t) + gap;
+  });
+}
+function label(x, y, text) { ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(700, 20); ctx.textAlign = "left"; ctx.fillText(text, x, y); }
+function blockTitle(x, y, w) {
+  box(x, y, w, 110);
+  const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, C1); g.addColorStop(1, C2);
+  ctx.fillStyle = g; ctx.font = font(900, 44); ctx.textAlign = "left"; ctx.fillText(fit(TITLE.toUpperCase(), w - 50), x + 26, y + 56);
+  const c = CLOGS[G.clog];
+  ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = font(600, 22); ctx.fillText(c.name + " · " + c.level, x + 26, y + 90);
+  return 110;
+}
+function blockNow(x, y, w, t) {
+  const h = 230; box(x, y, w, h);
+  const b = BANDS[G.want], left = clamp((G.winAt - t) / WIN, 0, 1);
+  label(x + 26, y + 38, "THIS PLUNGE");
+  ctx.fillStyle = b.col; ctx.font = font(900, 70); ctx.shadowColor = b.col; ctx.shadowBlur = 24; ctx.fillText(b.name, x + 26, y + 110); ctx.shadowBlur = 0;
+  ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText(b.hint, x + 26, y + 148);
+  ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 166, w - 52, 12, 6); ctx.fill();
+  ctx.fillStyle = b.col; rr(x + 26, y + 166, (w - 52) * left, 12, 6); ctx.fill();
+  const n = BANDS[G.next];
+  ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(700, 22); ctx.fillText("NEXT:", x + 26, y + 212);
+  ctx.fillStyle = n.col; ctx.font = font(900, 26); ctx.fillText(n.name, x + 100, y + 212);
+  return h;
+}
+function blockForce(x, y, w) {
+  const h = 110; box(x, y, w, h);
+  label(x + 26, y + 38, "CHAT'S FORCE");
+  const bx = x + 26, bw = w - 52, by = y + 50, max = 2.2, r = clamp(G.count / Math.max(2, G.base), 0, max);
+  [["gentle", 0, 0.6], ["steady", 0.6, 1.4], ["hard", 1.4, max]].forEach(([k, a, b2]) => { ctx.fillStyle = rgba(BANDS[k].col, k === G.want ? 0.55 : 0.18); ctx.fillRect(bx + (a / max) * bw, by, ((b2 - a) / max) * bw, 34); });
+  ctx.fillStyle = "#fff"; ctx.fillRect(bx + (r / max) * bw - 3, by - 8, 6, 50);
+  ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.font = font(600, 18); ctx.textAlign = "left"; ctx.fillText(G.count + (G.count === 1 ? " message" : " messages") + " this plunge", bx, y + 100);
+  return h;
+}
+function blockClog(x, y, w, t) {
+  const h = 140; box(x, y, w, h);
+  label(x + 26, y + 38, "THE CLOG");
+  ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 54, w - 52, 26, 13); ctx.fill();
+  const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, "#8a5a2e"); g.addColorStop(1, "#c07a3a");
+  ctx.fillStyle = g; rr(x + 26, y + 54, Math.max(26, (w - 52) * (G.hp / G.max)), 26, 13); ctx.fill();
+  // (splashes, as drops: three floods it)
+  label(x + 26, y + 120, "SPLASHES");
+  for (let i = 0; i < 3; i++) { const dx = x + 160 + i * 44, dy = y + 112; ctx.fillStyle = i < G.water ? "#7fd8ff" : "rgba(255,255,255,.15)"; ctx.beginPath(); ctx.moveTo(dx, dy - 22); ctx.quadraticCurveTo(dx + 15, dy, dx, dy + 10); ctx.quadraticCurveTo(dx - 15, dy, dx, dy - 22); ctx.fill(); }
+  const left = Math.max(0, Math.ceil(LIMIT - t));
+  ctx.textAlign = "right"; ctx.fillStyle = "#fff"; ctx.font = font(800, 28); ctx.fillText(Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0"), x + w - 26, y + 122); ctx.textAlign = "left";
+  return h;
+}
+const SAY = { hit: ["HIT!", "#8dff8a"], near: ["Close", "#ffd45f"], weak: ["Too weak", "#cfcfe0"], splash: ["SPLASH!", "#7fd8ff"], none: ["Nobody plunged", "#888"], fight: ["It fights back!", "#c77dff"] };
+function blockLog(x, y, w, t) {
+  const list = G.plunges.filter((p) => p.at <= t).slice(-3).reverse(), h = 70 + Math.max(1, list.length) * 38;
+  box(x, y, w, h); label(x + 26, y + 38, "PLUNGES");
+  list.forEach((p, i) => {
+    const [txt, col] = SAY[p.result] || ["", "#fff"];
+    ctx.globalAlpha = 1 - i * 0.18; ctx.fillStyle = col; ctx.font = font(800, 24); ctx.fillText(txt, x + 26, y + 78 + i * 38);
+    ctx.textAlign = "right"; ctx.fillStyle = "rgba(255,255,255,.8)"; ctx.font = font(600, 22);
+    ctx.fillText(p.result === "fight" ? "+" + p.dmg : p.dmg ? "−" + p.dmg : p.result === "splash" ? "+4" : "", x + w - 26, y + 78 + i * 38); ctx.textAlign = "left"; ctx.globalAlpha = 1;
+  });
+  if (!list.length) { ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = font(500, 22); ctx.fillText("The first plunge is coming…", x + 26, y + 78); }
+  return h;
+}
+function blockTop(x, y, w) {
+  const top = Object.values(G.players).filter((p) => p.hits > 0).sort((a, b) => b.hits - a.hits).slice(0, 3), h = 70 + Math.max(1, top.length) * 34;
+  box(x, y, w, h); label(x + 26, y + 38, "TOP PLUNGERS");
+  top.forEach((p, i) => { ctx.fillStyle = i ? "#fff" : C1; ctx.font = font(700, 22); ctx.fillText(fit(p.user, w - 140), x + 26, y + 76 + i * 34); ctx.textAlign = "right"; ctx.fillText(p.hits + (p.hits === 1 ? " hit" : " hits"), x + w - 26, y + 76 + i * 34); ctx.textAlign = "left"; });
+  if (!top.length) { ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = font(500, 22); ctx.fillText("Chat in a plunge that hits to get on here.", x + 26, y + 76); }
+  return h;
+}
+function banner(t) {
+  const b = G.banner; if (!b) return;
+  const age = t - b.at, long = G.state === "over" ? 9 : 3.5; if (age > long) return;
+  const a = clamp(Math.min(age * 4, long - age), 0, 1);
+  ctx.save(); ctx.globalAlpha = a; ctx.font = font(900, TALL ? 60 : 72);
+  const w = Math.min(W - 80, ctx.measureText(b.text).width + 80), x = W / 2, y = TALL ? 640 : 470;
+  ctx.fillStyle = "rgba(10,8,24,.88)"; rr(x - w / 2, y - 70, w, 120, 26); ctx.fill(); ctx.strokeStyle = C2; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.shadowColor = C2; ctx.shadowBlur = 24; ctx.fillText(fit(b.text, w - 60), x, y + 14); ctx.restore();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; frameAt = now;
+  if (role === "host" || role === "preview") step(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+nowPoll(); chatPoll(); syncLoop(); pokePoll();
+// (for checking it quickly: the game run on, secs at a time)
+window.fast = (secs) => { for (let i = 0; i < secs * 20; i++) step(0.05); };
+</script>
+</body></html>

@@ -9,8 +9,9 @@ mixed in `%APPDATA%\OmniPulse\state\mix-feedback.jsonl`; nothing is logged witho
 Games keys (they need the Suite on): Chat Games Break (starts a break, or stops the one running; lit while one's on),
 Next Chat Game (plays a round now), End the Chat Game, Spin the Wheel, Name That Tune, and for Bumper Rally:
 Start a Race (lit while a race is on), Open the Boost Window, Stop the Race and Pop Out the Race (its own window,
-with buttons and Full Screen).
-Play / Pause, Like, Favourite, Shuffle, Repeat, Sets & podcasts, Chat Games Break and Start a Race light up to show what the app is doing.
+with buttons and Full Screen), and for Chat Pinball: Start Chat Pinball (lit while a game is on), Launch Chat Pinball
+(hold it to pull the plunger back, let go to launch the ball), Stop Chat Pinball and Pop Out Chat Pinball.
+Play / Pause, Like, Favourite, Shuffle, Repeat, Sets & podcasts, Chat Games Break, Start a Race and Start Chat Pinball light up to show what the app is doing.
 
 ## Install
 
@@ -43,5 +44,6 @@ Anything that can open a URL works too (Stream Deck's Website action in the back
 AutoHotkey): copy the URL from Settings and change `action=` to any of the actions above
 (`play`, `pause`, `toggle`, `next`, `previous`, `like`, `favourite`, `shuffle`, `repeat`,
 `clear-requests`, `clear-queue`, `sets`, `mix-good`, `mix-bad`, `games-break`, `games-round`, `games-end`,
-`wheel-spin`, `tune-start`, `rally-start`, `rally-boost`, `rally-stop`, `rally-popout`). `/state?key=...` answers with what's playing. It only listens on
+`wheel-spin`, `tune-start`, `rally-start`, `rally-boost`, `rally-stop`, `rally-popout`, `pinball-start`,
+`pinball-pull`, `pinball-launch`, `pinball-stop`, `pinball-popout`; `pinball-pull` then `pinball-launch` is a held launch). `/state?key=...` answers with what's playing. It only listens on
 this PC (127.0.0.1).

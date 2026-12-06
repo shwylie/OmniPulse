@@ -46,9 +46,18 @@ const RALLY_HTML: &str = include_str!("../widget/rally.html");
 static RALLY_GO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RALLY_BOOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RALLY_STOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How many races Chat Games started as rounds of a break (its page tells those apart from your own)
+static RALLY_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// When the latest round was started: a page opened just after (the Chat Games stage's frame) joins it
+static ROUND_AT: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+fn round_mark(game: &str) { let mut g = ROUND_AT.lock().unwrap(); g.retain(|x| x.0 != game); g.push((game.to_string(), std::time::Instant::now())); }
+/// How long ago the latest round of a game was started, in ms (a day, if never)
+fn round_age(game: &str) -> u64 { ROUND_AT.lock().unwrap().iter().find(|x| x.0 == game).map(|x| x.1.elapsed().as_millis() as u64).unwrap_or(86_400_000) }
 
-/// Bumper Rally asked to start a race ("go"), open its boost window now ("boost") or stop the race ("stop")
+/// Bumper Rally asked to start a race ("go"), start one as a Chat Games round ("round"), open its boost window now
+/// ("boost") or stop the race ("stop")
 pub fn rally_poke(what: &str) {
+    if what == "round" { RALLY_ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed); round_mark("rally"); }
     let c = match what { "boost" => &RALLY_BOOST, "stop" => &RALLY_STOP, _ => &RALLY_GO };
     c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -72,7 +81,7 @@ pub fn rally_live(id: &str, snap: Value) -> bool {
 /// said, and what's happening
 pub fn rally_state(snap: bool) -> Value {
     use std::sync::atomic::Ordering::Relaxed;
-    let mut v = json!({ "go": RALLY_GO.load(Relaxed), "boost": RALLY_BOOST.load(Relaxed), "stop": RALLY_STOP.load(Relaxed) });
+    let mut v = json!({ "go": RALLY_GO.load(Relaxed), "boost": RALLY_BOOST.load(Relaxed), "stop": RALLY_STOP.load(Relaxed), "round": RALLY_ROUND.load(Relaxed), "roundAge": round_age("rally") });
     if snap {
         let g = RALLY_LIVE.lock().unwrap();
         if let Some((h, at, s)) = g.as_ref() { v["host"] = json!(h); v["age"] = json!(at.elapsed().as_millis() as u64); v["snap"] = s.clone(); }
@@ -83,6 +92,94 @@ pub fn rally_state(snap: bool) -> Value {
 /// Whether a race is on now, as the copy running it last said (for Stream Deck: lobby, race or finished)
 pub fn rally_racing() -> bool {
     RALLY_LIVE.lock().unwrap().as_ref().is_some_and(|(_, at, s)| at.elapsed().as_millis() <= RALLY_GONE_MS && s["state"].as_str().is_some_and(|x| x != "idle"))
+}
+
+/// Chat Pinball, the chat game every message plays: its page for a Browser source
+const PINBALL_HTML: &str = include_str!("../widget/pinball.html");
+/// Chat Pinball's presses from the app, Stream Deck and the pop-out: Start a Game, Stop the Game and the plunger
+/// let go (counts that go up with each), and whether the plunger is held now (since when)
+static PIN_GO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PIN_STOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PIN_LAUNCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How many games Chat Games started as rounds of a break (they launch their balls by themselves, as nobody may be at the plunger)
+static PIN_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PIN_PULL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// The longest the plunger stays held: a key let go that was never heard (Stream Deck unplugged) lets go by itself
+const PIN_HOLD_MS: u128 = 6000;
+/// The game as the copy of the page that runs it last sent it (as Bumper Rally's)
+static PIN_LIVE: Mutex<Option<(String, std::time::Instant, Value)>> = Mutex::new(None);
+
+/// Chat Pinball asked to start a game ("go"), stop it ("stop"), pull the plunger back ("pull") or let it go ("launch")
+pub fn pinball_poke(what: &str) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match what {
+        "pull" => { let mut g = PIN_PULL.lock().unwrap(); if g.is_none() { *g = Some(std::time::Instant::now()); } }
+        "launch" => { *PIN_PULL.lock().unwrap() = None; PIN_LAUNCH.fetch_add(1, Relaxed); }
+        "stop" => { PIN_STOP.fetch_add(1, Relaxed); }
+        "round" => { PIN_ROUND.fetch_add(1, Relaxed); PIN_GO.fetch_add(1, Relaxed); round_mark("pinball"); }
+        _ => { PIN_GO.fetch_add(1, Relaxed); }
+    }
+}
+
+/// A copy's latest: kept if it runs the game, or none does (or the one that did has gone quiet); whether it does
+pub fn pinball_live(id: &str, snap: Value) -> bool {
+    if id.is_empty() || id.len() > 40 { return false; }
+    let mut g = PIN_LIVE.lock().unwrap();
+    let free = g.as_ref().is_none_or(|(h, at, _)| h == id || at.elapsed().as_millis() > RALLY_GONE_MS);
+    if free { *g = Some((id.to_string(), std::time::Instant::now(), snap)); }
+    free
+}
+
+/// Chat Pinball's state for its pages: the presses' counts, the plunger held, and (snap) which copy runs the game,
+/// how long since it said, and what's happening
+pub fn pinball_state(snap: bool) -> Value {
+    use std::sync::atomic::Ordering::Relaxed;
+    // (held too long: let go)
+    let pull = { let mut g = PIN_PULL.lock().unwrap(); if g.is_some_and(|at| at.elapsed().as_millis() > PIN_HOLD_MS) { *g = None; PIN_LAUNCH.fetch_add(1, Relaxed); } g.is_some() };
+    let mut v = json!({ "go": PIN_GO.load(Relaxed), "stop": PIN_STOP.load(Relaxed), "launch": PIN_LAUNCH.load(Relaxed), "pull": pull, "round": PIN_ROUND.load(Relaxed), "roundAge": round_age("pinball") });
+    if snap {
+        let g = PIN_LIVE.lock().unwrap();
+        if let Some((h, at, s)) = g.as_ref() { v["host"] = json!(h); v["age"] = json!(at.elapsed().as_millis() as u64); v["snap"] = s.clone(); }
+    }
+    v
+}
+
+/// Whether a game of Chat Pinball is on now, as the copy running it last said (for Stream Deck)
+pub fn pinball_playing() -> bool {
+    PIN_LIVE.lock().unwrap().as_ref().is_some_and(|(_, at, s)| at.elapsed().as_millis() <= RALLY_GONE_MS && s["state"].as_str().is_some_and(|x| x != "idle"))
+}
+
+/// Plunge It! and Pancake Tower, Chat Games rounds: their pages for a Browser source (the Chat Games stage shows them)
+const PLUNGE_HTML: &str = include_str!("../widget/plunge.html");
+const PANCAKE_HTML: &str = include_str!("../widget/pancake.html");
+/// The games that share one way in: started as a round, stopped, and the copy that runs each one's latest
+pub const PLAY_GAMES: [&str; 2] = ["plunge", "pancake"];
+/// Each game's: rounds started, stops, and (copy id, when, snapshot) of the copy running it
+static PLAY: Mutex<Vec<(u64, u64, Option<(String, std::time::Instant, Value)>)>> = Mutex::new(Vec::new());
+fn play_at<R>(game: &str, f: impl FnOnce(&mut (u64, u64, Option<(String, std::time::Instant, Value)>)) -> R) -> Option<R> {
+    let i = PLAY_GAMES.iter().position(|g| *g == game)?;
+    let mut g = PLAY.lock().unwrap();
+    while g.len() < PLAY_GAMES.len() { g.push((0, 0, None)); }
+    Some(f(&mut g[i]))
+}
+/// One of them started as a Chat Games round ("round") or stopped ("stop")
+pub fn play_poke(game: &str, what: &str) { play_at(game, |s| if what == "stop" { s.1 += 1 } else { s.0 += 1 }); if what != "stop" { round_mark(game); } }
+/// A copy's latest: kept if it runs the game, or none does (or the one that did has gone quiet); whether it does
+pub fn play_live(game: &str, id: &str, snap: Value) -> bool {
+    if id.is_empty() || id.len() > 40 { return false; }
+    play_at(game, |s| {
+        let free = s.2.as_ref().is_none_or(|(h, at, _)| h == id || at.elapsed().as_millis() > RALLY_GONE_MS);
+        if free { s.2 = Some((id.to_string(), std::time::Instant::now(), snap)); }
+        free
+    }).unwrap_or(false)
+}
+/// Its state for its pages: the rounds and stops, and (snap) which copy runs it, how long since it said, and what's happening
+pub fn play_state(game: &str, snap: bool) -> Value {
+    play_at(game, |s| {
+        let mut v = json!({ "round": s.0, "stop": s.1, "roundAge": round_age(game) });
+        if snap { if let Some((h, at, x)) = s.2.as_ref() { v["host"] = json!(h); v["age"] = json!(at.elapsed().as_millis() as u64); v["snap"] = x.clone(); } }
+        v
+    }).unwrap_or(json!({}))
 }
 
 /// The kinds of alert, as /alert?type= names them
@@ -501,12 +598,41 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                         };
                         reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
                     }
+                    // (Chat Pinball: its page (its own, so it can tell OmniPulse the score), the presses and the plunger)
+                    "/pinball" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", PINBALL_HTML.as_bytes()),
+                    "/pinball/state.json" => {
+                        let v = pinball_state(query.split('&').any(|q| q == "snap=1"));
+                        reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
+                    }
+                    "/pinball/live" | "/pinball/poke" => {
+                        let body = req.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+                        let asked = if method != "POST" || !crate::docks::trusted(&req, port) { None } else { serde_json::from_str::<Value>(body).ok() };
+                        let v = match (asked, path) {
+                            (Some(a), "/pinball/live") => json!({ "host": pinball_live(a["id"].as_str().unwrap_or(""), a["snap"].clone()) }),
+                            (Some(a), _) if matches!(a["what"].as_str(), Some("go" | "stop" | "pull" | "launch")) => { pinball_poke(a["what"].as_str().unwrap_or("")); json!({ "ok": true }) }
+                            _ => json!({ "ok": false }),
+                        };
+                        reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
+                    }
+                    "/plunge" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", PLUNGE_HTML.as_bytes()),
+                    "/pancake" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", PANCAKE_HTML.as_bytes()),
+                    "/play/state.json" => {
+                        let game = query.split('&').find_map(|q| q.strip_prefix("g=")).unwrap_or("");
+                        let v = play_state(game, query.split('&').any(|q| q == "snap=1"));
+                        reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
+                    }
+                    "/play/live" => {
+                        let body = req.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+                        let asked = if method != "POST" || !crate::docks::trusted(&req, port) { None } else { serde_json::from_str::<Value>(body).ok() };
+                        let v = match asked { Some(a) => json!({ "host": play_live(a["g"].as_str().unwrap_or(""), a["id"].as_str().unwrap_or(""), a["snap"].clone()) }), None => json!({ "ok": false }) };
+                        reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
+                    }
                     "/scene" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SCENE_HTML.as_bytes()),
                     "/panels" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", PANELS_HTML.as_bytes()),
                     p if p == "/cam" || p.starts_with("/cam/") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAM_HTML.as_bytes()),
                     "/socials" | "/socials.html" | "/sponsors" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SOCIALS_HTML.as_bytes()),
                     p if p.starts_with("/goals/") && p.len() < 24 => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
-                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" | "/games/full" | "/quotes" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
+                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" | "/games/full" | "/games/fx" | "/quotes" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
                     // (the GPU visualiser for OBS: its page, its scenes, the sound's latest frame (asking for it
                     // keeps the app reading the sound), and the cover)
                     p if p == "/vis" || p.strip_prefix("/vis/").is_some_and(|n| !n.is_empty() && n.len() < 20 && n.bytes().all(|b| b.is_ascii_lowercase())) => {

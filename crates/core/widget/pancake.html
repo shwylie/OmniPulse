@@ -1,0 +1,414 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Pancake Tower</title>
+<!--
+  Pancake Tower: a Chat Games round, played like a block-stacking tower game. The tower is one stack of numbered
+  pancakes, big and small in turn. Each turn a viewer from chat is picked and has 18 seconds to type the number of
+  a pancake to pull out; everything above it drops down, sliding a little, and it goes back on top. The stack
+  stands while the weight above each pancake sits over it; the further it leans, the riskier each pull. Everyone
+  else can type "steady" (less slide) or "shake" (more). Whoever topples it loses; whoever pulled the most wins.
+  If it's still up when time runs out, the tower stands. Subs pour syrup on it: sticky pancakes slide less and
+  hold on further over an edge (from /dock/activity.json; Syrup From Subs, on unless switched off).
+  Started by Chat Games (/play/state.json?g=pancake); the copy that runs it sends its state to /play/live; the
+  others show that. 1920 x 1080, or 1080 x 1920 (?tall=1, or a source taller than it is wide). ?look=<c1>,<c2>
+  (hex) is the Chat Games stage's colours. ?preview=1 plays with made-up chat.
+-->
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;transition:opacity .6s}
+body.idle canvas{opacity:0}
+</style></head>
+<body class="idle">
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+"use strict";
+const GAME = "pancake";
+const $ = (id) => document.getElementById(id);
+const cv = $("c"), ctx = cv.getContext("2d");
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const Q = new URLSearchParams(location.search);
+const PREVIEW = Q.get("preview") === "1";
+const tallNow = () => Q.get("tall") === "1" || (Q.get("tall") !== "0" && innerHeight > innerWidth * 1.2);
+let TALL = false, W = 1920, H = 1080;
+function size() { TALL = tallNow(); W = TALL ? 1080 : 1920; H = TALL ? 1920 : 1080; cv.width = W; cv.height = H; }
+addEventListener("resize", size); size();
+const font = (w, px) => w + " " + px + "px 'Segoe UI', system-ui, sans-serif";
+const hexOk = (v, d) => (/^#[0-9a-f]{6}$/i.test(String(v || "")) ? v : d);
+function rgba(hex, a) { const n = parseInt(hex.slice(1), 16); return "rgba(" + (n >> 16) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")"; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+function srand(n) { let s = (n * 9301 + 49297) % 233280; return () => (s = (s * 9301 + 49297) % 233280) / 233280; }
+function fit(t, w) { t = String(t); if (ctx.measureText(t).width <= w) return t; while (t.length > 1 && ctx.measureText(t + "…").width > w) t = t.slice(0, -1); return t + "…"; }
+
+const LOOK = /^[0-9a-f]{6},[0-9a-f]{6}$/i.test(Q.get("look") || "") ? Q.get("look").split(",").map((c) => "#" + c) : null;
+let C1 = LOOK ? LOOK[0] : "#ffc65f", C2 = LOOK ? LOOK[1] : "#ff7a59", TITLE = "Pancake Tower", OPT = {}, OFF = false;
+async function nowPoll() {
+  try {
+    const s = await (await fetch("/now.json" + (PREVIEW ? "?preview=1" : ""), { cache: "no-store" })).json();
+    const su = s.suite || {}, g = su.games || {};
+    OFF = !PREVIEW && Array.isArray(su.off) && su.off.includes("games");
+    OPT = (g.play && g.play[GAME]) || {};
+    if (g.titles && g.titles[GAME]) TITLE = String(g.titles[GAME]);
+    if (!LOOK && su.colors && su.colors.c1) { C1 = hexOk(su.colors.c1, C1); C2 = hexOk(su.colors.c2, C2); }
+    if (OFF && G.state !== "idle" && role === "host") stop();
+  } catch (e) {}
+  setTimeout(nowPoll, PREVIEW ? 1000 : 2000);
+}
+
+// ---------------- the game ----------------
+const TURN = 18, LIMIT = 420, RECENT = 90, NOBODY = 40;
+function fresh(state) { return { id: "", state, t: 0, stack: [], lean: 0, weak: -1, turn: null, pull: null, players: {}, shake: 0, steady: 0, pours: 0, syrupAt: -9, nextAt: 0, banner: null, result: "", fall: null, overAt: 0, n: 0, last: "" }; }
+let G = fresh("idle");
+const SMALL = 0.66, SLIDE = 0.04;
+const rnd2 = () => Math.random() * 2 - 1;
+function start() {
+  const h = [12, 16, 20].includes(+OPT.height) ? +OPT.height : 16;
+  G = fresh("play");
+  G.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  // (bottom to top: big, small, big, small…, each a touch off centre)
+  for (let i = 0; i < h; i++) G.stack.push({ n: i + 1, big: i % 2 === 0, x: rnd2() * 0.03 });
+  balance();
+  G.nextAt = 3; G.banner = { text: TITLE + "!", at: 0 };
+  tell("start", {});
+}
+const wid = (c) => (c.big ? 1 : SMALL);
+// (syrup: each level (up to 3) lets the weight above hang further over a pancake's edge, and makes it slide less)
+const GRIP = 0.07, sticky = (c) => c.s || 0;
+// (how it balances: for each pancake, where the weight of everything above it sits, against its own edge.
+// The worst one is how far the stack leans: 0 sits square, 1 is right on an edge, more is over it)
+function balance() {
+  let worst = 1, at = -1, dir = 1;
+  const st = G.stack;
+  for (let i = 0; i < st.length - 1; i++) {
+    let m = 0, mx = 0;
+    for (let j = i + 1; j < st.length; j++) { m += wid(st[j]); mx += wid(st[j]) * st[j].x; }
+    const off = mx / m - st[i].x, s = (wid(st[i]) / 2 + sticky(st[i]) * GRIP - Math.abs(off)) / (wid(st[i]) / 2);
+    if (s < worst) { worst = s; at = i; dir = off < 0 ? -1 : 1; }
+  }
+  G.lean = Math.max(0, 1 - worst); G.weak = at; G.dir = dir;
+  return worst;
+}
+function stop() { if (G.state === "play") tell("stopped", {}); G = fresh("idle"); }
+// (any pancake but the top one)
+const find = (num) => G.stack.findIndex((c) => c.n === num);
+const canPull = (num) => { const i = find(num); return i >= 0 && i < G.stack.length - 1; };
+const pullable = () => G.stack.slice(0, -1).map((c) => c.n);
+function heard(key, user, login, platform, text) {
+  if (G.state !== "play") return;
+  const p = G.players[key] || (G.players[key] = { user, login, platform, pulls: 0, seen: 0 });
+  p.seen = G.t;
+  const s = text.trim().toLowerCase();
+  if (G.turn && !G.pull) {
+    if (key === G.turn.key) { const m = /^#?(\d{1,3})$/.exec(s); if (m) { const num = +m[1]; if (canPull(num)) return pull(num, false); G.turn.bad = G.t; } return; }
+    if (/\bshake\b/.test(s)) G.shake = Math.min(10, G.shake + 1);
+    else if (/\bsteady\b/.test(s)) G.steady = Math.min(10, G.steady + 1);
+  }
+}
+function nextTurn() {
+  const near = Object.entries(G.players).filter(([, p]) => G.t - p.seen < RECENT);
+  if (!near.length) {
+    if (G.t > NOBODY && !Object.values(G.players).some((p) => p.pulls)) { G.state = "over"; G.overAt = G.t; G.result = "empty"; G.banner = { text: "Nobody came to play", at: G.t }; tell("empty", {}); }
+    else G.nextAt = G.t + 1;
+    return;
+  }
+  // (someone else than last time, if there's anyone else)
+  const pool = near.length > 1 ? near.filter(([k]) => k !== G.last) : near;
+  const [key, p] = pool[Math.floor(Math.random() * pool.length)];
+  G.turn = { key, user: p.user, at: G.t, until: G.t + TURN, bad: -9 };
+  G.shake = 0; G.steady = 0; G.last = key;
+}
+function pull(num, auto) {
+  const i = find(num), before = G.stack.map((c) => Object.assign({}, c));
+  const [c] = G.stack.splice(i, 1);
+  // (everything above drops onto the one below, each sliding a little: more for shakes, less for steadies)
+  const slide = SLIDE * (1 + G.shake * 0.06 - G.steady * 0.05);
+  for (let j = i; j < G.stack.length; j++) G.stack[j].x += rnd2() * slide * (1 - sticky(G.stack[j]) * 0.25);
+  // (and on top it goes, never quite square)
+  c.x = G.stack[G.stack.length - 1].x + rnd2() * slide * 1.5;
+  G.stack.push(c);
+  const s = balance();
+  // (over an edge, it falls; near one, it may)
+  const risk = s < 0 ? 1 : clamp(0.005 + Math.pow(1 - s, 3) * 0.4, 0, 0.9);
+  const falls = Math.random() < risk;
+  G.n++;
+  G.pull = { n: G.n, num, from: i, side: c.x - before[i].x < 0 ? -1 : 1, before, at: G.t, auto, falls, risk: Math.round(risk * 100), by: G.turn.user };
+  if (!falls) { const pl = G.players[G.turn.key]; if (pl) pl.pulls++; }
+}
+// (a sub: syrup poured over the top, soaking into the four highest pancakes that can take more; gifted subs, a
+// pour each, five at most)
+function syrup(user, pours) {
+  if (G.state !== "play" || OPT.syrup === false || OPT.syrup === "0") return;
+  for (let k = 0; k < Math.min(5, pours); k++) {
+    const wet = [];
+    for (let i = G.stack.length - 1; i >= 0 && wet.length < 4; i--) if (sticky(G.stack[i]) < 3) wet.push(G.stack[i]);
+    wet.forEach((c) => (c.s = sticky(c) + 1));
+    G.pours++;
+  }
+  G.syrupAt = G.t;
+  G.banner = { text: user + (pours > 1 ? " gifted " + pours + " subs! Syrup!" : " subbed! Syrup!"), at: G.t };
+  balance();
+}
+function topple() {
+  const loser = G.turn ? G.turn.user : "";
+  G.fall = { at: G.t, seed: G.n * 31 + 7, from: Math.max(0, G.weak), dir: G.dir || 1 };
+  over(loser + " toppled it!", loser);
+}
+function over(text, loser) {
+  G.state = "over"; G.overAt = G.t; G.banner = { text, at: G.t }; G.turn = null;
+  const list = Object.values(G.players).filter((p) => p.pulls > 0 && p.user !== loser).sort((a, b) => b.pulls - a.pulls);
+  G.result = loser ? "fell" : "stands";
+  tell("over", { won: !!list[0], winner: list[0] ? list[0].user : "", loser, text, players: list.map((p) => ({ user: p.user, login: p.login })) });
+}
+function step(dt) {
+  if (G.state === "idle") { if (PREVIEW && (previewWait += dt) > 2.5) { previewWait = 0; start(); } return; }
+  G.t += dt;
+  if (G.state === "over") { if (G.t - G.overAt > 9) G = fresh("idle"); return; }
+  if (PREVIEW) fakeChat(dt);
+  if (G.pull && G.t - G.pull.at >= 1.4) {
+    const p = G.pull; G.pull = null;
+    if (p.falls) return topple();
+    G.turn = null; G.nextAt = G.t + 1.5;
+  }
+  if (!G.turn && !G.pull && G.t >= G.nextAt) nextTurn();
+  if (G.turn && !G.pull && G.t >= G.turn.until) { const all = pullable(); if (all.length) pull(all[Math.floor(Math.random() * all.length)], true); }
+  if (G.state === "play" && !G.pull && G.t >= LIMIT) over("The tower stands!", "");
+}
+let previewWait = 0;
+
+// ---------------- the preview's made-up chat ----------------
+const FAKE = ["PixelPanda", "Moth_Lamp", "CaptainCrunch", "SirLurksALot", "ZippyBadger", "NoodleKing", "LadyLag", "Bean_Machine"];
+let fakeSubAt = 20;
+function fakeChat(dt) {
+  if (G.t > fakeSubAt) { fakeSubAt = G.t + 25 + Math.random() * 20; syrup(FAKE[Math.floor(Math.random() * FAKE.length)], Math.random() < 0.3 ? 3 : 1); }
+  if (Math.random() < dt * 0.8) { const u = FAKE[Math.floor(Math.random() * FAKE.length)]; heard("x:" + u, u, u.toLowerCase(), "twitch", Math.random() < 0.5 ? "steady" : "shake"); }
+  if (G.turn && !G.pull && G.t - G.turn.at > 3 && Math.random() < dt * 0.4) {
+    const all = pullable(); if (all.length) heard(G.turn.key, G.turn.user, G.turn.user.toLowerCase(), "twitch", String(all[Math.floor(Math.random() * all.length)]));
+  }
+}
+
+function tell(ev, more) {
+  if (PREVIEW || role !== "host") return;
+  fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ do: GAME, ev, id: G.id }, more)) }).catch(() => {});
+}
+
+// ---------------- chat ----------------
+let chatAfter = null;
+async function chatPoll() {
+  try {
+    const j = await (await fetch("/dock/chat.json?after=" + (chatAfter === null ? "999999999999" : chatAfter), { cache: "no-store" })).json();
+    const last = +j.last || 0;
+    if (chatAfter === null || last < chatAfter) chatAfter = last;
+    else for (const m of j.items || []) {
+      chatAfter = Math.max(chatAfter, +m.n || 0);
+      if (role !== "host" || m.notice || m.gone || m.self || OFF) continue;
+      const login = String(m.login || m.user || "").toLowerCase();
+      if (login) heard((m.platform || "twitch") + ":" + login, String(m.user || login).slice(0, 24), login, m.platform || "twitch", String(m.text || ""));
+    }
+  } catch (e) {}
+  setTimeout(chatPoll, 250);
+}
+
+// (subs: syrup. A sub or resub, a pour; gifted subs, one each)
+let actAfter = null;
+async function activityPoll() {
+  try {
+    const j = await (await fetch("/dock/activity.json?after=" + (actAfter === null ? "999999999999" : actAfter), { cache: "no-store" })).json();
+    const last = +j.last || 0;
+    if (actAfter === null || last < actAfter) actAfter = last;
+    else for (const e of j.items || []) {
+      actAfter = Math.max(actAfter, +e.n || 0);
+      if (role !== "host" || OFF || (e.ts && Date.now() - e.ts > 120e3)) continue;
+      const user = String(e.user || "").slice(0, 24) || "Someone";
+      const amt = parseFloat(String((e.alert && e.alert.amount) || e.amount || "").replace(/[^0-9.]/g, "")) || 0;
+      if (e.type === "sub" || e.type === "resub") syrup(user, 1);
+      else if (e.type === "gift") syrup(user, Math.max(1, Math.round(amt) || 1));
+    }
+  } catch (e) {}
+  setTimeout(activityPoll, 2000);
+}
+
+// ---------------- one game everywhere ----------------
+const ME = Math.random().toString(36).slice(2, 10);
+let role = PREVIEW ? "preview" : "wait", pokes = null, lastSnap = null, frameAt = performance.now(), recvAt = 0;
+const stalled = () => document.hidden || performance.now() - frameAt > 1200;
+async function syncLoop() {
+  let wait = 100;
+  try {
+    if (role === "host" && stalled()) role = "follow";
+    if (role === "host") {
+      const j = await (await fetch("/play/live", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ g: GAME, id: ME, snap: G }) })).json();
+      if (!j.host) role = "follow"; else lastSnap = JSON.parse(JSON.stringify(G));
+    } else if (role !== "preview") {
+      const j = await (await fetch("/play/state.json?g=" + GAME + "&snap=1", { cache: "no-store" })).json();
+      const alive = j.host && j.host !== ME && j.age < 2500;
+      if (alive) { role = "follow"; if (j.snap && j.snap.state) { G = j.snap; recvAt = performance.now(); lastSnap = j.snap; } }
+      else if (stalled()) wait = 500;
+      else { if (lastSnap && lastSnap.state !== "idle") G = lastSnap; role = "host"; wait = 0; }
+    }
+  } catch (e) { wait = 500; }
+  setTimeout(syncLoop, wait);
+}
+async function pokePoll() {
+  try {
+    if (role === "host") {
+      const j = await (await fetch("/play/state.json?g=" + GAME, { cache: "no-store" })).json();
+      if (!pokes && j.roundAge < 5000 && G.state === "idle" && !OFF) start();
+      if (pokes) {
+        if (j.round !== pokes.round && !OFF) start();
+        if (j.stop !== pokes.stop && G.state !== "idle") stop();
+      }
+      pokes = { round: j.round, stop: j.stop };
+    }
+  } catch (e) {}
+  setTimeout(pokePoll, 400);
+}
+
+// ---------------- drawing ----------------
+const tNow = () => G.t + (role === "follow" && G.state !== "idle" ? Math.min(0.4, (performance.now() - recvAt) / 1000) : 0);
+function draw() {
+  const t = tNow();
+  ctx.clearRect(0, 0, W, H);
+  document.body.classList.toggle("idle", G.state === "idle" && !PREVIEW);
+  if (G.state === "idle") { if (PREVIEW) { ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(800, 40); ctx.textAlign = "center"; ctx.fillText("A new game starts in a moment…", W / 2, H / 2); } return; }
+  const S = TALL ? [40, 100, 1000, 1110] : [80, 40, 1080, 1000];
+  const P = TALL ? [40, 1240, 1000, 640] : [1220, 60, 640, 960];
+  tower(S, t);
+  panel(P, t);
+  banner(t);
+}
+const BIGW = 360;
+function cake(x, y, w, h, num, edge, syr) {
+  // (a pancake, side on: golden edge, darker rim; outlined when it's the one moving, red where the stack's weakest)
+  const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, "#f6c36a"); g.addColorStop(0.5, "#d9953f"); g.addColorStop(1, "#a8692a");
+  ctx.fillStyle = g; rr(x, y, w, h, h / 2); ctx.fill();
+  ctx.strokeStyle = edge || "rgba(80,40,10,.55)"; ctx.lineWidth = edge ? 4 : 2; ctx.stroke();
+  ctx.fillStyle = "rgba(255,235,190,.5)"; rr(x + h * 0.4, y + 2, w - h * 0.8, Math.max(3, h * 0.18), 3); ctx.fill();
+  // (syrup: a glossy amber coat on top, thicker and dripping further down the sides the more it has)
+  if (syr > 0) {
+    const r = srand(num * 13), th = 4 + syr * 3;
+    ctx.fillStyle = "#b9560c"; rr(x + h * 0.12, y - 2, w - h * 0.24, th, th / 2); ctx.fill();
+    // (drips: over the front, and down both ends)
+    for (let d = 0; d < 2 + syr * 2; d++) { const dx = x + h * 0.5 + r() * (w - h), dl = th + 4 + syr * 4 + r() * 10; rr(dx - 4, y - 2, 8, dl, 4); ctx.fill(); ctx.beginPath(); ctx.arc(dx, y - 2 + dl - 1, 5, 0, Math.PI * 2); ctx.fill(); }
+    rr(x + h * 0.08, y - 2, 9, th + 6 + syr * 4, 4.5); ctx.fill(); rr(x + w - h * 0.08 - 9, y - 2, 9, th + 4 + syr * 5, 4.5); ctx.fill();
+    ctx.fillStyle = "rgba(255,220,150,.75)"; rr(x + h * 0.6, y - 1, (w - h) * 0.35, 2.5, 1.25); ctx.fill();
+  }
+  ctx.fillStyle = "#3b1d06"; ctx.font = font(900, Math.round(h * 0.56)); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(num, x + w / 2, y + h / 2 + 1); ctx.textBaseline = "alphabetic";
+}
+const ease = (a) => a * a * (3 - 2 * a);
+function tower([sx, sy, sw, sh], t) {
+  const n = G.stack.length, lh = clamp((sh - 110) / (n + 2), 20, 56), base = sy + sh - 60, cx = sx + sw / 2;
+  // (the plate)
+  ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.ellipse(cx, base + 22, 330, 30, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "rgba(200,205,220,.9)"; ctx.beginPath(); ctx.ellipse(cx, base + 18, 260, 18, 0, 0, Math.PI * 2); ctx.fill();
+  const p = G.pull, pa = p ? clamp((t - p.at) / 1.4, 0, 1) : 0;
+  // (it sways as far as it leans; just before a fall, it shudders)
+  const sway = (k) => Math.sin(t * 1.8) * G.lean * k * 1.2 + (p && p.falls && pa > 0.7 ? Math.sin(t * 22) * k * 0.8 : 0);
+  const yAt = (k) => base - (k + 1) * lh, xAt = (c, k) => cx + c.x * BIGW - (wid(c) * BIGW) / 2 + sway(k);
+  const draw1 = (c, x, y, edge) => cake(x, y + 1, wid(c) * BIGW, lh - 2, c.n, edge, sticky(c));
+  const weak = G.lean > 0.5 && !G.fall ? G.weak : -1;
+  if (G.fall) {
+    // (the topple: everything above the weakest pancake goes over, the way it leaned, the same in every copy)
+    const a = Math.max(0, t - G.fall.at), rnd = srand(G.fall.seed), dir = G.fall.dir;
+    G.stack.forEach((c, k) => {
+      const x = xAt(c, k), y = yAt(k);
+      if (k <= G.fall.from) return draw1(c, x, y);
+      const r1 = rnd(), r2 = rnd(), up = (k - G.fall.from) / Math.max(1, n - G.fall.from);
+      const fx = x + dir * (a * (140 + 420 * up) + r1 * 90 * a), fy = Math.min(base - lh, y + a * a * (520 + 300 * r2) * (0.35 + up));
+      ctx.save(); ctx.translate(fx + (wid(c) * BIGW) / 2, fy + lh / 2); ctx.rotate(dir * a * (1 + r2 * 3) * up); cake((-wid(c) * BIGW) / 2, -lh / 2 + 1, wid(c) * BIGW, lh - 2, c.n, "", sticky(c)); ctx.restore();
+    });
+    return;
+  }
+  if (!p) { G.stack.forEach((c, k) => draw1(c, xAt(c, k), yAt(k), k === weak ? "#ff5a5a" : "")); return; }
+  // (a pull: out to its side, the ones above drop and slide, and it goes up onto the top)
+  const drop = ease(clamp((pa - 0.3) / 0.25, 0, 1));
+  G.stack.forEach((c, k) => {
+    if (c.n === p.num) return;
+    const kb = p.before.findIndex((b) => b.n === c.n), b = p.before[kb];
+    draw1(c, xAt(b, kb) + (xAt(c, k) - xAt(b, kb)) * drop, yAt(kb) + (yAt(k) - yAt(kb)) * drop, "");
+  });
+  const b = p.before[p.from], c = G.stack[n - 1], bx = xAt(b, p.from), by = yAt(p.from), ox = bx + p.side * BIGW * 0.85;
+  let x, y;
+  if (pa < 0.3) { const a = ease(pa / 0.3); x = bx + (ox - bx) * a; y = by; }
+  else if (pa < 0.55) { x = ox; y = by; }
+  else { const a = ease((pa - 0.55) / 0.45), tx = xAt(c, n - 1), ty = yAt(n - 1); x = ox + (tx - ox) * a; y = by + (ty - by) * a - Math.sin(a * Math.PI) * 140; }
+  draw1(c, x, y, C1);
+}
+function box(x, y, w, h) { ctx.fillStyle = "rgba(10,8,24,.84)"; rr(x, y, w, h, 20); ctx.fill(); ctx.strokeStyle = rgba(C1, 0.55); ctx.lineWidth = 2; ctx.stroke(); }
+function label(x, y, text) { ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(700, 20); ctx.textAlign = "left"; ctx.fillText(text, x, y); }
+function panel([px, py, pw, ph], t) {
+  const cols = TALL ? 2 : 1, gap = 20, cw = (pw - gap * (cols - 1)) / cols;
+  const blocks = [blockTitle, blockTurn, blockWobble, blockTop];
+  const split = TALL ? 2 : blocks.length;
+  let x = px, y = py;
+  blocks.forEach((b, i) => { if (i === split) { x += cw + gap; y = py; } y += b(x, y, cw, t) + gap; });
+}
+function blockTitle(x, y, w, t) {
+  box(x, y, w, 110);
+  const g = ctx.createLinearGradient(x, 0, x + w, 0); g.addColorStop(0, C1); g.addColorStop(1, C2);
+  ctx.fillStyle = g; ctx.font = font(900, 44); ctx.textAlign = "left"; ctx.fillText(fit(TITLE.toUpperCase(), w - 50), x + 26, y + 56);
+  const left = Math.max(0, Math.ceil(LIMIT - t));
+  ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = font(600, 22); ctx.fillText(G.stack.length + " pancakes · " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0") + " left", x + 26, y + 90);
+  return 110;
+}
+function blockTurn(x, y, w, t) {
+  const h = 250; box(x, y, w, h);
+  label(x + 26, y + 38, "WHO'S UP");
+  const p = G.pull;
+  if (p) {
+    ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(p.by, w - 52), x + 26, y + 92);
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText((p.auto ? "Out of time: pancake " : "Pulls pancake ") + p.num + "…", x + 26, y + 134);
+    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Risk: " + p.risk + "%", x + 26, y + 172);
+  } else if (G.turn) {
+    const left = clamp((G.turn.until - t) / TURN, 0, 1);
+    ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(G.turn.user, w - 52), x + 26, y + 92);
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText("Type a pancake's number", x + 26, y + 134);
+    if (t - G.turn.bad < 2) { ctx.fillStyle = "#ff8a8a"; ctx.font = font(700, 22); ctx.fillText("You can't pull that one. Try another.", x + 26, y + 168); }
+    ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 190, w - 52, 14, 7); ctx.fill();
+    ctx.fillStyle = left < 0.3 ? "#ff6a6a" : C1; rr(x + 26, y + 190, (w - 52) * left, 14, 7); ctx.fill();
+    ctx.textAlign = "right"; ctx.fillStyle = "#fff"; ctx.font = font(800, 24); ctx.fillText(Math.ceil(G.turn.until - t) + "s", x + w - 26, y + 236); ctx.textAlign = "left";
+  } else {
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText(G.state === "over" ? "" : "Picking someone from chat…", x + 26, y + 92);
+    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Say anything in chat to be in the draw.", x + 26, y + 132);
+  }
+  return h;
+}
+function blockWobble(x, y, w) {
+  const h = 170; box(x, y, w, h);
+  label(x + 26, y + 38, "LEAN");
+  ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 54, w - 52, 26, 13); ctx.fill();
+  const g = ctx.createLinearGradient(x + 26, 0, x + w - 26, 0); g.addColorStop(0, "#8dff8a"); g.addColorStop(0.5, "#ffd45f"); g.addColorStop(1, "#ff5a5a");
+  ctx.fillStyle = g; rr(x + 26, y + 54, Math.max(26, (w - 52) * clamp(G.lean, 0, 1)), 26, 13); ctx.fill();
+  ctx.font = font(800, 24); ctx.fillStyle = "#8dff8a"; ctx.fillText("steady  " + G.steady, x + 26, y + 124);
+  ctx.textAlign = "right"; ctx.fillStyle = "#ff8a6a"; ctx.fillText(G.shake + "  shake", x + w - 26, y + 124); ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = font(600, 18); ctx.fillText("Everyone else: type steady or shake", x + 26, y + 154);
+  if (OPT.syrup !== false && OPT.syrup !== "0") { ctx.textAlign = "right"; ctx.fillStyle = G.t - G.syrupAt < 3 ? "#ffb84a" : "rgba(255,184,74,.75)"; ctx.fillText(G.pours ? "Syrup: " + G.pours + (G.pours === 1 ? " pour" : " pours") : "Subs add syrup", x + w - 26, y + 154); ctx.textAlign = "left"; }
+  return h;
+}
+function blockTop(x, y, w) {
+  const top = Object.values(G.players).filter((p) => p.pulls > 0).sort((a, b) => b.pulls - a.pulls).slice(0, 5), h = 70 + Math.max(1, top.length) * 34;
+  box(x, y, w, h); label(x + 26, y + 38, "MOST PULLS");
+  top.forEach((p, i) => { ctx.fillStyle = i ? "#fff" : C1; ctx.font = font(700, 22); ctx.fillText(fit(p.user, w - 140), x + 26, y + 76 + i * 34); ctx.textAlign = "right"; ctx.fillText(String(p.pulls), x + w - 26, y + 76 + i * 34); ctx.textAlign = "left"; });
+  if (!top.length) { ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = font(500, 22); ctx.fillText("Nobody has pulled one yet.", x + 26, y + 76); }
+  return h;
+}
+function banner(t) {
+  const b = G.banner; if (!b) return;
+  const age = t - b.at, long = G.state === "over" ? 9 : 3.5; if (age > long) return;
+  const a = clamp(Math.min(age * 4, long - age), 0, 1);
+  ctx.save(); ctx.globalAlpha = a; ctx.font = font(900, TALL ? 60 : 72);
+  const w = Math.min(W - 80, ctx.measureText(b.text).width + 80), x = TALL ? W / 2 : 620, y = TALL ? 640 : 470;
+  ctx.fillStyle = "rgba(10,8,24,.88)"; rr(x - w / 2, y - 70, w, 120, 26); ctx.fill(); ctx.strokeStyle = C2; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.shadowColor = C2; ctx.shadowBlur = 24; ctx.fillText(fit(b.text, w - 60), x, y + 14); ctx.restore();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; frameAt = now;
+  if (role === "host" || role === "preview") step(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+nowPoll(); chatPoll(); activityPoll(); syncLoop(); pokePoll();
+window.fast = (secs) => { for (let i = 0; i < secs * 20; i++) step(0.05); };
+</script>
+</body></html>

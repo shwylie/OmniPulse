@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 /// A panel's page: dockchat, dockfeed, dockviewers, dockinfo, dockstats, multichat
 pub fn page_of(panel: &str) -> Option<&'static str> {
-    Some(match panel { "dockchat" => "chat", "dockfeed" => "activity", "dockviewers" => "viewers", "dockinfo" => "info", "dockstats" => "stats", "dockcombined" => "combined", "multichat" => "multichat", "rally" => "rally", _ => return None })
+    Some(match panel { "dockchat" => "chat", "dockfeed" => "activity", "dockviewers" => "viewers", "dockinfo" => "info", "dockstats" => "stats", "dockcombined" => "combined", "multichat" => "multichat", "rally" => "rally", "pinball" => "pinball", _ => return None })
 }
 
 /// The Combined Dock's docks, in the order their tabs are in: (its key, its name)
@@ -24,11 +24,11 @@ pub fn combined_preset(two: bool) -> Vec<(&'static str, &'static str)> {
 }
 
 pub fn title(panel: &str) -> &'static str {
-    match panel { "dockchat" => "Chat Dock", "dockfeed" => "Activity Feed", "dockviewers" => "Viewer List", "dockinfo" => "Stream Info", "dockstats" => "Session Stats", "dockcombined" => "Combined Dock", "rally" => "Bumper Rally", _ => "Multichat Overlay" }
+    match panel { "dockchat" => "Chat Dock", "dockfeed" => "Activity Feed", "dockviewers" => "Viewer List", "dockinfo" => "Stream Info", "dockstats" => "Session Stats", "dockcombined" => "Combined Dock", "rally" => "Bumper Rally", "pinball" => "Chat Pinball", _ => "Multichat Overlay" }
 }
 
-/// Whether a panel's preview is its real page, given the settings as they're changed (a dock's, Bumper Rally's)
-pub fn live_preview(panel: &str) -> bool { is_dock(panel) || panel == "rally" }
+/// Whether a panel's preview is its real page, given the settings as they're changed (a dock's, the games')
+pub fn live_preview(panel: &str) -> bool { is_dock(panel) || panel == "rally" || panel == "pinball" }
 
 /// Whether a panel is a dock with a preview of the real thing on its page
 pub fn is_dock(panel: &str) -> bool { matches!(panel, "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined") }
@@ -48,10 +48,14 @@ fn defaults(page: &str) -> Map<String, Value> {
         "combined" => json!({ "chat": "1a", "activity": "2a", "info": "2c", "viewers": "1c", "stats": "2c", "mod": "1c", "counts": true, "size": {}, "folded": [], "front": [], "follow": true, "look": "app", "accent": "app", "font": "app" }),
         "activity" => json!({ "hidden": ["firstwords"], "newest": true, "space": "tight", "platform": true, "msg": true, "cmds": false, "size": "13", "from": "all", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         // (Bumper Rally, the race game: as rally.html's DEFAULTS)
-        "rally" => json!({ "theme": "neon", "veh": "auto", "pics": "", "sit": "stand", "size": "m", "hue": true, "ring": true, "vis": "both", "colours": true, "flair": true,
+        "rally" => json!({ "pv": "wide", "theme": "neon", "veh": "auto", "pics": "", "sit": "stand", "size": "m", "hue": true, "ring": true, "vis": "both", "colours": true, "flair": true,
             "laps": "3", "max": "24", "lobby": "30", "join": "!join", "startCmd": "!race", "auto": "0", "boostOn": true, "boostCmd": "!boost", "boostLen": "10", "boostWhen": "0.43",
             "bubbles": true, "say": true, "prize": "0",
             "visRoad": "plain", "visAround": "none", "visColour": "theme", "visStrength": "normal", "backdrop": "theme", "bgc": "#07061a", "hud": "m", "board": "left", "lapShow": true, "camShow": true, "camera": "director", "between": "hide", "vignette": true }),
+        // (Chat Pinball: as pinball.html's DEFAULTS)
+        "pinball" => json!({ "layout": "centre", "tallLayout": "stack", "pv": "wide", "holes": true, "scheme": "neon", "c1": "#5fd4ff", "c2": "#ff5fa2", "c3": "#1d1450", "room": "scheme", "roomc": "#101018", "roomPic": "", "field": "scheme", "fieldPic": "", "dim": "55", "art": "both",
+            "tables": "all", "balls": "3", "flipMode": "direct", "nudge": true, "autoLaunch": "0", "startCmd": "!pinball", "auto": "0", "again": false, "between": "hide",
+            "subBall": "1", "giftBall": "each", "bitsBall": "100", "goldBall": true, "maxBalls": "6", "say": true, "points": "100" }),
         _ => json!({ "from": "all", "cmds": false, "bot": true, "badges": true, "marks": true, "style": "plain", "size": 20, "bg": "0", "shadow": true, "dir": "bottom", "align": "left", "flow": "stack", "out": "fade", "speed": "normal", "rcol": "sunset", "ricon": "chat", "rdots": true, "rglow": false, "rshine": false, "fade": 0, "max": 30, "bttv": true, "ffz": true, "stv": true, "name": "beside", "anim": "rise", "events": false, "pronouns": false, "first": true }),
     };
     let mut m = v.as_object().cloned().unwrap_or_default();
@@ -122,8 +126,8 @@ pub fn saved(prefs: &Value, panel: &str, vals: &Map<String, Value>) -> Value {
 pub fn from_page(prefs: &Value, page: &str, opt: &Value) -> Value {
     let mut all = prefs["dockSet"].as_object().cloned().unwrap_or_default();
     let base = page.trim_end_matches(|c: char| c.is_ascii_digit());
-    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") && page != "combined" && page != "rally" { return Value::Object(all); }
-    let base = if page == "rally" { page } else { base };
+    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") && page != "combined" && page != "rally" && page != "pinball" { return Value::Object(all); }
+    let base = if page == "rally" || page == "pinball" { page } else { base };
     let base = if page == "combined" { page } else { base };
     let mut m = defaults(base);
     if let Some(o) = prefs["dockSet"][page].as_object() { for (k, v) in o { if m.contains_key(k) { m.insert(k.clone(), v.clone()); } } }
@@ -172,6 +176,8 @@ fn rally_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
     let mut f = vec![
         note("In Your Streaming Software"),
         info("Address", &format!("{base}/rally"), "Add it as a Browser source, 1920 wide and 1080 high. It shows nothing between races, so you can leave it in your scene."),
+        info("Portrait Version", &format!("{base}/rally?tall=1"), "For a vertical stream (TikTok, YouTube Shorts) or a vertical scene: add this as a Browser source 1080 wide and 1920 high, as well as the one above or instead. It shows the same race, with the track turned to fill the tall screen."),
+        sel("pv", "The Preview Shows", "", &[(json!("wide"), "Landscape (1920 × 1080)"), (json!("tall"), "Portrait (1080 × 1920)")]),
         note("Starting a Race"),
         press("rallyGo", "Start a Race", "Start a Race", "Opens the lobby now. Chat types the join command to race. The preview starts one too."),
         press("rallyPop", "Pop-Out Race Window", "Pop Out", "The race in a window of its own, with buttons to start a race, open the boost window and stop the race. Click Full Screen in it to fill your screen. It shows the same race as your stream."),
@@ -233,6 +239,69 @@ fn rally_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
         tog("say", "Say It in Chat", "The bot says when the lobby opens, when the boost window opens and who won. The chatbot needs to be on."),
         sel("prize", "Points for the Winner", "Your chat's points, if you've turned them on in the chatbot.", &[(json!("0"), "None"), (json!("10"), "10"), (json!("25"), "25"), (json!("50"), "50"), (json!("100"), "100"), (json!("250"), "250")]),
         info("Your Own Actions", "A Chat Game Won", "To do more for the winner (an alert, a sound, a shoutout), add an action in the chatbot with this trigger. Its message is Bumper Rally."),
+    ]);
+    f
+}
+
+/// Chat Pinball's page: where it goes, playing, the plunger, the tables, the look, supporters and the points
+fn pinball_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
+    let s = |k: &str| vals.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let pic = |k: &str| if s(k).is_empty() { "You haven't added one yet." } else { "You've added one." };
+    let mut f = vec![
+        note("In Your Streaming Software"),
+        info("Address", &format!("{base}/pinball"), "Add it as a Browser source, 1920 wide and 1080 high. It shows nothing between games, so you can leave it in your scene."),
+        info("Portrait Version", &format!("{base}/pinball?tall=1"), "For a vertical stream (TikTok, YouTube Shorts) or a vertical scene: add this as a Browser source 1080 wide and 1920 high, as well as the one above or instead. It shows the same game. Pick its layout under On Your Screen."),
+        sel("pv", "The Preview Shows", "", &[(json!("wide"), "Landscape (1920 × 1080)"), (json!("tall"), "Portrait (1080 × 1920)")]),
+        note("Playing"),
+        press("pinGo", "Start a Game", "Start a Game", "Starts a new game now. Every message in chat flips a flipper. The preview starts one too."),
+        press("pinPop", "Pop-Out Game Window", "Pop Out", "The game in a window of its own, with a Hold to Launch button (or hold Space), and buttons to start and stop a game. Click Full Screen in it to fill your screen. It shows the same game as your stream."),
+        press("pinStop", "Stop the Game", "Stop", "Ends the game now. Nobody gets points."),
+        typed("startCmd", "Start Command", "You and your moderators can type this in chat to start a game, like !pinball."),
+        sel("auto", "Start One by Itself", "A new game this long after the last one ends.", &[(json!("0"), "Off"), (json!("10"), "Every 10 Minutes"), (json!("15"), "Every 15 Minutes"), (json!("20"), "Every 20 Minutes"), (json!("30"), "Every 30 Minutes"), (json!("60"), "Every Hour")]),
+        tog("again", "Start Another Straight After", "A new game starts 9 seconds after the last one ends, until you stop it."),
+        sel("between", "Between Games", "Hidden leaves nothing on your stream between games. The Table shows it, with the time to the next game if Start One by Itself is on.", &[(json!("hide"), "Hidden"), (json!("table"), "The Table")]),
+        note("The Plunger"),
+        note("You launch each ball. Hold the launch button to pull the plunger back, then let go. A short pull drops the ball into the top lanes; a full pull sends it round the top. Hold to Launch is in the pop-out window, and on a Stream Deck key (Launch Chat Pinball)."),
+        press("pinLaunch", "Launch the Ball", "Launch", "Launches the ball waiting now, at a medium pull. To choose how far, use the pop-out window or Stream Deck."),
+        sel("autoLaunch", "Launch by Itself", "For when you're away: the ball goes by itself, at a random pull, this long after it's ready.", &[(json!("0"), "Off"), (json!("10"), "After 10 Seconds"), (json!("20"), "After 20 Seconds")]),
+        note("The Game"),
+        sel("tables", "Tables", "One After Another moves on to the next table when chat meets a table's goal. After the last, it's back to the first, a little faster.", &[(json!("all"), "One After Another"), (json!("0"), "Orbit Only (Easy)"), (json!("1"), "Neon Lanes Only (Normal)"), (json!("2"), "Pin Garden Only (Hard)")]),
+        sel("balls", "Balls a Game", "", &[(json!("3"), "3"), (json!("5"), "5")]),
+        sel("flipMode", "How Messages Flip", "At Once flips a flipper the moment a message comes in. Stream delay makes it hard to time, so it plays as happy chaos. Stored Until the Ball Comes keeps each message's flip until a ball reaches that flipper.", &[(json!("direct"), "At Once"), (json!("charge"), "Stored Until the Ball Comes")]),
+        tog("nudge", "Nudges", "Chat can type !nudge to shake the table. More than 3 in 6 seconds is a TILT: the flippers stop until that ball drains."),
+        note("On Your Screen"),
+        sel("layout", "Layout", "Some layouts leave space for your webcam, chat or alerts. The preview marks those spaces; your stream never shows the marks.", &[(json!("centre"), "Centre Stage"), (json!("left"), "Table Left, Space on the Right"), (json!("right"), "Table Right, Space on the Left"), (json!("beside"), "Space Beside the Table"), (json!("corner"), "Small, in a Corner")]),
+        sel("tallLayout", "Portrait Layout", "For the portrait version. Some leave space for your webcam, chat or the game you're playing. Pick Portrait under The Preview Shows to see it.", &[(json!("stack"), "Table in the Middle"), (json!("cam"), "Space for Webcam and Chat"), (json!("low"), "Table Low, Space Above")]),
+        tog("holes", "Show the Empty Spaces", "In the preview only, so you can line up your own sources."),
+        sel("scheme", "Colours", "", &[(json!("neon"), "Neon"), (json!("sunset"), "Sunset"), (json!("arcade"), "Arcade"), (json!("ice"), "Ice"), (json!("toxic"), "Toxic"), (json!("mono"), "Black and White"), (json!("own"), "Your Own")]),
+    ];
+    if s("scheme") == "own" {
+        f.extend([color("c1", "Walls", ""), color("c2", "Bumpers and Flippers", ""), color("c3", "The Table", "The rest of the colours are worked out from these three.")]);
+    }
+    f.push(sel("room", "Behind the Table", "See-Through shows your stream behind the table. Small, in a Corner looks best with it.", &[(json!("scheme"), "The Colours'"), (json!("colour"), "A Colour"), (json!("pic"), "Your Picture"), (json!("clear"), "See-Through")]));
+    match s("room").as_str() {
+        "colour" => f.push(color("roomc", "Background Colour", "")),
+        "pic" => f.push(press("pinRoomPic", "Background Picture", "Choose a Picture", &format!("PNG, JPG, GIF or WebP, cropped to fill the screen. {}", pic("roomPic")))),
+        _ => {}
+    }
+    f.push(sel("field", "The Table", "", &[(json!("scheme"), "The Colours'"), (json!("pic"), "Your Picture")]));
+    if s("field") == "pic" { f.push(press("pinFieldPic", "Table Picture", "Choose a Picture", &format!("Shown under the glass, cropped to fit the table. {}", pic("fieldPic")))); }
+    if s("room") == "pic" || s("field") == "pic" {
+        f.push(sel("dim", "Picture Brightness", "Darker pictures make the ball easier to see.", &[(json!("25"), "Very Dark"), (json!("40"), "Dark"), (json!("55"), "Medium"), (json!("75"), "Bright"), (json!("100"), "As It Is")]));
+    }
+    f.extend([
+        sel("art", "Table Art", "Drawn under the glass.", &[(json!("both"), "Starburst and Grid"), (json!("burst"), "Starburst"), (json!("grid"), "Grid"), (json!("none"), "None")]),
+        note("Subs, Gifts and Bits"),
+        sel("subBall", "A Sub", "Subs and resubs.", &[(json!("1"), "Tosses In an Extra Ball"), (json!("0"), "Nothing")]),
+        sel("giftBall", "Gift Subs", "", &[(json!("each"), "A Ball Each"), (json!("one"), "One Ball for the Lot"), (json!("0"), "Nothing")]),
+        sel("bitsBall", "Bits, Kicks and Tips", "", &[(json!("100"), "A Ball per 100 Bits or $1"), (json!("500"), "A Ball per 500 Bits or $5"), (json!("0"), "Nothing")]),
+        tog("goldBall", "Gold Balls", "A supporter's ball is gold, with their name on it, and scores double."),
+        sel("maxBalls", "Most Balls at Once", "Past this, a supporter's ball gives 1,000 points instead.", &[(json!("4"), "4"), (json!("6"), "6"), (json!("8"), "8")]),
+        note("When a Game Ends"),
+        note("Everyone who played (sent a message, subbed or gave during the game) shares the score equally."),
+        sel("points", "Points for Each Player", "Each player's share of the score, turned into your chat's points, if you've turned them on in the chatbot.", &[(json!("0"), "None"), (json!("1000"), "1 Point per 1,000"), (json!("100"), "1 Point per 100"), (json!("10"), "1 Point per 10")]),
+        tog("say", "Say It in Chat", "The bot says when a game starts and how the score was shared. The chatbot needs to be on."),
+        info("Your Own Actions", "A Chat Game Won", "To do more when a game ends (an alert, a sound, a shoutout), add an action in the chatbot with this trigger. Its message is Chat Pinball, and its user is the player who flipped the most."),
     ]);
     f
 }
@@ -429,6 +498,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             f
         }
         "rally" => rally_fields(vals, &base),
+        "pinball" => pinball_fields(vals, &base),
         _ => {
             let plain = vals.get("style").and_then(|v| v.as_str()).unwrap_or("plain") == "plain";
             let mut f = vec![
@@ -603,6 +673,26 @@ mod tests {
         let all = from_page(&json!({}), "rally", &json!({ "theme": "grill", "nonsense": 1 }));
         assert_eq!(all["rally"]["theme"], json!("grill"));
         assert!(all["rally"].get("nonsense").is_none());
+    }
+
+    #[test]
+    fn chat_pinballs_settings_are_its_pages_own() {
+        // (the same keys as pinball.html's DEFAULTS, so what's set in the app is what the game reads)
+        let page = include_str!("../../core/widget/pinball.html");
+        let line = page.lines().skip_while(|l| !l.starts_with("const DEFAULTS")).take_while(|l| !l.starts_with("let OPT")).collect::<String>();
+        let rx = regex::Regex::new(r#"(\w+): "#).unwrap();
+        let keys: Vec<String> = rx.captures_iter(&line).map(|c| c[1].to_string()).collect();
+        let d = defaults("pinball");
+        assert!(keys.len() > 20, "{line}");
+        for k in &keys { assert!(d.contains_key(k), "{k} missing"); }
+        assert_eq!(keys.len(), d.len());
+        // (every setting on its page is one that's kept, whatever's picked)
+        let mut v = values(&json!({}), "pinball");
+        for (k, x) in [("scheme", "own"), ("room", "pic"), ("field", "pic")] { v.insert(k.into(), json!(x)); }
+        for x in fields("pinball", &v, 7878).iter().filter(|x| x["key"] != "" && x["type"] != "button") { assert!(v.contains_key(x["key"].as_str().unwrap()), "{}", x["key"]); }
+        let all = from_page(&json!({}), "pinball", &json!({ "layout": "corner", "nonsense": 1 }));
+        assert_eq!(all["pinball"]["layout"], json!("corner"));
+        assert!(all["pinball"].get("nonsense").is_none());
     }
 
     #[test]

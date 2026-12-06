@@ -105,7 +105,7 @@ fn keys(name: &str) -> Vec<(&'static str, Value)> {
         "hidden" => vec![],
         "plugins" => vec![("plugSource", json!(""))],
         "playfrom" => vec![],
-        "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" => vec![],
+        "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" | "pinball" => vec![],
         _ => vec![("recentWindow", json!("week"))],
     }
 }
@@ -425,6 +425,7 @@ pub fn about(name: &str) -> Option<&'static str> {
         "socials" => "Your handles on other platforms, shown on stream one at a time or all together.",
         "multichat" => "Your Twitch and Kick chat together on your stream.",
         "rally" => "A race chat plays: viewers type a command to join, then race as bumper cars (or your own pictures) round a track that moves to your music.",
+        "pinball" => "A pinball table chat plays: every message flips a flipper, you launch each ball, and everyone who plays shares the score. Subs, gifts and bits toss in extra balls.",
         "alerts" => "Follows, subs, bits, raids and more, shown on stream as they happen.",
         "dockchat" => "Twitch and Kick chat beside your stream, with delete, time-out and ban on every message, and a box to chat back. The Moderation Dock's settings are here too.",
         "dockfeed" => "Follows, subs, bits, raids, rewards and the rest as they happen. Click one to replay its alert.",

@@ -6,7 +6,8 @@
   Suite > Bumper Rally (its gear). Reads its settings from /dock/settings.json?page=rally, chat from
   /dock/chat.json, tips and bits from /dock/activity.json, the music from /vis/frame.json, and when to start
   from /rally/state.json. With ?preview=1 (the app's own preview) it plays races of made-up viewers on a loop.
-  Between races it shows nothing, so the source can stay in your scene.
+  Between races it shows nothing, so the source can stay in your scene. Sized taller than it is wide (1080 x 1920,
+  the portrait version for a vertical stream), its wide shots turn the track on its side to fill the screen.
 -->
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:"Segoe UI",system-ui,sans-serif}
@@ -326,7 +327,7 @@ function step(dt) {
     while (joins.length && joins[0].t <= stT) { const j = joins.shift(); addCar(j.name, j.plat, j.v); say(j.name, j.plat, OPT.join, j.v); }
     if (stT > lobbyLen()) {
       if (cars.length) { state = "count"; stT = 0; }
-      else if (!PREVIEW) { reset("idle"); note("No one joined, so there's no race this time."); }
+      else if (!PREVIEW) { tell("empty"); reset("idle"); note("No one joined, so there's no race this time."); }
     }
     return;
   }
@@ -449,7 +450,7 @@ function camWant(dt) {
     else { shotT += dt; if (shotT > SHOTS[shotI][1]) { shotT = 0; shotI = (shotI + 1) % SHOTS.length; } mode = SHOTS[shotI][0]; }
   }
   shot = mode;
-  const fit = () => ({ x: (bx0 + bx1) / 2, y: (by0 + by1) / 2 + 60, z: Math.min(W / (bx1 - bx0 + 520), H / ((by1 - by0 + 520) * .82)), yaw: state === "lobby" || state === "idle" ? .16 * Math.sin(performance.now() / 9000) : 0, tilt: .55, ay: .5 });
+  const fit = wideShot;
   const follow = (c, z, tilt, ahead) => { const a = ANG[(c.idx + 10) % N]; return { x: c.x + Math.cos(a) * ahead, y: c.y + Math.sin(a) * ahead, z, yaw: -Math.PI / 2 - a, tilt, ay: .6 }; };
   if (!lead || mode === "wide") return fit();
   if (mode === "grid") { const i = (N - 40) % N, a = ANG[i]; return { x: C[i][0] + Math.cos(a) * 60, y: C[i][1] + Math.sin(a) * 60, z: 1.05, yaw: -Math.PI / 2 - a, tilt: .95, ay: .55 }; }
@@ -462,6 +463,11 @@ function camWant(dt) {
   let best = lead, bn = -1;
   for (const c of cars) { if (c.done) continue; let n = 0; for (const d of cars) if (Math.abs(c.x - d.x) < 230 && Math.abs(c.y - d.y) < 230) n++; if (n > bn) { bn = n; best = c; } }
   return follow(best, 1.0, .85, 40);
+}
+// (the whole track in sight: on a tall screen (the portrait version), turned on its side to fill it)
+function wideShot() {
+  const tall = H > W * 1.1, sx = bx1 - bx0 + 520, sy = by1 - by0 + 520;
+  return { x: (bx0 + bx1) / 2, y: (by0 + by1) / 2 + 60, z: tall ? Math.min(W / sy, H / (sx * .82)) : Math.min(W / sx, H / (sy * .82)), yaw: (tall ? Math.PI / 2 : 0) + (state === "lobby" || state === "idle" ? .16 * Math.sin(performance.now() / 9000) : 0), tilt: .55, ay: .5 };
 }
 function camStep(dt) {
   const w = camWant(dt), k = 1 - Math.exp(-dt * 2.2), ky = 1 - Math.exp(-dt * 1.6);
@@ -840,8 +846,8 @@ function drawHud() {
   const lob = $("lobby"); lob.style.display = state === "lobby" || state === "idle" ? "" : "none";
   if (state === "idle") {
     const left = role === "follow" ? nextIn : autoAt ? autoAt - Date.now() : 0, secs = Math.max(0, Math.ceil(left / 1000));
-    lob.querySelector(".t").textContent = OFF ? "Bumper Rally is switched off" : "Bumper Rally";
-    lob.querySelector(".s").textContent = OFF ? "Switch it on in the app's Widgets list." : left > 0 ? "Next race in " + Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0") : PLAYER ? "No race on. Click Start a Race, or press S." : "The next race starts soon.";
+    lob.querySelector(".t").textContent = OFF ? "Chat Games is switched off" : "Bumper Rally";
+    lob.querySelector(".s").textContent = OFF ? "Switch Chat Games on in the app's Widgets list." : left > 0 ? "Next race in " + Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0") : PLAYER ? "No race on. Click Start a Race, or press S." : "The next race starts soon.";
   } else {
     lob.querySelector(".t").textContent = "Bumper Rally: type " + OPT.join;
     lob.querySelector(".s").textContent = cars.length + (cars.length === 1 ? " racer" : " racers") + " joined" + (cars.length >= PLAYERS ? " (full)" : "") + " · starts in " + Math.max(0, Math.ceil(lobbyLen() - stT)) + "s";
@@ -865,7 +871,7 @@ function showPodium() {
 
 // ---------------- its settings, as the app keeps them ----------------
 // (the same as docksets.rs's "rally" defaults)
-const DEFAULTS = { theme: "neon", veh: "auto", pics: "", sit: "stand", size: "m", hue: true, ring: true, vis: "both", colours: true, flair: true,
+const DEFAULTS = { pv: "wide", theme: "neon", veh: "auto", pics: "", sit: "stand", size: "m", hue: true, ring: true, vis: "both", colours: true, flair: true,
   laps: "3", max: "24", lobby: "30", join: "!join", startCmd: "!race", auto: "0", boostOn: true, boostCmd: "!boost", boostLen: "10", boostWhen: "0.43",
   bubbles: true, say: true, prize: "0",
   visRoad: "plain", visAround: "none", visColour: "theme", visStrength: "normal", backdrop: "theme", bgc: "#07061a", hud: "m", board: "left", lapShow: true, camShow: true, camera: "director", between: "hide", vignette: true };
@@ -893,6 +899,8 @@ function applyVeh() {
 function apply(o) {
   const was = Object.assign({}, OPT);
   OPT = Object.assign({}, DEFAULTS, o || {});
+  // (on the Chat Games stage: over its backdrop, ?look=1)
+  if (new URLSearchParams(location.search).get("look")) Object.assign(OPT, { backdrop: "clear", vignette: false });
   for (const k of ["join", "boostCmd", "startCmd"]) OPT[k] = String(OPT[k] || DEFAULTS[k]).trim().split(/\s+/)[0] || DEFAULTS[k];
   if (THEMES[OPT.theme] && THEMES[OPT.theme] !== TH) { TH = THEMES[OPT.theme]; makeDecor(); EMBERS = null; }
   applyVeh();
@@ -1046,7 +1054,9 @@ function follow(dt) {
   partsStep(dt);
   if (boostWin) boostWin.t = Math.min(boostWin.len, boostWin.t + dt);
   if (state !== "idle") stT += dt;
-  if (camTo) { cam.x += (camTo.x - cam.x) * k; cam.y += (camTo.y - cam.y) * k; cam.z *= Math.exp(Math.log(camTo.z / cam.z) * k); cam.yaw += wrapA(camTo.yaw - cam.yaw) * k; cam.tilt += (camTo.tilt - cam.tilt) * k; cam.ay += (camTo.ay - cam.ay) * k; }
+  // (the wide shot worked out here, for this copy's own screen: a portrait copy turns it, a landscape one doesn't)
+  const to = shot === "wide" && camTo ? wideShot() : camTo;
+  if (to) { cam.x += (to.x - cam.x) * k; cam.y += (to.y - cam.y) * k; cam.z *= Math.exp(Math.log(to.z / cam.z) * k); cam.yaw += wrapA(to.yaw - cam.yaw) * k; cam.tilt += (to.tilt - cam.tilt) * k; cam.ay += (to.ay - cam.ay) * k; }
   else camStep(dt);
 }
 const pokesSeen = j => { pokes = { go: j.go, boost: j.boost, stop: j.stop }; };
@@ -1082,10 +1092,12 @@ async function statePoll() {
   try {
     if (role === "host" || role === "preview") {
       const j = await (await fetch("/rally/state.json", { cache: "no-store" })).json();
+      // (opened just after Chat Games started a round (its stage's frame): that round's race, joined)
+      if (!pokes && j.roundAge < 5000 && state === "idle" && !PREVIEW) openLobby();
       if (pokes) {
         if (j.go !== pokes.go) { if (PREVIEW) reset("lobby"); else openLobby(); }
         if (j.boost !== pokes.boost && state === "race") { boostUsed = false; boostWin = null; openBoost(); }
-        if (j.stop !== pokes.stop && state !== "idle") { if (PREVIEW) reset(); else { reset("idle"); note("The race was stopped."); } }
+        if (j.stop !== pokes.stop && state !== "idle") { if (PREVIEW) reset(); else { tell("stopped"); reset("idle"); note("The race was stopped."); } }
       }
       pokesSeen(j);
     }
@@ -1124,7 +1136,7 @@ if (PLAYER) {
 async function lookPoll() {
   try {
     const s = await (await fetch("/now.json", { cache: "no-store" })).json();
-    OFF = !PREVIEW && !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes("rally"));
+    OFF = !PREVIEW && !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes("games"));
     document.body.classList.toggle("off", OFF && !PLAYER);
     if (OFF && state !== "idle") reset("idle");
   } catch (e) {}

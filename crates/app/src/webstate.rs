@@ -107,6 +107,10 @@ pub fn load() -> WebState {
         s.plays = serde_json::from_value(key(&v, "sc.stats")).unwrap_or_default();
         s.yt_likes = key(&v, "sc.ytLikes").as_array().map(|a| a.iter().filter_map(Track::from_snapshot).collect()).unwrap_or_default();
         s.prefs = key(&v, "sc.prefs");
+        // (a self-test beside your own OmniPulse: its widgets on a port of their own, so the two don't clash)
+        if std::env::var_os("OMNIPULSE_SELFTEST").is_some() {
+            if let (Some(p), Some(o)) = (std::env::var("OMNIPULSE_WIDGET_PORT").ok().and_then(|p| p.parse::<u64>().ok()), s.prefs.as_object_mut()) { o.insert("widgetPort".into(), serde_json::json!(p)); }
+        }
         s.yt_follows = key(&v, "sc.ytFollows");
         // the web app's YouTube Music versions of Go+ tracks (crate::versions)
         crate::versions::seed_from_web(&key(&v, "sc.ytMatch"));

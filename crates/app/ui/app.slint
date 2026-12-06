@@ -385,6 +385,8 @@ global Icons {
     // (panes of different sizes: the Combined Dock)
     out property <string> panes: "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z";
     out property <string> pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+    // (a ball, lit on one side: Chat Pinball)
+    out property <string> pinball: "M12 2a10 10 0 1 1 0 20a10 10 0 1 1 0-20zM9 6.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z";
     // (a car: Bumper Rally)
     out property <string> car: "M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z";
     out property <string> next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z";
@@ -5588,21 +5590,25 @@ component SocialPreview inherits Rectangle {
     LiveCover { note: "The real page, as it will look."; }
 }
 
-/// Bumper Rally's preview: the real race page, at the size it has on stream (1920 by 1080), shrunk to fit; under
-/// it, while it loads, a still of the track
+/// A game's preview (Bumper Rally's, Chat Pinball's): the real page, at the size it has on stream (1920 by 1080),
+/// shrunk to fit; under it, while it loads, the game's name
 component RallyPreview inherits Rectangle {
     in property <length> view-top: -100000px;
     in property <length> view-bottom: 100000px;
-    height: self.width * 9 / 16;
+    in property <string> game: "Bumper Rally";
+    in property <string> note: "Made-up viewers racing, at the size it has on stream (1920 × 1080).";
+    // (the portrait version's (1080 × 1920): a tall spot in the middle, the backdrop either side)
+    in property <bool> tall;
+    height: self.tall ? 560px : self.width * 9 / 16;
     border-radius: 14px;
     background: #07061a;
     border-width: 1px;
     border-color: Theme.line;
     clip: true;
-    Text { text: "Bumper Rally"; color: #22e4ff; font-size: 22px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
+    Text { text: root.game; color: #22e4ff; font-size: 22px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
     Text { y: parent.height / 2 + 18px; width: parent.width; text: "The preview is loading."; color: #ffffff80; font-size: 11px; horizontal-alignment: center; }
-    LiveSpot { x: 0; y: 0; width: root.width; height: root.height; view-top: root.view-top; view-bottom: root.view-bottom; }
-    LiveCover { note: "Made-up viewers racing, at the size it has on stream (1920 × 1080)."; }
+    LiveSpot { x: root.tall ? (root.width - root.height * 9 / 16) / 2 : 0; y: 0; width: root.tall ? root.height * 9 / 16 : root.width; height: root.height; view-top: root.view-top; view-bottom: root.view-bottom; }
+    LiveCover { note: root.tall ? "The portrait version (1080 × 1920)." : root.note; }
 }
 
 component LyricsPreview inherits Rectangle {
@@ -7644,7 +7650,7 @@ component BotPage inherits Rectangle {
                     // (three across at most, as the Fun ones below, so their names fit)
                     property <int> cols: max(1, min(3, floor((self.width + 8px) / 208px)));
                     property <length> cw: (self.width - (self.cols - 1) * 10px) / self.cols;
-                    height: ceil(10 / self.cols) * 86px - 10px;
+                    height: ceil(9 / self.cols) * 86px - 10px;
                     for w[wi] in [
                         { n: "Goals", k: "goals", p: "/goals", s: "goals", i: Icons.check, h: "127.0.0.1" },
                         { n: "Timer", k: "timer", p: "/timer", s: "timer", i: Icons.refresh, h: "127.0.0.1" },
@@ -7659,8 +7665,7 @@ component BotPage inherits Rectangle {
                         { n: "Chat Games", k: "games", p: "/games", s: "games", i: Icons.dice, h: "127.0.0.1" },
                         // (your chat's quotes, each with its own sound, video or GIF)
                         { n: "Quotes", k: "quotes", p: "/quotes", s: "quotes", i: Icons.pin, h: "127.0.0.1" },
-                        // (a race chat plays; its settings a page of their own, with the race as its preview)
-                        { n: "Bumper Rally", k: "rally", p: "/rally", s: "", i: Icons.car, h: "127.0.0.1" },
+                        // (Bumper Rally and Chat Pinball are rounds of Chat Games now: their settings open from its page)
                     ]: WidgetTile {
                         x: mod(wi, wgrid.cols) * (wgrid.cw + 10px);
                         y: floor(wi / wgrid.cols) * 86px;
@@ -7668,7 +7673,7 @@ component BotPage inherits Rectangle {
                         tint: BotLook.tile(wi + 1); name: w.n; d: w.i; path: w.p; on: Wid.on(w.k, Wid.rev);
                         toggle => { root.act("woff:" + w.k); }
                         copy => { root.act("copy:http://" + w.h + ":" + root.port + w.p); }
-                        gear => { root.act(w.k == "multichat" || w.k == "rally" ? "dockset:" + w.k : "sheet:" + w.s); }
+                        gear => { root.act(w.k == "multichat" || w.k == "rally" || w.k == "pinball" ? "dockset:" + w.k : "sheet:" + w.s); }
                     }
                 }
                 // the fun: chat playing along, shown
@@ -8247,6 +8252,8 @@ export component AppWindow inherits Window {
     in-out property <bool> pf-open;
     // a sub-page's own preview at its top ("lyrics": the Lyrics Widget's look)
     in property <string> pf-preview;
+    // (a game's preview showing its portrait version: The Preview Shows, as the page has it now)
+    in property <bool> pf-tall;
     in property <string> bot-widgets;
     in property <LyricsLook> pf-lyrics;
     in property <[SocialItem]> pf-social-items;
@@ -11314,7 +11321,8 @@ export component AppWindow inherits Window {
                             if root.width < 1440px && root.pf-preview == "lyrics": LyricsPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-lyrics; }
                             if root.width < 1440px && root.pf-preview == "socials": SocialPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; items: root.pf-social-items; look: root.pf-social; }
                             if root.width < 1440px && root.pf-dock: DockPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; name: root.pf-dock-name; }
-                            if root.width < 1440px && root.pf-preview == "rally": RallyPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; }
+                            if root.width < 1440px && root.pf-preview == "rally": RallyPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; tall: root.pf-tall; }
+                            if root.width < 1440px && root.pf-preview == "pinball": RallyPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; tall: root.pf-tall; game: "Chat Pinball"; note: "Made-up chat playing, at the size it has on stream (1920 × 1080)."; }
                             if root.width < 1440px && root.pf-preview == "multichat": ChatPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-chat; samples: root.pf-chat-samples; }
                             if root.width < 1440px && root.pf-preview == "alerts": AlertPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-alert; }
                             if root.width < 1440px && root.pf-preview == "widget": WidgetPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-widget; art: root.now-art; title: root.now-title == "Nothing playing" || root.now-title == "" ? "A Song You Love" : root.now-title; artist: root.now-artist == "" ? "Your Favourite Artist" : root.now-artist; }
@@ -11533,7 +11541,8 @@ export component AppWindow inherits Window {
                             if root.pf-preview == "lyrics": LyricsPreview { look: root.pf-lyrics; }
                             if root.pf-preview == "socials": SocialPreview { items: root.pf-social-items; look: root.pf-social; }
                             if root.pf-preview == "multichat": ChatPreview { look: root.pf-chat; samples: root.pf-chat-samples; }
-                            if root.pf-preview == "rally": RallyPreview { }
+                            if root.pf-preview == "rally": RallyPreview { tall: root.pf-tall; }
+                            if root.pf-preview == "pinball": RallyPreview { tall: root.pf-tall; game: "Chat Pinball"; note: "Made-up chat playing, at the size it has on stream (1920 × 1080)."; }
                             if root.pf-dock: DockPreview { name: root.pf-dock-name; }
                             if root.pf-preview == "alerts": AlertPreview { look: root.pf-alert; }
                             if root.pf-preview == "widget": WidgetPreview { look: root.pf-widget; art: root.now-art; title: root.now-title == "Nothing playing" || root.now-title == "" ? "A Song You Love" : root.now-title; artist: root.now-artist == "" ? "Your Favourite Artist" : root.now-artist; }

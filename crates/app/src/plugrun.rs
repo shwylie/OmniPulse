@@ -1266,6 +1266,81 @@ mod tests {
     /// The test chat: off, a command's steps only described; Run for Real, they run (an alert shown), its reply
     /// still kept to the test chat, and a ban on the one trying it still only described
     #[test]
+    fn chat_games_plays_pinball_as_a_round() {
+        // (the Up Next screen, then the round: the app told to start the game; the page's report ends it, won by the
+        // top flipper; and the points games' pictures sent with the Suite's state)
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let p = start(&pkg, &json!({ "gamesIntro": 1, "gamesPinball": true, "gamesTalk": "none", "gamesRules_pinball": "Flip it!" }), rt.handle().clone()).unwrap();
+        let last_games = |asked: &Arc<Mutex<Vec<Value>>>| asked.lock().unwrap().iter().rev().find(|a| a["op"] == "suiteWidget").map(|a| a["args"][0].clone()).unwrap_or(Value::Null);
+        let said = rt.block_on(p.call("suiteTest", vec![json!("gamespinball")])).unwrap();
+        assert!(said.as_str().unwrap_or("").contains("Up Next"), "{said}");
+        std::thread::sleep(Duration::from_millis(400));
+        let st = last_games(&asked);
+        assert_eq!(st["games"]["intro"]["kind"], json!("pinball"), "{st:#}");
+        assert_eq!(st["games"]["intro"]["rules"], json!("Flip it!"));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(asked.lock().unwrap().iter().any(|a| a["op"] == "gamePoke" && a["args"][0]["game"] == "pinball" && a["args"][0]["what"] == "round"), "{:#?}", asked.lock().unwrap().iter().map(|a| a["op"].clone()).collect::<Vec<_>>());
+        assert_eq!(last_games(&asked)["games"]["round"]["big"], json!(true));
+        let players = json!([{ "user": "Moth_Lamp", "login": "moth_lamp" }, { "user": "PixelPanda", "login": "pixelpanda" }]);
+        rt.block_on(p.call("dock", vec![json!({ "do": "pinball", "ev": "over", "id": "g1", "players": players, "score": 1000, "share": 500, "prize": 0, "top": "Moth_Lamp", "say": true })])).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let st = last_games(&asked);
+        assert!(st["games"]["round"].is_null(), "{st:#}");
+        assert_eq!(st["games"]["done"]["winner"], json!("Moth_Lamp"));
+        assert_eq!(st["games"]["done"]["answer"], json!("2 players shared 1,000: 500 each"));
+        let fx = rt.block_on(p.call("suiteTest", vec![json!("fxall")])).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let st = last_games(&asked);
+        stop(&p.id);
+        assert_eq!(st["fx"]["list"].as_array().map(|l| l.len()), Some(5), "{fx} {st:#}");
+        assert_eq!(st["fx"]["list"][0]["kind"], json!("slots"));
+    }
+
+    #[test]
+    fn chat_games_plays_plunge_and_pancake_as_rounds() {
+        // (Plunge It!: poked, its page's report ends it, the top plunger wins; Pancake Tower: the same, said as a topple)
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let p = start(&pkg, &json!({ "gamesIntro": 0, "gamesPlunge": true, "gamesPancake": true, "gamesTalk": "none", "gamesPlungeClog": "evil", "gamesTitle_pancake": "Stack Attack" }), rt.handle().clone()).unwrap();
+        let last_games = |asked: &Arc<Mutex<Vec<Value>>>| asked.lock().unwrap().iter().rev().find(|a| a["op"] == "suiteWidget").map(|a| a["args"][0].clone()).unwrap_or(Value::Null);
+        rt.block_on(p.call("suiteTest", vec![json!("gamesplunge")])).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(asked.lock().unwrap().iter().any(|a| a["op"] == "gamePoke" && a["args"][0]["game"] == "plunge" && a["args"][0]["what"] == "round"));
+        let st = last_games(&asked);
+        assert_eq!(st["games"]["play"]["plunge"]["clog"], json!("evil"), "{st:#}");
+        assert_eq!(st["games"]["titles"]["pancake"], json!("Stack Attack"));
+        let players = json!([{ "user": "Moth_Lamp", "login": "moth_lamp" }, { "user": "PixelPanda", "login": "pixelpanda" }]);
+        rt.block_on(p.call("dock", vec![json!({ "do": "plunge", "ev": "over", "id": "p1", "won": true, "winner": "Moth_Lamp", "players": players, "text": "Clog cleared!" })])).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let st = last_games(&asked);
+        assert!(st["games"]["round"].is_null(), "{st:#}");
+        assert_eq!(st["games"]["done"]["winner"], json!("Moth_Lamp"));
+        assert_eq!(st["games"]["done"]["head"], json!("Clog cleared! Moth_Lamp plunged the most!"));
+        rt.block_on(p.call("suiteTest", vec![json!("gamespancake")])).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(last_games(&asked)["games"]["round"]["name"], json!("Stack Attack"));
+        rt.block_on(p.call("dock", vec![json!({ "do": "pancake", "ev": "over", "id": "k1", "won": true, "winner": "PixelPanda", "loser": "Moth_Lamp", "text": "Moth_Lamp toppled it!" })])).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let st = last_games(&asked);
+        stop(&p.id);
+        assert_eq!(st["games"]["done"]["winner"], json!("PixelPanda"), "{st:#}");
+        assert_eq!(st["games"]["done"]["answer"], json!("Moth_Lamp toppled the tower."));
+    }
+
+    #[test]
     fn the_test_chat_runs_for_real() {
         let _one = one_at_a_time();
         let rt = tokio::runtime::Runtime::new().unwrap();

@@ -1,9 +1,9 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "Name": "OmniPulse",
-  "Version": "1.5.0.0",
+  "Version": "1.6.0.0",
   "Author": "SHWYLiE",
-  "Description": "Playback controls for OmniPulse: play, pause, skip, like, favourite, shuffle, repeat, clearing the queue or chat requests, rating Seamless Mix transitions, running your chatbot's actions, and dismissing the Chat Dock's highlighted messages, and the games: Chat Games, Spin the Wheel, Name That Tune and Bumper Rally.",
+  "Description": "Playback controls for OmniPulse: play, pause, skip, like, favourite, shuffle, repeat, clearing the queue or chat requests, rating Seamless Mix transitions, running your chatbot's actions, and dismissing the Chat Dock's highlighted messages, and the games: Chat Games, Spin the Wheel, Name That Tune, Bumper Rally and Chat Pinball.",
   "UUID": "com.shwylie.scclient",
   "Icon": "imgs/plugin",
   "Category": "OmniPulse",
@@ -455,6 +455,73 @@
       "States": [
         {
           "Image": "imgs/actions/rally-popout-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Start Chat Pinball",
+      "UUID": "com.shwylie.scclient.pinball-start",
+      "Icon": "imgs/actions/pinball-start",
+      "Tooltip": "Chat Pinball: starts a new game. Lit while a game is on",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/pinball-start-key"
+        },
+        {
+          "Image": "imgs/actions/pinball-start-on"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Launch Chat Pinball",
+      "UUID": "com.shwylie.scclient.pinball-launch",
+      "Icon": "imgs/actions/pinball-launch",
+      "Tooltip": "Chat Pinball: hold to pull the plunger back, let go to launch the ball",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/pinball-launch-key"
+        },
+        {
+          "Image": "imgs/actions/pinball-launch-on"
+        }
+      ],
+      "UserTitleEnabled": true,
+      "DisableAutomaticStates": true
+    },
+    {
+      "Name": "Stop Chat Pinball",
+      "UUID": "com.shwylie.scclient.pinball-stop",
+      "Icon": "imgs/actions/pinball-stop",
+      "Tooltip": "Chat Pinball: ends the game now",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/pinball-stop-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Pop Out Chat Pinball",
+      "UUID": "com.shwylie.scclient.pinball-popout",
+      "Icon": "imgs/actions/pinball-popout",
+      "Tooltip": "Chat Pinball: the game in a window of its own, with its buttons",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/pinball-popout-key"
         }
       ],
       "UserTitleEnabled": true

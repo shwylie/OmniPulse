@@ -1,0 +1,949 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Chat Pinball</title>
+<!--
+  Chat Pinball: a chat game for a Browser source (1920 x 1080). Every chat message flips a flipper, left or right
+  at random; the streamer launches each ball (hold to pull the plunger back, let go to launch). Everyone who plays
+  shares the score equally. Subs, gifts and bits toss in extra balls. Set in the app: Settings > Streaming > Suite >
+  Chat Pinball (its gear). Reads its settings from /dock/settings.json?page=pinball, chat from /dock/chat.json,
+  subs, gifts, bits and tips from /dock/activity.json, and the app's buttons from /pinball/state.json. With
+  ?preview=1 (the app's own preview) it plays with made-up chat; with ?player=1 it's the pop-out, with its buttons.
+  With ?tall=1 it's the portrait version (1080 x 1920), for a vertical stream like TikTok or YouTube Shorts: the
+  same game, laid out for a tall screen. A window taller than it is wide gets that too, unless ?tall=0.
+-->
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:"Segoe UI",system-ui,sans-serif;color:#fff}
+canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;transition:opacity .6s}
+body.idle canvas{opacity:0}
+body.off{display:none}
+#note{position:fixed;left:50%;bottom:64px;transform:translateX(-50%);padding:14px 26px;font-size:20px;font-weight:700;opacity:0;transition:opacity .4s;background:rgba(12,10,32,.82);border:1px solid rgba(255,255,255,.16);border-radius:14px}
+#note.on{opacity:1}
+#ctl{display:none}
+body.player{background:#05040f}
+body.player #ctl{display:flex;position:fixed;left:50%;bottom:18px;transform:translateX(-50%);gap:8px;align-items:center;padding:8px 10px;border-radius:14px;background:rgba(12,10,32,.86);border:1px solid rgba(255,255,255,.16);color:#fff;font-size:13px;transition:opacity .4s;z-index:5;user-select:none}
+body.player #ctl button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:10px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;touch-action:none}
+body.player #ctl button:hover{background:#22c3ff;color:#001;border-color:#22c3ff}
+body.player #ctl button.held{background:#ff5fa2;color:#fff;border-color:#ff5fa2}
+body.player #ctl #st{opacity:.75;padding:0 8px;white-space:nowrap}
+body.player.calm #ctl{opacity:0}
+body.player.calm{cursor:none}
+</style></head>
+<body class="idle">
+<canvas id="c" width="1920" height="1080"></canvas>
+<div id="note"></div>
+<div id="ctl"></div>
+<script>
+"use strict";
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const Q = new URLSearchParams(location.search);
+// (the screen it's drawn for: 1920 x 1080, or 1080 x 1920 for the portrait version)
+const tallNow = () => Q.get("tall") === "1" || (Q.get("tall") !== "0" && innerHeight > innerWidth * 1.2);
+let TALL = tallNow(), W = TALL ? 1080 : 1920, H = TALL ? 1920 : 1080;
+cv.width = W; cv.height = H;
+const PREVIEW = Q.get("preview") === "1", PLAYER = Q.get("player") === "1";
+const STAGE = /^[0-9a-f]{6},[0-9a-f]{6}$/i.test(Q.get("look") || "") ? Q.get("look").split(",").map((c) => "#" + c) : null;
+
+// ---------------- its settings, as the app keeps them ----------------
+// (the same as docksets.rs's "pinball" defaults)
+const DEFAULTS = { layout: "centre", tallLayout: "stack", pv: "wide", holes: true, scheme: "neon", c1: "#5fd4ff", c2: "#ff5fa2", c3: "#1d1450", room: "scheme", roomc: "#101018", roomPic: "", field: "scheme", fieldPic: "", dim: "55", art: "both",
+  tables: "all", balls: "3", flipMode: "direct", nudge: true, autoLaunch: "0", startCmd: "!pinball", auto: "0", again: false, between: "hide",
+  subBall: "1", giftBall: "each", bitsBall: "100", goldBall: true, maxBalls: "6", say: true, points: "100" };
+let OPT = Object.assign({}, DEFAULTS), OFF = false;
+
+// ---------------- the table (600 x 1000, drawn where the layout puts it) ----------------
+const TW = 600;
+let SC = 1.02, X0 = W / 2 - TW * SC / 2, Y0 = 20;
+const R = 11, CX = 287.5;
+// (the top: a half circle from the left wall round to the right one, the same on every table)
+const AC = [307.5, 287.5], AR = 287.5, A30 = Math.PI / 6;
+let GRAV = 1050, SAVE = 7;
+let walls = [], slings = [], LANES = [], bumpers = [], drops = [], saucers = [], pins = [], flips = [], gate = null, LV = null, levelNo = 0, round = 1;
+function seg(ax, ay, bx, by, o) { const w = Object.assign({ ax, ay, bx, by, e: 0.45, kick: 0, on: true }, o || {}); walls.push(w); return w; }
+function sling(ax, ay, bx, by, cx2, cy2, kick) {
+  seg(ax, ay, bx, by); seg(bx, by, cx2, cy2);
+  const k = { ax, ay, bx: cx2, by: cy2, e: 0.5, kick: kick || 520, on: true, sling: true, lit: 0 }; walls.push(k); slings.push({ pts: [[ax, ay], [bx, by], [cx2, cy2]], k });
+}
+function flipper(side, px, py, len, main) {
+  const rest = side < 0 ? A30 : Math.PI - A30, up = side < 0 ? -A30 : Math.PI + A30;
+  flips.push({ side, px, py, len, rest, up, a: rest, w: 0, hold: 0, store: 0, who: "", at: 0, main });
+}
+function lanes(word, y) {
+  // (top lanes, one a letter: posts between them, centred on the table)
+  const n = word.length, gap = n > 4 ? 50 : 60, x0 = CX - gap * n / 2;
+  for (let i = 0; i <= n; i++) seg(x0 + i * gap, y - 26, x0 + i * gap, y + 26, { e: 0.3, post: true });
+  LANES = [...word].map((ch, i) => ({ x: x0 + gap * (i + 0.5), y, ch, lit: false, at: 0 }));
+}
+function dropBank(x, y0, n) {
+  drops = []; for (let i = 0; i < n; i++) { const w = seg(x, y0 + 9 + i * 42, x, y0 + 45 + i * 42, { e: 0.35, drop: true }); drops.push(w); }
+  seg(x - 6, y0, x - 6, y0 + n * 42 + 12, { e: 0.3 });
+  // (a sloped cap from the wall, so a ball can't come to rest on top of the bank)
+  seg(20, y0 - 22, x - 6, y0, { e: 0.3 });
+}
+// (each table: what's on it, how hard it is, and the goal that clears it)
+const LEVELS = [
+  { name: "Orbit", level: "Easy", goal: "Light all five bumpers", build() {
+      lanes("ORBIT", 92);
+      bumpers = [0, 1, 2, 3, 4].map((k) => { const a = -Math.PI / 2 + k * Math.PI * 2 / 5; return { x: CX + Math.cos(a) * 95, y: 330 + Math.sin(a) * 85, r: 22, mark: false }; });
+      dropBank(46, 380, 4);
+      saucers = [{ x: 112, y: 250, ex: 260, ey: 240 }];
+      sling(70, 700, 70, 772, 140, 822, 480); sling(505, 700, 505, 772, 435, 822, 480);
+      // (a third flipper, high on the right, for a shot back up the middle)
+      seg(555, 520, 528, 548);
+      flipper(1, 522, 560, 58, false);
+      flipper(-1, 200, 900, 72, true); flipper(1, 375, 900, 72, true);
+    }, progress: () => [bumpers.filter((b) => b.mark).length, 5], grav: 1100, save: 5, marks: true },
+  { name: "Neon Lanes", level: "Normal", goal: "Light up C H A T at the top", build() {
+      lanes("CHAT", 92);
+      bumpers = [{ x: 222, y: 250, r: 28 }, { x: 353, y: 250, r: 28 }, { x: 287.5, y: 342, r: 28 }];
+      dropBank(46, 395, 3);
+      saucers = [{ x: 500, y: 455, ex: -380, ey: 260 }];
+      sling(70, 690, 70, 772, 150, 822); sling(505, 690, 505, 772, 425, 822);
+      flipper(-1, 200, 900, 76, true); flipper(1, 375, 900, 76, true);
+    }, progress: () => [stat.words > 0 ? 4 : LANES.filter((l) => l.lit).length, 4], grav: 1080, save: 6 },
+  { name: "Pin Garden", level: "Hard", goal: "Sink the ball in both holes", build() {
+      lanes("WIN", 92);
+      bumpers = [{ x: 240, y: 230, r: 26 }, { x: 335, y: 230, r: 26 }, { x: CX, y: 335, r: 24, move: { x0: CX, amp: 150, sp: 0.9 } }];
+      drops = [];
+      // (a field of pins: the ball rattles down through them)
+      pins = [];
+      for (let row = 0; row < 4; row++) for (let k = 0; k < 7; k++) { const x = 120 + k * 56 + (row % 2 ? 28 : 0), y = 430 + row * 52; if (x < 480 && !(row === 1 && k === 3)) pins.push({ x, y, r: 6, lit: 0 }); }
+      saucers = [{ x: 50, y: 360, ex: 300, ey: 120 }, { x: 524, y: 360, ex: -300, ey: 120 }];
+      sling(70, 710, 70, 772, 135, 822, 420); sling(505, 710, 505, 772, 440, 822, 420);
+      flipper(-1, 200, 900, 68, true); flipper(1, 375, 900, 68, true);
+    }, progress: () => [saucers.filter((h) => h.done).length, 2], grav: 1000, save: 6, lanesLight: true },
+];
+let stat = { banks: 0 }, cleared = false, clearAt = 0;
+// (a table put up: everything on it new)
+function loadLevel(i) {
+  levelNo = clamp(i | 0, 0, LEVELS.length - 1); LV = LEVELS[levelNo];
+  walls = []; slings = []; LANES = []; bumpers = []; drops = []; saucers = []; pins = []; flips = [];
+  for (let k = 0; k < 28; k++) {
+    const a0 = Math.PI + k / 28 * Math.PI, a1 = Math.PI + (k + 1) / 28 * Math.PI;
+    seg(AC[0] + Math.cos(a0) * AR, AC[1] + Math.sin(a0) * AR, AC[0] + Math.cos(a1) * AR, AC[1] + Math.sin(a1) * AR, { arc: true });
+  }
+  seg(20, 287.5, 20, 1000); seg(595, 287.5, 595, 1000);
+  seg(555, 345, 555, 1000, { lane: true });
+  seg(555, 990, 595, 990, { floor: true });
+  // (the gate: once a ball is out of the plunger lane, it can't fall back in)
+  gate = seg(595, 300, 555, 345, { e: 0.3, on: false, gate: true });
+  // (the guides down to the flippers)
+  seg(20, 780, 192, 893); seg(555, 780, 383, 893);
+  LV.build();
+  for (const b of bumpers) { b.lit = 0; b.mark = false; }
+  for (const h of saucers) { h.r = 16; h.ball = null; h.t = 0; h.done = false; }
+  // (round two and on: each table a little faster)
+  GRAV = LV.grav * (1 + (round - 1) * 0.08); SAVE = LV.save;
+  stat = { banks: 0 }; cleared = false;
+}
+
+// ---------------- the look: colour schemes, and your own backgrounds ----------------
+const SCHEMES = {
+  neon:   { room: ["#160f38", "#05040f"], field: ["#1d1450", "#120c34", "#0a0720"], wall: "#5fd4ff", post: "#ff5fa2", gold: "#ffd45f", bumper: "#ff5fa2", inner: "#2a1240", sling: "#8dff6a", target: "#c18bff", rim: "#c18bff", flip: "#ffb3d6", glow: "#ff5fa2", art: ["#ff5fa2", "#5fd4ff"], grid: "#7860ff" },
+  sunset: { room: ["#3a1530", "#12060f"], field: ["#5a2240", "#3a1430", "#1e0a18"], wall: "#ffb36b", post: "#ff6b8b", gold: "#ffe08a", bumper: "#ff6b8b", inner: "#3a0f22", sling: "#ffd06b", target: "#ff9a5c", rim: "#ff7aa8", flip: "#ffe3c4", glow: "#ff8a5c", art: ["#ff9a5c", "#ff6b8b"], grid: "#ff9a5c" },
+  arcade: { room: ["#1a1a2e", "#07070c"], field: ["#123a8f", "#0a2566", "#061433"], wall: "#f2f2f2", post: "#ffd400", gold: "#ffd400", bumper: "#e8202a", inner: "#fff3d6", sling: "#ffd400", target: "#e8202a", rim: "#d8d8d8", flip: "#ffffff", glow: "#ffd400", art: ["#ffd400", "#e8202a"], grid: "#ffffff" },
+  ice:    { room: ["#0f2a3a", "#03101a"], field: ["#164a66", "#0e3550", "#071e30"], wall: "#bff4ff", post: "#7fd8ff", gold: "#e8fbff", bumper: "#5fb8ff", inner: "#0b2a44", sling: "#a8f0ff", target: "#8fa8ff", rim: "#dff8ff", flip: "#ffffff", glow: "#7fd8ff", art: ["#bff4ff", "#5fb8ff"], grid: "#bff4ff" },
+  toxic:  { room: ["#10200a", "#030802"], field: ["#1c3a10", "#11280a", "#081505"], wall: "#b6ff3b", post: "#ff3bd4", gold: "#fff03b", bumper: "#b6ff3b", inner: "#0f2a05", sling: "#3bffcf", target: "#ff3bd4", rim: "#b6ff3b", flip: "#eaffc4", glow: "#b6ff3b", art: ["#b6ff3b", "#ff3bd4"], grid: "#b6ff3b" },
+  mono:   { room: ["#222222", "#050505"], field: ["#2a2a2a", "#1c1c1c", "#101010"], wall: "#ffffff", post: "#bbbbbb", gold: "#ffffff", bumper: "#e6e6e6", inner: "#222222", sling: "#ffffff", target: "#cccccc", rim: "#ffffff", flip: "#ffffff", glow: "#ffffff", art: ["#ffffff", "#888888"], grid: "#ffffff" },
+};
+// (a colour's rgba, and a colour mixed toward another)
+const hexOk = (h, d) => /^#[0-9a-f]{6}$/i.test(String(h || "")) ? String(h) : d;
+function hexRgb(h) { const n = parseInt(String(h).slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+const rgba = (h, a) => { const [r, g, b] = hexRgb(h); return `rgba(${r},${g},${b},${a})`; };
+function mix(a, b, t) { const A = hexRgb(a), B = hexRgb(b); return "#" + A.map((v, i) => Math.round(v + (B[i] - v) * t).toString(16).padStart(2, "0")).join(""); }
+// (your own: walls, bumpers and flippers, and the table, the rest worked out from them)
+function ownScheme(c1, c2, c3) {
+  return { room: [mix(c3, "#000000", 0.3), mix(c3, "#000000", 0.85)], field: [c3, mix(c3, "#000000", 0.35), mix(c3, "#000000", 0.65)], wall: c1, post: c2, gold: "#ffd45f", bumper: c2, inner: mix(c2, "#000000", 0.75), sling: c1, target: mix(c1, c2, 0.5), rim: mix(c1, c2, 0.5), flip: mix(c2, "#ffffff", 0.6), glow: c2, art: [c2, c1], grid: c1 };
+}
+let PAL = SCHEMES.neon;
+const LOOK = { room: "scheme", roomc: "#101018", field: "scheme", art: "both", dim: 0.55, roomPic: null, fieldPic: null };
+// (your pictures: from the widgets' own folder, as the app copied them there)
+const PICS = {};
+const picUrl = (u) => /^\/overlay\/[A-Za-z0-9._-]+$/.test(String(u || "")) ? String(u) : "";
+function picOf(url) { if (!url) return null; if (!PICS[url]) { const i = new Image(); i.src = url; PICS[url] = i; } return PICS[url].complete && PICS[url].naturalWidth ? PICS[url] : null; }
+// (a picture drawn to cover a box, cropped from its middle)
+function cover(img, x, y, w, h) { const k = Math.max(w / img.width, h / img.height), iw = img.width * k, ih = img.height * k; ctx.drawImage(img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih); }
+
+// ---------------- layouts: where the table and its panels sit on the 1920 x 1080 screen ----------------
+// (some leave empty spaces for your own webcam, chat or alerts; each panel: [kind, x, y, width])
+const LAYOUTS = {
+  centre: { table: [654, 20, 1.02], panels: [["feed", 70, 60, 560], ["how", 70, 830, 560], ["score", 1290, 60, 560], ["players", 1290, 420, 560], ["goal", 1290, 850, 560]], holes: [] },
+  left: { table: [40, 20, 1.02], panels: [["score", 690, 40, 400], ["goal", 690, 296, 400], ["players", 690, 437, 400], ["how", 690, 743, 400]], holes: [["Webcam", 1120, 40, 760, 428], ["Chat", 1120, 498, 760, 542]] },
+  right: { table: [1268, 20, 1.02], panels: [["score", 830, 40, 400], ["goal", 830, 296, 400], ["players", 830, 437, 400], ["how", 830, 743, 400]], holes: [["Webcam", 40, 40, 760, 428], ["Chat", 40, 498, 760, 542]] },
+  beside: { table: [654, 20, 1.02], panels: [["score", 1290, 60, 560], ["players", 1290, 420, 560], ["goal", 1290, 850, 560]], holes: [["Webcam", 70, 60, 560, 315], ["Chat", 70, 405, 560, 615]] },
+  corner: { table: [1508, 430, 0.62], panels: [["score", 1508, 40, 372], ["goal", 1508, 272, 372]], holes: [["Alerts", 560, 40, 800, 220], ["Webcam", 40, 770, 480, 270]] },
+};
+// (the portrait version's, on 1080 x 1920; the top and bottom kept clear of the panel sizes TikTok and Shorts draw over)
+const TALL_LAYOUTS = {
+  stack: { table: [158, 340, 1.24], panels: [["score", 40, 40, 490], ["goal", 550, 40, 490], ["players", 40, 1610, 378], ["how", 440, 1610, 600]], holes: [] },
+  cam: { table: [437, 623, 0.98], panels: [["score", 40, 623, 377], ["goal", 40, 865, 377], ["players", 40, 999, 377], ["how", 40, 1288, 377]], holes: [["Webcam", 40, 40, 1000, 563], ["Chat", 40, 1640, 1000, 240]] },
+  low: { table: [511, 980, 0.86], panels: [["score", 40, 980, 440], ["goal", 40, 1259, 440], ["players", 40, 1413, 440]], holes: [["Webcam or Gameplay", 40, 40, 1000, 900]] },
+};
+let LAY = LAYOUTS.centre;
+function layOut() { LAY = TALL ? TALL_LAYOUTS[OPT.tallLayout] || TALL_LAYOUTS.stack : LAYOUTS[OPT.layout] || LAYOUTS.centre; [X0, Y0, SC] = LAY.table; }
+addEventListener("resize", () => { const t = tallNow(); if (t !== TALL) { TALL = t; W = t ? 1080 : 1920; H = t ? 1920 : 1080; cv.width = W; cv.height = H; layOut(); } });
+
+function apply(o) {
+  const was = OPT;
+  OPT = Object.assign({}, DEFAULTS, o || {});
+  OPT.startCmd = String(OPT.startCmd || DEFAULTS.startCmd).trim().split(/\s+/)[0] || DEFAULTS.startCmd;
+  // (on the Chat Games stage: in its theme's colours, over its backdrop: ?look=<c1>,<c2> (hex, no #))
+  if (STAGE) Object.assign(OPT, { scheme: "own", c1: STAGE[0], c2: STAGE[1], c3: mix(STAGE[0], "#05040f", 0.86), room: "clear" });
+  PAL = OPT.scheme === "own" ? ownScheme(hexOk(OPT.c1, DEFAULTS.c1), hexOk(OPT.c2, DEFAULTS.c2), hexOk(OPT.c3, DEFAULTS.c3)) : SCHEMES[OPT.scheme] || SCHEMES.neon;
+  LOOK.room = OPT.room; LOOK.roomc = hexOk(OPT.roomc, DEFAULTS.roomc); LOOK.field = OPT.field; LOOK.art = OPT.art; LOOK.dim = clamp((+OPT.dim || 55) / 100, 0.1, 1);
+  layOut();
+  BALLS = clamp(Math.round(+OPT.balls || 3), 1, 9);
+  // (the table picked changed: a new game on it, if one's on)
+  if ((was.tables !== OPT.tables) && (role === "host" || role === "preview") && state === "play") newGame();
+  if (was.auto !== OPT.auto) autoAt = 0;
+  idleLook();
+}
+let setN = -1;
+async function settingsPoll() {
+  try {
+    const j = await (await fetch("/dock/settings.json?page=pinball" + (PREVIEW ? "&preview=1" : ""), { cache: "no-store" })).json();
+    if (j.n !== setN) { setN = j.n; apply(j.opt && typeof j.opt === "object" ? j.opt : {}); }
+  } catch (e) {}
+  setTimeout(settingsPoll, PREVIEW ? 300 : 1500);
+}
+
+// ---------------- the game ----------------
+let balls = [], score = 0, ballNo = 1, BALLS = 3, mult = 1, high = 0, tilt = false, nudges = [], charge = 0, chargeAt = 0, ballN = 0;
+let state = "idle", overAt = 0, saveUntil = 0, mballLit = false, banner = null, feed = [], now = 0, multi = false, tossQ = [], tossAt = 0, pending = [], gameId = "";
+// (who's playing: by platform and login, their name, and how many flips they've made)
+let players = new Map();
+try { high = +localStorage.getItem("pinballHigh") || 0; } catch (e) {}
+// (which table a game starts on: the first, or the one picked)
+const firstLevel = () => OPT.tables === "all" ? 0 : clamp(+OPT.tables || 0, 0, LEVELS.length - 1);
+// (the goal done: a bonus, then the next table, with the same balls left)
+function goalCheck() {
+  if (cleared || state !== "play") return;
+  const [n, of] = LV.progress();
+  if (n < of) return;
+  cleared = true; clearAt = now;
+  add(5000 * (levelNo + 1) * round);
+  say("TABLE CLEAR! +" + (5000 * (levelNo + 1) * round).toLocaleString(), true);
+}
+function nextTable() {
+  const all = OPT.tables === "all";
+  let i = levelNo;
+  if (all) { i = levelNo + 1; if (i >= LEVELS.length) { i = 0; round++; } } else round++;
+  balls = []; loadLevel(i); newBall(); mballLit = false; multi = false; tilt = false;
+  say((round > 1 && i === 0 && all ? "Round " + round + ": " : "") + "Table " + (i + 1) + ": " + LV.name, true);
+}
+function newBall() { balls.push({ x: 575, y: 990 - R, vx: 0, vy: 0, lane: true, owner: "", slow: 0, id: ++ballN }); gate.on = false; charge = 0; chargeAt = now; }
+function newGame() {
+  balls = []; score = 0; ballNo = 1; mult = 1; tilt = false; nudges = []; state = "play"; mballLit = false; multi = false; players = new Map(); feed = [];
+  gameId = Math.random().toString(36).slice(2, 10);
+  // (supporters' balls from between games: tossed in this one)
+  tossQ = tossQ.concat(pending); pending = [];
+  round = 1; loadLevel(firstLevel());
+  newBall(); say("New game: type anything to flip!", true);
+  idleLook();
+  tell("start", { text: "Chat Pinball is on! Every message you send flips a flipper, and everyone who plays shares the score." });
+}
+// (the game stopped: from the app, or after a game, with Start Another off)
+function stopGame(why) {
+  // (stopped partway: Chat Games told, so a round it started ends now)
+  if (state === "play") tell("stopped");
+  balls = []; state = "idle"; tossQ = []; idleLook();
+  if (why) note(why);
+}
+function say(t, big) { banner = { t, at: now, big: !!big }; }
+// (the score is everyone's: shared equally at the end by all who played)
+function add(pts, b) { score += Math.round(pts * mult * (b && b.gold ? 2 : 1)); }
+const share = () => players.size ? Math.floor(score / players.size) : 0;
+function launch() {
+  for (const b of balls) if (b.lane) { b.vy = -Math.sqrt(2 * GRAV * 960 + (950 * charge) ** 2); b.vx = 0; b.lane = false; b.flying = true; }
+  charge = 0; saveUntil = now + SAVE;
+}
+function lost() {
+  if (balls.length) return;
+  if (now < saveUntil && !tilt) { say("Ball saved!"); newBall(); return; }
+  tilt = false; multi = false;
+  if (ballNo >= BALLS) { gameOver(); return; }
+  ballNo++; mult = 1; newBall(); say("Ball " + ballNo);
+}
+function gameOver() {
+  state = "over"; overAt = now; high = Math.max(high, score);
+  try { if (!PREVIEW) localStorage.setItem("pinballHigh", String(high)); } catch (e) {}
+  const n = players.size;
+  say(n ? "Game over! " + n + (n === 1 ? " player gets " : " players share ") + score.toLocaleString() + (n > 1 ? ": " + share().toLocaleString() + " each" : "") : "Game over", true);
+  // (OmniPulse told: the chatbot gives each player their share as points, says it in chat, and runs A Chat Game
+  // Won's actions for the one who flipped the most)
+  const per = Math.max(0, Math.round(+OPT.points || 0)), each = share();
+  const top = [...players.values()].sort((a, b) => b.flips - a.flips)[0];
+  tell("over", { score, share: each, prize: per > 0 ? Math.floor(each / per) : 0, top: top ? top.user : "", topLogin: top ? top.login : "",
+    players: [...players.values()].slice(0, 500).map((p) => ({ user: p.user, login: p.login, platform: p.platform })) });
+}
+
+// ---------------- chat: every message does something ----------------
+const COLS = ["#ff5fa2", "#5fd4ff", "#ffd45f", "#8dff6a", "#c18bff", "#ff8a5f", "#6affd8", "#ff6a6a"];
+const colOf = (n) => COLS[[...String(n)].reduce((s, c) => s + c.charCodeAt(0), 0) % COLS.length];
+function join(key, user, login, platform) {
+  let p = players.get(key);
+  if (!p) { p = { user, login, platform, flips: 0 }; players.set(key, p); }
+  return p;
+}
+function heard(user, text, key, login, platform) {
+  const t = String(text).trim().toLowerCase();
+  if (state !== "play") { log(user, text, "·"); return; }
+  const p = join(key || user, user, login || user.toLowerCase(), platform || "");
+  if (OPT.nudge && /^!?(nudge|shake)\b/.test(t)) { nudge(); log(user, text, "≈"); return; }
+  // (each message: a flipper, left or right at random)
+  const side = Math.random() < 0.5 ? -1 : 1;
+  flip(side, user); p.flips++;
+  log(user, text, side < 0 ? "L" : "R");
+}
+// (a supporter: balls tossed onto the table in their name, gold if that's on. amount: subs gifted, or bits
+// (a tip's money counts as 100 bits a dollar))
+function supporter(user, kind, amount, key, login, platform) {
+  let n = 0, what = "";
+  if (kind === "sub" && OPT.subBall === "1") { n = 1; what = user + " subbed! Extra ball!"; }
+  if (kind === "gift") { const g = OPT.giftBall; n = g === "each" ? amount : g === "one" ? 1 : 0; what = user + " gifted " + amount + (amount === 1 ? " sub! " : " subs! ") + (n === 1 ? "Extra ball!" : n + " extra balls!"); }
+  if (kind === "bits") { const per = +OPT.bitsBall || 0; n = per ? Math.floor(amount / per) : 0; what = user + " chipped in! " + (n === 1 ? "Extra ball!" : n + " extra balls!"); }
+  n = Math.min(n, 20);
+  log(user, kind === "bits" ? "chipped in" : kind === "gift" ? amount + " gift subs" : "subscribed", kind === "sub" ? "S" : kind === "gift" ? "G" : "B");
+  if (!n) return;
+  if (state === "play") join(key || user, user, login || user.toLowerCase(), platform || "");
+  say(what, true);
+  for (let k = 0; k < n; k++) (state === "play" ? tossQ : pending).push(user);
+  if (pending.length > 40) pending.length = 40;
+}
+function tossBall(user) {
+  // (the table full: points instead)
+  if (balls.filter((b) => !b.lane).length >= (+OPT.maxBalls || 6)) { add(1000); say(user + "'s ball: the table's full, +1,000 instead"); return; }
+  balls.push({ x: CX + (Math.random() - 0.5) * 160, y: 170, vx: (Math.random() - 0.5) * 300, vy: -60, lane: false, owner: user, gold: !!OPT.goldBall, slow: 0, id: ++ballN });
+}
+function flip(side, user) {
+  if (tilt) return;
+  for (const f of flips) {
+    if (f.side !== side) continue;
+    if (OPT.flipMode === "charge") { f.store = Math.min(6, f.store + 1); f.who = user; continue; }
+    f.hold = Math.max(f.hold, 0.17); f.who = user; f.at = now;
+  }
+}
+function nudge() {
+  nudges = nudges.filter((t) => now - t < 6); nudges.push(now);
+  if (nudges.length > 3 && !tilt) { tilt = true; say("TILT! Flippers off for this ball", true); for (const f of flips) f.hold = 0; return; }
+  for (const b of balls) if (!b.lane) { b.vx += (Math.random() - 0.5) * 320; b.vy -= 160; }
+  shake = 0.25;
+}
+function log(user, text, how) { feed.unshift({ user, text: String(text).slice(0, 26), how, at: now }); feed.length = Math.min(feed.length, 11); }
+
+// ---------------- physics ----------------
+function hitSeg(b, w) {
+  const dx = w.bx - w.ax, dy = w.by - w.ay, L2 = dx * dx + dy * dy;
+  let t = ((b.x - w.ax) * dx + (b.y - w.ay) * dy) / L2; t = clamp(t, 0, 1);
+  const cx = w.ax + dx * t, cy = w.ay + dy * t;
+  let nx = b.x - cx, ny = b.y - cy; const d = Math.hypot(nx, ny);
+  if (d >= R || d < 1e-6) return false;
+  nx /= d; ny /= d; b.x = cx + nx * R; b.y = cy + ny * R;
+  const vn = b.vx * nx + b.vy * ny;
+  if (vn < 0) {
+    b.vx -= (1 + w.e) * vn * nx; b.vy -= (1 + w.e) * vn * ny;
+    if (w.kick && vn < -60) { b.vx += nx * w.kick; b.vy += ny * w.kick; w.lit = 0.15; add(10, b); }
+    if (w.drop) { w.on = false; add(250, b); if (drops.every((x) => !x.on)) { add(2500, b); stat.banks++; say("All targets down! Multiball lit"); mballLit = true; const bank = drops; setTimeout(() => { for (const x of bank) x.on = true; }, 1500); } }
+  }
+  return true;
+}
+function hitFlip(b, f) {
+  const tx2 = f.px + Math.cos(f.a) * f.len, ty2 = f.py + Math.sin(f.a) * f.len, dx = tx2 - f.px, dy = ty2 - f.py;
+  let t = ((b.x - f.px) * dx + (b.y - f.py) * dy) / (f.len * f.len); t = clamp(t, 0, 1);
+  const cx = f.px + dx * t, cy = f.py + dy * t, rr2 = 13 - 6 * t;
+  let nx = b.x - cx, ny = b.y - cy; const d = Math.hypot(nx, ny);
+  if (d >= rr2 + R || d < 1e-6) return false;
+  nx /= d; ny /= d; b.x = cx + nx * (rr2 + R); b.y = cy + ny * (rr2 + R);
+  // (the flipper's own speed where it touches)
+  const rx = cx - f.px, ry = cy - f.py, sx = -f.w * ry, sy = f.w * rx;
+  const vn = (b.vx - sx) * nx + (b.vy - sy) * ny;
+  if (vn < 0) { b.vx -= 1.3 * vn * nx; b.vy -= 1.3 * vn * ny; }
+  if (Math.abs(f.w) > 2 && f.who) b.owner = f.who;
+  return true;
+}
+function flipStep(f, h) {
+  const tgt = f.hold > 0 ? f.up : f.rest, d = tgt - f.a, sp = f.hold > 0 ? 30 : 15;
+  if (Math.abs(d) < 1e-5) { f.w = 0; return; }
+  const st = Math.sign(d) * Math.min(Math.abs(d), sp * h); f.w = st / h; f.a += st;
+}
+// (stored flips: fired when a ball comes into reach of that flipper)
+function storedFlips() {
+  for (const f of flips) {
+    if (f.store <= 0 || f.hold > 0) continue;
+    for (const b of balls) {
+      if (b.lane) continue;
+      const mx = f.px + Math.cos(f.rest) * f.len * 0.6, my = f.py + Math.sin(f.rest) * f.len * 0.6;
+      if (Math.hypot(b.x - mx, b.y - my) < 48 && b.vy > -50) { f.store--; f.hold = 0.17; f.at = now; break; }
+    }
+  }
+}
+let shake = 0, pulling = false;
+function step(h) {
+  for (const f of flips) flipStep(f, h);
+  for (const b of balls) {
+    if (b.lane && Math.abs(b.vy) < 1 && b.y >= 990 - R - 0.5) { b.y = 990 - R; continue; }
+    if (saucers.some((s) => s.ball === b)) continue;
+    b.vy += GRAV * h;
+    const sp = Math.hypot(b.vx, b.vy); if (sp > 2600) { b.vx *= 2600 / sp; b.vy *= 2600 / sp; }
+    const ox = b.x, oy = b.y;
+    b.x += b.vx * h; b.y += b.vy * h;
+    for (const w of walls) if (w.on) hitSeg(b, w);
+    for (const f of flips) hitFlip(b, f);
+    // (a safety net: a ball pushed outside the table goes back where it was, bounced)
+    if (b.x < 20 + R - 2 || b.x > 595 - R + 2 || b.y < R - 2 || Math.hypot(b.x - AC[0], b.y - AC[1]) > AR - R + 2 && b.y < AC[1]) { b.x = ox; b.y = oy; b.vx *= -0.5; b.vy = Math.abs(b.vy) * 0.5; }
+    for (const p of bumpers) {
+      let nx = b.x - p.x, ny = b.y - p.y; const d = Math.hypot(nx, ny);
+      if (d < p.r + R && d > 1e-6) {
+        nx /= d; ny /= d; b.x = p.x + nx * (p.r + R); b.y = p.y + ny * (p.r + R);
+        const vn = b.vx * nx + b.vy * ny; if (vn < 0) { b.vx -= 1.8 * vn * nx; b.vy -= 1.8 * vn * ny; }
+        b.vx += nx * 330; b.vy += ny * 330; p.lit = 0.18; add(100, b); shake = Math.max(shake, 0.06);
+        if (LV.marks && !p.mark) { p.mark = true; add(500, b); }
+      }
+    }
+    for (const p of pins) {
+      let nx = b.x - p.x, ny = b.y - p.y; const d = Math.hypot(nx, ny);
+      if (d < p.r + R && d > 1e-6) {
+        nx /= d; ny /= d; b.x = p.x + nx * (p.r + R); b.y = p.y + ny * (p.r + R);
+        const vn = b.vx * nx + b.vy * ny; if (vn < 0) { b.vx -= 1.55 * vn * nx; b.vy -= 1.55 * vn * ny; if (vn < -80) { p.lit = 0.12; add(5, b); } }
+      }
+    }
+    // (too weak to get out of the lane: back on the plunger for another go)
+    if (!b.lane && b.x > 555 && b.y >= 990 - R - 1 && b.vy >= 0) {
+      // (a supporter's ball that rolled into the lane while it was open: tossed in again from the top)
+      if (!b.flying || balls.some((o) => o !== b && o.lane)) { b.dead = true; if (b.owner) tossQ.unshift(b.owner); continue; }
+      b.flying = false; b.lane = true; b.vx = b.vy = 0; b.y = 990 - R; chargeAt = now; say("Not far enough. Pull it back further!");
+    }
+    // (out of the lane: the gate shuts behind it)
+    if (b.lane === false && b.flying && b.x < 545) { b.flying = false; gate.on = true; }
+    // (the top lanes: lit as a ball rolls through)
+    for (const l of LANES) if (Math.abs(b.x - l.x) < 14 && Math.abs(b.y - l.y) < 14 && now - l.at > 0.6) {
+      l.at = now; if (!l.lit) { l.lit = true; add(500, b); }
+      if (LANES.every((x) => x.lit)) {
+        const word = LANES.map((x) => x.ch).join(" "); stat.words = (stat.words || 0) + 1;
+        if (LV.lanesLight && !mballLit) { mballLit = true; say(word + "! Multiball lit"); } else { mult = Math.min(5, mult + 1); say(word + "! Bonus x" + mult); }
+        for (const x of LANES) x.lit = false;
+      }
+    }
+    // (the saucer: holds it a moment, then spits it out; with multiball lit, two more balls come too)
+    for (const saucer of saucers) if (!saucer.ball && !saucers.some((s) => s.ball === b) && Math.hypot(b.x - saucer.x, b.y - saucer.y) < 13 && Math.hypot(b.vx, b.vy) < 1100) {
+      saucer.ball = b; saucer.t = 1.3; saucer.done = true; b.x = saucer.x; b.y = saucer.y; b.vx = b.vy = 0; add(1000, b);
+      if (mballLit) { mballLit = false; multi = true; say("MULTIBALL!", true); for (let k = 0; k < 2; k++) balls.push({ x: 287.5 + (k ? 60 : -60), y: 160, vx: (k ? 1 : -1) * 120, vy: 0, lane: false, owner: b.owner, slow: 0, id: ++ballN }); }
+    }
+  }
+  // (balls against each other)
+  for (let i = 0; i < balls.length; i++) for (let j = i + 1; j < balls.length; j++) {
+    const a = balls[i], c = balls[j]; let nx = c.x - a.x, ny = c.y - a.y; const d = Math.hypot(nx, ny);
+    if (d < 2 * R && d > 1e-6) {
+      nx /= d; ny /= d; const o = (2 * R - d) / 2; a.x -= nx * o; a.y -= ny * o; c.x += nx * o; c.y += ny * o;
+      const vn = (c.vx - a.vx) * nx + (c.vy - a.vy) * ny; if (vn < 0) { a.vx += vn * nx; a.vy += vn * ny; c.vx -= vn * nx; c.vy -= vn * ny; }
+    }
+  }
+  const before = balls.length;
+  balls = balls.filter((b) => b.y < 1030 && !b.dead);
+  if (balls.length < before) { if (!balls.length) lost(); else if (balls.length === 1 && multi) { multi = false; say("Multiball over"); } }
+}
+
+// ---------------- each frame: the game run by the copy that runs it ----------------
+function run(dt) {
+  // (the preview's made-up chat and supporters)
+  if (PREVIEW) fakeChat(dt);
+  for (const f of flips) f.hold = Math.max(0, f.hold - dt);
+  if (OPT.flipMode === "charge") storedFlips();
+  // (the streamer's plunger: pulled back while held, launched when let go)
+  const waiting = state === "play" && balls.some((b) => b.lane);
+  if (waiting && pulling) charge = Math.min(1, charge + dt / 1.2);
+  if (!waiting) { chargeAt = now; if (!pulling) charge = 0; }
+  // (or by itself, if that's on (always in the preview), at a random strength)
+  const auto = PREVIEW ? 2.5 : +OPT.autoLaunch || (inRound ? 4 : 0);
+  if (waiting && !pulling && auto && now - chargeAt > auto) { charge = 0.25 + Math.random() * 0.75; launch(); }
+  for (const saucer of saucers) if (saucer.ball) { saucer.t -= dt; if (saucer.t <= 0) { const b = saucer.ball; saucer.ball = null; b.y += 18; b.vx = saucer.ex; b.vy = saucer.ey; } }
+  for (const p of bumpers) if (p.move) p.x = p.move.x0 + Math.sin(now * p.move.sp) * p.move.amp;
+  for (const p of pins) p.lit = Math.max(0, p.lit - dt);
+  goalCheck();
+  // (supporters' balls: one every 0.6 s, while a game's on and a table isn't changing)
+  if (tossQ.length && state === "play" && !cleared && now - tossAt > 0.6) { tossAt = now; tossBall(tossQ.shift()); }
+  if (cleared && now - clearAt > 2.6 && state === "play") nextTable();
+  // (a ball sat still somewhere: shaken loose)
+  for (const b of balls) { if (b.lane || saucers.some((h) => h.ball === b)) continue; b.slow = Math.hypot(b.vx, b.vy) < 12 ? b.slow + dt : 0; if (b.slow > 3) { b.vy = -400; b.vx = (Math.random() - 0.5) * 300; b.slow = 0; } }
+  if (state === "play" && !cleared) { const n = 10; for (let k = 0; k < n; k++) step(dt / n); }
+  for (const p of bumpers) p.lit = Math.max(0, p.lit - dt);
+  for (const s of slings) s.k.lit = Math.max(0, s.k.lit - dt);
+  // (after a game: another (always in the preview), or none until it's started again)
+  if (state === "over" && now - overAt > 9) { if (PREVIEW || (OPT.again && !inRound)) newGame(); else { inRound = false; stopGame(); } }
+}
+// (the preview: made-up viewers, three messages a second, and a sub now and then)
+const NAMES = ["pixel_panda", "Moth_Lamp", "GrillMaster", "duckzilla", "nova", "Kestrel", "Orbit", "tiny_taco", "RustyComet", "ghost_lazy", "llama_lazy", "SaltyDuck", "neon_ninja", "fox_rusty", "HyperTaco", "squid_pixel"];
+let fakeAcc = 0, fakeSubAt = 20;
+function fakeChat(dt) {
+  if (state === "idle") newGame();
+  fakeAcc += dt * 3;
+  while (fakeAcc >= 1) {
+    fakeAcc--;
+    const u = NAMES[Math.floor(Math.random() * NAMES.length)], r = Math.random();
+    heard(u, r < 0.03 && OPT.nudge ? "!nudge" : ["lol", "GG", "flip it!", "nooo", "LETS GO", "that bumper", "pog", "save it", "hi", "W", "clutch", "ez"][Math.floor(Math.random() * 12)], "x:" + u);
+  }
+  if (state === "play" && now > fakeSubAt) { fakeSubAt = now + 25 + Math.random() * 20; const u = NAMES[Math.floor(Math.random() * NAMES.length)]; supporter(u, "sub", 1, "x:" + u); }
+}
+
+// ---------------- drawing ----------------
+const tx = (x) => X0 + x * SC, ty = (y) => Y0 + y * SC;
+function glowLine(ax, ay, bx, by, col, w, blur) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.shadowColor = col; ctx.shadowBlur = blur; ctx.beginPath(); ctx.moveTo(tx(ax), ty(ay)); ctx.lineTo(tx(bx), ty(by)); ctx.stroke(); ctx.shadowBlur = 0; }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function draw() {
+  ctx.save();
+  if (shake > 0) ctx.translate((Math.random() - 0.5) * shake * 40, (Math.random() - 0.5) * shake * 40);
+  // (the room)
+  ctx.clearRect(-50, -50, W + 100, H + 100);
+  const roomPic = LOOK.room === "pic" ? picOf(picUrl(OPT.roomPic)) : null;
+  if (LOOK.room === "colour") { ctx.fillStyle = LOOK.roomc; ctx.fillRect(-50, -50, W + 100, H + 100); }
+  else if (roomPic) { cover(roomPic, -50, -50, W + 100, H + 100); ctx.fillStyle = `rgba(0,0,0,${1 - LOOK.dim})`; ctx.fillRect(-50, -50, W + 100, H + 100); }
+  else if (LOOK.room !== "clear") { const bg = ctx.createRadialGradient(W / 2, H / 2, 100, W / 2, H / 2, 1100); bg.addColorStop(0, PAL.room[0]); bg.addColorStop(1, PAL.room[1]); ctx.fillStyle = bg; ctx.fillRect(-50, -50, W + 100, H + 100); }
+  // (the playfield)
+  ctx.save();
+  ctx.beginPath(); ctx.moveTo(tx(20), ty(1000)); ctx.lineTo(tx(20), ty(287.5)); ctx.arc(tx(AC[0]), ty(AC[1]), AR * SC, Math.PI, 0); ctx.lineTo(tx(595), ty(1000)); ctx.closePath();
+  const pf = ctx.createLinearGradient(0, ty(0), 0, ty(1000)); pf.addColorStop(0, PAL.field[0]); pf.addColorStop(0.6, PAL.field[1]); pf.addColorStop(1, PAL.field[2]);
+  ctx.fillStyle = pf; ctx.fill(); ctx.clip();
+  // (your picture under the glass, dimmed so the ball shows)
+  const fieldPic = LOOK.field === "pic" ? picOf(picUrl(OPT.fieldPic)) : null;
+  if (fieldPic) { cover(fieldPic, tx(20), ty(0), 575 * SC, 1000 * SC); ctx.fillStyle = `rgba(0,0,0,${1 - LOOK.dim})`; ctx.fillRect(tx(0), ty(0), 600 * SC, 1000 * SC); }
+  // (the art under the glass: a grid, a slow starburst)
+  if (LOOK.art === "both" || LOOK.art === "grid") {
+    ctx.strokeStyle = rgba(PAL.grid, 0.08); ctx.lineWidth = 1;
+    for (let x = 0; x <= 600; x += 30) { ctx.beginPath(); ctx.moveTo(tx(x), ty(0)); ctx.lineTo(tx(x), ty(1000)); ctx.stroke(); }
+    for (let y = 0; y <= 1000; y += 30) { ctx.beginPath(); ctx.moveTo(tx(0), ty(y)); ctx.lineTo(tx(600), ty(y)); ctx.stroke(); }
+  }
+  if (LOOK.art === "both" || LOOK.art === "burst") {
+    ctx.save(); ctx.translate(tx(CX), ty(600)); ctx.rotate(now * 0.05);
+    for (let k = 0; k < 16; k++) { ctx.rotate(Math.PI / 8); ctx.fillStyle = rgba(PAL.art[k % 2], 0.05); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-40 * SC, -330 * SC); ctx.lineTo(40 * SC, -330 * SC); ctx.fill(); }
+    ctx.restore();
+  }
+  ctx.restore();
+  // (walls)
+  for (const w of walls) {
+    if (!w.on || w.drop || w.sling) continue;
+    glowLine(w.ax, w.ay, w.bx, w.by, w.gate ? PAL.gold : w.post ? PAL.post : PAL.wall, (w.arc ? 5 : 4) * Math.min(1, SC), 14);
+  }
+  const font = (wt, px) => `${wt} ${Math.round(px * Math.min(1, SC + 0.15))}px 'Segoe UI', sans-serif`;
+  // (the top lanes' lights)
+  for (const l of LANES) {
+    ctx.fillStyle = l.lit ? PAL.gold : rgba(PAL.gold, 0.15); ctx.shadowColor = PAL.gold; ctx.shadowBlur = l.lit ? 22 : 0;
+    ctx.beginPath(); ctx.arc(tx(l.x), ty(l.y + 46), 13 * SC, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+    ctx.fillStyle = l.lit ? PAL.field[2] : "rgba(255,255,255,.5)"; ctx.font = font(800, 15); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(l.ch, tx(l.x), ty(l.y + 46) + 1);
+  }
+  // (pins)
+  for (const p of pins) {
+    ctx.fillStyle = p.lit > 0 ? "#ffffff" : PAL.post; ctx.shadowColor = PAL.post; ctx.shadowBlur = p.lit > 0 ? 18 : 6;
+    ctx.beginPath(); ctx.arc(tx(p.x), ty(p.y), p.r * SC, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+  }
+  // (bumpers; on Orbit, a ring round each one already lit)
+  for (const p of bumpers) {
+    if (p.mark) { ctx.strokeStyle = PAL.gold; ctx.lineWidth = 4 * SC; ctx.shadowColor = PAL.gold; ctx.shadowBlur = 16; ctx.beginPath(); ctx.arc(tx(p.x), ty(p.y), (p.r + 9) * SC, 0, Math.PI * 2); ctx.stroke(); ctx.shadowBlur = 0; }
+    const on = p.lit > 0, X = tx(p.x), Y = ty(p.y), r = p.r * SC * (on ? 1.08 : 1);
+    ctx.fillStyle = "rgba(0,0,0,.4)"; ctx.beginPath(); ctx.arc(X + 4 * SC, Y + 6 * SC, r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowColor = PAL.bumper; ctx.shadowBlur = on ? 40 : 14;
+    ctx.fillStyle = on ? mix(PAL.bumper, "#ffffff", 0.7) : PAL.bumper; ctx.beginPath(); ctx.arc(X, Y, r, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+    ctx.fillStyle = PAL.inner; ctx.beginPath(); ctx.arc(X, Y, r * 0.62, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = on ? "#fff" : (PAL.inner === "#fff3d6" ? "#e8202a" : PAL.gold); ctx.font = font(800, 15); ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("100", X, Y + 1);
+  }
+  // (slingshots)
+  for (const s of slings) {
+    ctx.beginPath(); s.pts.forEach(([x, y], i) => (i ? ctx.lineTo(tx(x), ty(y)) : ctx.moveTo(tx(x), ty(y)))); ctx.closePath();
+    ctx.fillStyle = rgba(PAL.sling, s.k.lit > 0 ? 0.6 : 0.16); ctx.fill();
+    glowLine(s.k.ax, s.k.ay, s.k.bx, s.k.by, PAL.sling, (s.k.lit > 0 ? 7 : 4) * Math.min(1, SC), s.k.lit > 0 ? 30 : 12);
+  }
+  // (drop targets)
+  for (const d of drops) {
+    ctx.fillStyle = d.on ? PAL.target : rgba(PAL.target, 0.12); ctx.shadowColor = PAL.target; ctx.shadowBlur = d.on ? 14 : 0;
+    rr(tx(d.ax) - 2 * SC, ty(d.ay) + 2 * SC, 10 * SC, (d.by - d.ay) * SC - 4 * SC, 3); ctx.fill(); ctx.shadowBlur = 0;
+  }
+  // (the saucers)
+  for (const saucer of saucers) {
+    ctx.fillStyle = "#05030c"; ctx.strokeStyle = mballLit ? PAL.gold : rgba(PAL.gold, 0.35); ctx.lineWidth = 4 * SC; ctx.shadowColor = PAL.gold; ctx.shadowBlur = mballLit ? 26 + Math.sin(now * 8) * 10 : 0;
+    ctx.beginPath(); ctx.arc(tx(saucer.x), ty(saucer.y), saucer.r * SC, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0;
+    ctx.fillStyle = mballLit ? PAL.gold : "rgba(255,255,255,.35)"; ctx.font = font(700, 12); ctx.textAlign = "center"; ctx.fillText(mballLit ? "MULTIBALL" : saucer.done && saucers.length > 1 ? "SUNK" : "HOLE", tx(saucer.x), ty(saucer.y + 32));
+  }
+  // (the plunger and its pull)
+  const spring = 18 + charge * 60;
+  ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = 3 * SC; ctx.beginPath();
+  for (let k = 0; k <= 8; k++) { const yy = ty(990) + k * (spring * SC / 8); ctx.lineTo(tx(575) + (k % 2 ? 9 : -9) * SC, yy); } ctx.stroke();
+  if (balls.some((b) => b.lane) && !balls.some((b) => !b.lane) && state === "play") {
+    // (up the launch lane itself, so it never covers a panel)
+    ctx.save(); ctx.translate(tx(575), ty(800)); ctx.rotate(-Math.PI / 2); ctx.scale(SC, SC);
+    ctx.font = "800 22px 'Segoe UI', sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillStyle = PAL.sling; ctx.globalAlpha = 0.6 + Math.sin(now * 4) * 0.4;
+    ctx.fillText(charge > 0 ? "PULLING..." : "READY TO LAUNCH", 0, 0); ctx.globalAlpha = 1; ctx.restore();
+  }
+  if (balls.some((b) => b.lane)) {
+    ctx.fillStyle = "rgba(255,255,255,.12)"; rr(tx(600) + 14 * SC, ty(700), 18 * SC, 290 * SC, 9 * SC); ctx.fill();
+    const g = ctx.createLinearGradient(0, ty(990), 0, ty(700)); g.addColorStop(0, PAL.sling); g.addColorStop(1, PAL.post);
+    ctx.fillStyle = g; if (charge > 0) { rr(tx(600) + 14 * SC, ty(990) - charge * 290 * SC, 18 * SC, charge * 290 * SC, 9 * SC); ctx.fill(); }
+  }
+  // (flippers, and who flipped each last)
+  for (const f of flips) {
+    const x2 = f.px + Math.cos(f.a) * f.len, y2 = f.py + Math.sin(f.a) * f.len, nx = -Math.sin(f.a), ny = Math.cos(f.a);
+    ctx.beginPath(); ctx.moveTo(tx(f.px + nx * 13), ty(f.py + ny * 13)); ctx.lineTo(tx(x2 + nx * 7), ty(y2 + ny * 7));
+    ctx.arc(tx(x2), ty(y2), 7 * SC, f.a + Math.PI / 2, f.a - Math.PI / 2, true);
+    ctx.lineTo(tx(f.px - nx * 13), ty(f.py - ny * 13)); ctx.arc(tx(f.px), ty(f.py), 13 * SC, f.a - Math.PI / 2, f.a + Math.PI / 2, true);
+    const up = f.hold > 0;
+    ctx.fillStyle = tilt ? "#555" : up ? "#ffffff" : PAL.flip; ctx.shadowColor = PAL.glow; ctx.shadowBlur = up ? 30 : 12; ctx.fill(); ctx.shadowBlur = 0;
+    if (f.who && f.main) { ctx.font = font(700, 15); ctx.fillStyle = colOf(f.who); ctx.globalAlpha = clamp(1.6 - (now - f.at) * 0.5, 0.25, 1); ctx.textAlign = f.side < 0 ? "right" : "left"; ctx.textBaseline = "alphabetic"; ctx.fillText(f.who, tx(f.side < 0 ? 175 : 400), ty(975)); ctx.textAlign = "center"; ctx.globalAlpha = 1; }
+    if (f.store > 0) { ctx.fillStyle = PAL.gold; for (let k = 0; k < f.store; k++) { ctx.beginPath(); ctx.arc(tx(f.px) + (f.side < 0 ? -1 : 1) * (k * 12 + 10) * SC, ty(f.py + 60), 4 * SC, 0, Math.PI * 2); ctx.fill(); } }
+  }
+  // (balls, each with the name of whoever flipped it last)
+  for (const b of balls) {
+    const X = tx(b.x), Y = ty(b.y), r = R * SC;
+    ctx.fillStyle = "rgba(0,0,0,.45)"; ctx.beginPath(); ctx.arc(X + 4 * SC, Y + 6 * SC, r, 0, Math.PI * 2); ctx.fill();
+    const g = ctx.createRadialGradient(X - r * 0.4, Y - r * 0.4, 1, X, Y, r);
+    if (b.gold) { g.addColorStop(0, "#fffbe0"); g.addColorStop(0.5, "#ffd45f"); g.addColorStop(1, "#a8701a"); ctx.shadowColor = "#ffd45f"; ctx.shadowBlur = 18; }
+    else { g.addColorStop(0, "#ffffff"); g.addColorStop(0.5, "#c9cfe6"); g.addColorStop(1, "#5d6384"); }
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(X, Y, r, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+    if (b.owner && !b.lane) { ctx.font = font(700, 14); ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.fillStyle = b.gold ? "#ffd45f" : colOf(b.owner); ctx.shadowColor = "#000"; ctx.shadowBlur = 6; ctx.fillText((b.gold ? "★ " : "") + b.owner, X, Y - 20 * SC); ctx.shadowBlur = 0; }
+  }
+  // (the cabinet's rim)
+  ctx.beginPath(); ctx.moveTo(tx(20), ty(1000)); ctx.lineTo(tx(20), ty(287.5)); ctx.arc(tx(AC[0]), ty(AC[1]), AR * SC, Math.PI, 0); ctx.lineTo(tx(595), ty(1000));
+  ctx.strokeStyle = PAL.rim; ctx.lineWidth = 10 * SC; ctx.shadowColor = PAL.rim; ctx.shadowBlur = 30; ctx.stroke(); ctx.shadowBlur = 0;
+  ctx.restore();
+  panels();
+}
+function panel(x, y, w, h) { ctx.fillStyle = rgba(mix(PAL.field[2], "#000000", 0.3), 0.85); rr(x, y, w, h, 22); ctx.fill(); ctx.strokeStyle = rgba(PAL.rim, 0.35); ctx.lineWidth = 2; ctx.stroke(); }
+// (each panel drawn at its home spot, 560 wide; the layout moves and sizes it)
+const HOME = { feed: [70, 60, 760], how: [70, 830, 190], score: [1290, 60, 330], players: [1290, 420, 400], goal: [1290, 850, 170] };
+const PIECES = {};
+PIECES.feed = () => {
+  panel(70, 60, 560, 760);
+  ctx.textAlign = "left"; ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = "700 22px 'Segoe UI', sans-serif"; ctx.fillText("CHAT AT THE FLIPPERS", 100, 110);
+  feed.forEach((m, i) => {
+    const y = 165 + i * 58, a = clamp(1.4 - (now - m.at) * 0.08, 0.35, 1);
+    ctx.globalAlpha = a;
+    const tag = { L: ["◀ LEFT", PAL.wall], R: ["RIGHT ▶", PAL.post], "≈": ["NUDGE", PAL.gold], S: ["★ SUB", "#ffd45f"], G: ["★ GIFTS", "#ffd45f"], B: ["★ GAVE", "#ffd45f"], "·": ["", "#fff"] }[m.how] || ["", "#fff"];
+    ctx.font = "800 18px 'Segoe UI', sans-serif"; const tw = tag[0] ? ctx.measureText(tag[0]).width + 30 : 0;
+    ctx.fillStyle = colOf(m.user); ctx.font = "700 24px 'Segoe UI', sans-serif";
+    const name = fit(m.user, 300); ctx.fillText(name, 100, y);
+    const nw = ctx.measureText(name).width;
+    ctx.fillStyle = "rgba(255,255,255,.8)"; ctx.font = "500 22px 'Segoe UI', sans-serif"; ctx.fillText(fit(m.text, Math.max(0, 600 - tw - 124 - nw)), 112 + nw, y);
+    if (tag[0]) { ctx.font = "800 18px 'Segoe UI', sans-serif"; const w = ctx.measureText(tag[0]).width; ctx.fillStyle = tag[1]; rr(600 - w - 24, y - 22, w + 18, 30, 8); ctx.globalAlpha = a * 0.22; ctx.fill(); ctx.globalAlpha = a; ctx.fillText(tag[0], 600 - w - 15, y); }
+    ctx.globalAlpha = 1;
+  });
+  if (!feed.length) { ctx.fillStyle = "rgba(255,255,255,.45)"; ctx.font = "500 22px 'Segoe UI', sans-serif"; ctx.fillText(state === "play" ? "Type anything in chat to flip." : "Messages show here during a game.", 100, 165); }
+};
+// (text cut to a width, with an ellipsis)
+function fit(t, w) { t = String(t); if (w <= 0) return ""; if (ctx.measureText(t).width <= w) return t; while (t.length > 1 && ctx.measureText(t + "…").width > w) t = t.slice(0, -1); return t + "…"; }
+PIECES.how = () => {
+  panel(70, 830, 560, 190);
+  ctx.fillStyle = "#fff"; ctx.font = "800 26px 'Segoe UI', sans-serif"; ctx.fillText("Every message flips!", 100, 872);
+  ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = "500 21px 'Segoe UI', sans-serif";
+  const gifts = OPT.subBall === "1" || OPT.giftBall !== "0" || OPT.bitsBall !== "0";
+  const lines = ["Each message flips a flipper, left or right", OPT.nudge ? "at random. !nudge shakes the table, gently." : "at random. Keep chatting to keep it alive!", gifts ? "Subs, gifts and bits toss in extra balls." : "", "Everyone who plays shares the score equally."].filter(Boolean);
+  lines.forEach((l, i) => ctx.fillText(l, 100, 910 + i * 30));
+};
+PIECES.score = () => {
+  panel(1290, 60, 560, 330);
+  ctx.textAlign = "left"; ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = "700 22px 'Segoe UI', sans-serif"; ctx.fillText("SCORE", 1320, 110);
+  ctx.fillStyle = "#fff"; ctx.font = "900 84px 'Segoe UI', sans-serif"; ctx.shadowColor = PAL.glow; ctx.shadowBlur = 24; ctx.fillText(score.toLocaleString(), 1320, 200); ctx.shadowBlur = 0;
+  ctx.font = "700 28px 'Segoe UI', sans-serif"; ctx.fillStyle = PAL.wall; ctx.fillText(state === "idle" ? "NO GAME ON" : "BALL " + Math.min(ballNo, BALLS) + " / " + BALLS, 1320, 260);
+  if (state !== "idle") { ctx.fillStyle = PAL.gold; ctx.fillText("BONUS x" + mult, 1560, 260); }
+  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = "600 22px 'Segoe UI', sans-serif"; ctx.fillText("HIGH SCORE  " + Math.max(high, score).toLocaleString(), 1320, 330);
+  if (tilt) { ctx.fillStyle = "#ff6a6a"; ctx.font = "900 28px 'Segoe UI', sans-serif"; ctx.fillText("TILT", 1740, 330); }
+};
+PIECES.players = () => {
+  panel(1290, 420, 560, 400);
+  ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = "700 22px 'Segoe UI', sans-serif"; ctx.fillText("EVERYONE SHARES THE SCORE", 1320, 470);
+  ctx.fillStyle = "#fff"; ctx.font = "900 54px 'Segoe UI', sans-serif"; ctx.fillText(String(players.size), 1320, 538);
+  const pw = ctx.measureText(String(players.size)).width;
+  ctx.font = "700 26px 'Segoe UI', sans-serif"; ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.fillText(players.size === 1 ? "player" : "players", 1334 + pw, 538);
+  ctx.textAlign = "right"; ctx.fillStyle = PAL.gold; ctx.font = "900 40px 'Segoe UI', sans-serif"; ctx.fillText(share().toLocaleString(), 1820, 532);
+  ctx.font = "600 20px 'Segoe UI', sans-serif"; ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.fillText("points each so far", 1820, 560); ctx.textAlign = "left";
+  // (who's playing: the latest to join in, as many as fit)
+  const names = [...players.values()].map((p) => p.user).reverse();
+  let x = 1320, y = 615; ctx.font = "700 22px 'Segoe UI', sans-serif";
+  for (const n0 of names) {
+    const n = fit(n0, 480), w = ctx.measureText(n).width + 26;
+    if (x + w > 1830) { x = 1320; y += 44; }
+    if (y > 790) break;
+    ctx.fillStyle = rgba(colOf(n0), 0.16); rr(x, y - 26, w, 36, 10); ctx.fill();
+    ctx.fillStyle = colOf(n0); ctx.fillText(n, x + 13, y);
+    x += w + 8;
+  }
+  if (!names.length) { ctx.fillStyle = "rgba(255,255,255,.45)"; ctx.font = "500 22px 'Segoe UI', sans-serif"; ctx.fillText("Chat to join in. Everyone who plays", 1320, 620); ctx.fillText("gets an equal share of the score.", 1320, 650); }
+};
+PIECES.goal = () => {
+  panel(1290, 850, 560, 170);
+  const [gn, gof] = LV.progress();
+  ctx.textAlign = "left"; ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = "700 22px 'Segoe UI', sans-serif";
+  ctx.fillText("TABLE " + (levelNo + 1) + " OF " + LEVELS.length + " · " + LV.level.toUpperCase() + (round > 1 ? " · ROUND " + round : ""), 1320, 895);
+  ctx.fillStyle = "#fff"; ctx.font = "800 30px 'Segoe UI', sans-serif"; ctx.fillText(LV.name, 1320, 935);
+  ctx.fillStyle = "rgba(255,255,255,.8)"; ctx.font = "500 21px 'Segoe UI', sans-serif"; ctx.fillText(LV.goal, 1320, 972);
+  for (let k = 0; k < gof; k++) { ctx.fillStyle = k < gn ? PAL.gold : "rgba(255,255,255,.15)"; ctx.shadowColor = PAL.gold; ctx.shadowBlur = k < gn ? 12 : 0; rr(1320 + k * 46, 990, 38, 12, 6); ctx.fill(); ctx.shadowBlur = 0; }
+};
+function panels() {
+  ctx.textBaseline = "alphabetic";
+  for (const [kind, x, y, w] of LAY.panels) {
+    const [hx, hy] = HOME[kind], k = w / 560;
+    ctx.save(); ctx.translate(x - hx * k, y - hy * k); ctx.scale(k, k); ctx.textAlign = "left"; PIECES[kind](); ctx.restore();
+  }
+  // (the empty spaces, marked in the app's preview while you set it up; never on stream)
+  if (PREVIEW && OPT.holes) for (const [label, x, y, w, h] of LAY.holes) {
+    ctx.save(); ctx.setLineDash([14, 10]); ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = 3; rr(x, y, w, h, 18); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(255,255,255,.05)"; ctx.fill();
+    ctx.textAlign = "center"; ctx.fillStyle = "rgba(255,255,255,.75)"; ctx.font = "800 34px 'Segoe UI', sans-serif"; ctx.fillText(label, x + w / 2, y + h / 2);
+    ctx.font = "500 20px 'Segoe UI', sans-serif"; ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.fillText(w + " x " + h + " · left empty for your own", x + w / 2, y + h / 2 + 34); ctx.restore();
+  }
+  // (a banner; with no game on, what's next)
+  let bn = banner && now - banner.at < (banner.big ? 6 : 2.6) ? banner : null, a = 1;
+  if (bn) a = clamp((bn.big ? 6 : 2.6) - (now - bn.at), 0, 1);
+  else if (state === "idle") { const t = idleText(); if (t) bn = { t, big: false }; }
+  if (bn) {
+    // (over the table: no wider than the table and a bit, and kept on the screen)
+    ctx.font = (bn.big ? "900 52px" : "800 34px") + " 'Segoe UI', sans-serif";
+    const w = ctx.measureText(bn.t).width + 60, k = Math.min(Math.max(0.6, SC), (TW * SC * (TALL ? 1 : 1.25)) / w);
+    const bx = clamp(X0 + 307 * SC, (w * k) / 2 + 10, W - (w * k) / 2 - 10), by = Y0 + 450 * SC;
+    ctx.save(); ctx.translate(bx, by); ctx.scale(k, k);
+    ctx.globalAlpha = a; ctx.textAlign = "center"; panel(-w / 2, 0, w, bn.big ? 90 : 66);
+    ctx.fillStyle = "#fff"; ctx.shadowColor = PAL.glow; ctx.shadowBlur = 20; ctx.fillText(bn.t, 0, bn.big ? 62 : 44); ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+  ctx.textAlign = "left";
+}
+// (no game on: when the next one is, or how to start one)
+function idleText() {
+  if (OFF) return "Switch Chat Games on in the app's Widgets list.";
+  const left = role === "follow" ? nextIn : autoAt ? Math.max(0, autoAt - Date.now()) : 0;
+  if (left > 0) { const s = Math.ceil(left / 1000); return "Next game in " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+  return PLAYER ? "No game on. Click Start a Game, or press S." : "The next game starts soon.";
+}
+
+// ---------------- telling OmniPulse: a game started, and its end (never from the preview) ----------------
+// (the chatbot says them in chat if Say It in Chat is on, gives each player their points, and runs A Chat Game
+// Won's actions. Each game's id goes with them, so two copies of this page open report a game once)
+function tell(ev, more) {
+  if (PREVIEW || role !== "host") return;
+  const body = Object.assign({ do: "pinball", ev, id: gameId, say: !!OPT.say }, more || {});
+  fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+}
+let noteT = 0;
+function note(t) { const n = $("note"); n.textContent = t; n.classList.toggle("on", !!t); clearTimeout(noteT); if (t) noteT = setTimeout(() => n.classList.remove("on"), 5000); }
+
+// ---------------- chat, and subs, gifts, bits and tips ----------------
+const cmdOf = (s) => String(s || "").trim().toLowerCase().split(/\s+/)[0] || "";
+const isMod = (m) => (m.badges || []).some((b) => /^(moderator|broadcaster)(\/|_|$)/.test(String(b).toLowerCase()));
+function chatIn(m) {
+  if (m.notice || m.gone || OFF || m.self) return;
+  const login = String(m.login || m.user || "").toLowerCase(), name = String(m.user || login).slice(0, 24);
+  if (!login) return;
+  const key = (m.platform || "twitch") + ":" + login;
+  // (a moderator's start command, with no game on)
+  if (cmdOf(m.text) === cmdOf(OPT.startCmd) && state !== "play") { if (isMod(m)) newGame(); return; }
+  heard(name, m.text, key, login, m.platform || "twitch");
+}
+let chatAfter = null;
+async function chatPoll() {
+  try {
+    const j = await (await fetch("/dock/chat.json?after=" + (chatAfter === null ? "999999999999" : chatAfter), { cache: "no-store" })).json();
+    const last = +j.last || 0;
+    // (the first look, or OmniPulse started again: from now on, not what was said before)
+    if (chatAfter === null || last < chatAfter) chatAfter = last;
+    else for (const m of j.items || []) { chatAfter = Math.max(chatAfter, +m.n || 0); if (role === "host") chatIn(m); }
+  } catch (e) {}
+  setTimeout(chatPoll, 250);
+}
+// (what counts: a sub or resub; gifted subs, by how many; bits and Kicks; a tip or charity gift at 100 bits a dollar)
+let actAfter = null;
+async function activityPoll() {
+  try {
+    const j = await (await fetch("/dock/activity.json?after=" + (actAfter === null ? "999999999999" : actAfter), { cache: "no-store" })).json();
+    const last = +j.last || 0;
+    if (actAfter === null || last < actAfter) actAfter = last;
+    else for (const e of j.items || []) {
+      actAfter = Math.max(actAfter, +e.n || 0);
+      if (role !== "host" || OFF || (e.ts && Date.now() - e.ts > 120e3)) continue;
+      const user = String(e.user || "").slice(0, 24) || "Someone", login = String(e.login || e.user || "").toLowerCase(), key = (e.platform || "twitch") + ":" + login;
+      const amt = parseFloat(String((e.alert && e.alert.amount) || e.amount || "").replace(/[^0-9.]/g, "")) || 0;
+      if (e.type === "sub" || e.type === "resub") supporter(user, "sub", 1, key, login, e.platform);
+      else if (e.type === "gift") supporter(user, "gift", Math.max(1, Math.round(amt) || 1), key, login, e.platform);
+      else if (e.type === "bits" || e.type === "kicks") supporter(user, "bits", Math.round(amt), key, login, e.platform);
+      else if (e.type === "donation" || e.type === "charity") supporter(user, "bits", Math.round(amt * 100), key, login, e.platform);
+    }
+  } catch (e) {}
+  setTimeout(activityPoll, 2000);
+}
+
+// ---------------- one game everywhere: the copy that runs it, and the copies that show it ----------------
+// (with the source in two scenes, or the pop-out open as well, one copy (the first) runs the game: it reads chat,
+// works the plunger and tells OmniPulse, and sends what's happening about 20 times a second (/pinball/live). The
+// others show that. If the one running it goes (its scene closed), another takes it on from where it was)
+const ME = Math.random().toString(36).slice(2, 10);
+let role = PREVIEW ? "preview" : "wait", pokes = null, autoAt = 0, lastSnap = null, nextIn = 0;
+const r1 = (v) => Math.round(v * 10) / 10, r3 = (v) => Math.round(v * 1000) / 1000;
+function snapshot() {
+  return {
+    gameId, state, levelNo, round, score, high, ballNo, BALLS, mult, tilt, mballLit, multi, cleared, charge: r3(charge), gate: gate.on, now: r3(now),
+    overAge: r3(now - overAt), next: autoAt ? Math.max(0, autoAt - Date.now()) : 0,
+    balls: balls.map((b) => ({ id: b.id, x: r1(b.x), y: r1(b.y), vx: r1(b.vx), vy: r1(b.vy), lane: !!b.lane, owner: b.owner || "", gold: !!b.gold })),
+    flips: flips.map((f) => ({ a: r3(f.a), hold: r3(f.hold), who: f.who, age: r3(now - f.at), store: f.store })),
+    lanes: LANES.map((l) => l.lit), bumpers: bumpers.map((p) => ({ x: r1(p.x), mark: !!p.mark, lit: r3(p.lit) })), drops: drops.map((d) => d.on), stat: Object.assign({}, stat),
+    saucers: saucers.map((s) => ({ done: s.done, held: !!s.ball })), slings: slings.map((s) => r3(s.k.lit)), shake: r3(shake),
+    banner: banner ? { t: banner.t, big: banner.big, age: r3(now - banner.at) } : null,
+    feed: feed.map((m) => ({ user: m.user, text: m.text, how: m.how, age: r3(now - m.at) })),
+    players: [...players.entries()].slice(-200).map(([k, p]) => [k, p.user, p.login, p.platform, p.flips]),
+  };
+}
+// (what the running copy sent, shown here; hydrate: this copy takes the game on from it)
+function applySnap(s, hydrate) {
+  if (s.levelNo !== levelNo || s.gameId !== gameId || s.round !== round || !LV) { round = s.round; loadLevel(s.levelNo); }
+  gameId = s.gameId; state = s.state; score = s.score; high = Math.max(high, s.high); ballNo = s.ballNo; BALLS = s.BALLS; mult = s.mult; tilt = s.tilt; mballLit = s.mballLit; multi = s.multi; cleared = s.cleared; charge = s.charge; gate.on = s.gate;
+  overAt = now - s.overAge; nextIn = s.next || 0; stat = Object.assign({}, s.stat);
+  const had = new Map(balls.map((b) => [b.id, b]));
+  balls = s.balls.map((o) => {
+    const b = had.get(o.id) || { x: o.x, y: o.y, slow: 0 };
+    Object.assign(b, { id: o.id, vx: o.vx, vy: o.vy, lane: o.lane, owner: o.owner, gold: o.gold, tx: o.x, ty: o.y });
+    if (hydrate) { b.x = o.x; b.y = o.y; }
+    return b;
+  });
+  ballN = Math.max(ballN, ...balls.map((b) => b.id), 0);
+  s.flips.forEach((o, i) => { const f = flips[i]; if (!f) return; if (hydrate) f.a = o.a; f.ta = o.a; f.hold = o.hold; f.who = o.who; f.at = now - o.age; f.store = o.store; });
+  s.lanes.forEach((v, i) => { if (LANES[i]) LANES[i].lit = v; });
+  s.bumpers.forEach((o, i) => { const p = bumpers[i]; if (p) { p.tx = o.x; if (hydrate) p.x = o.x; p.mark = o.mark; p.lit = o.lit; } });
+  s.drops.forEach((v, i) => { if (drops[i]) drops[i].on = v; });
+  s.saucers.forEach((o, i) => { if (saucers[i]) saucers[i].done = o.done; });
+  s.slings.forEach((v, i) => { if (slings[i]) slings[i].k.lit = v; });
+  shake = Math.max(shake, s.shake);
+  banner = s.banner ? { t: s.banner.t, big: s.banner.big, at: now - s.banner.age } : null;
+  feed = s.feed.map((m) => ({ user: m.user, text: m.text, how: m.how, at: now - m.age }));
+  players = new Map(s.players.map(([k, user, login, platform, fl]) => [k, { user, login, platform, flips: fl }]));
+  // (a copy taking the game on: the saucers' balls, as they were)
+  if (hydrate) s.saucers.forEach((o, i) => { if (saucers[i] && o.held) { const b = balls.find((x) => Math.hypot(x.x - saucers[i].x, x.y - saucers[i].y) < 4); if (b) { saucers[i].ball = b; saucers[i].t = 0.6; } } });
+  idleLook();
+}
+// (a copy that shows the game: balls moved on by their speed, and eased to where they were last said to be)
+function follow(dt) {
+  const k = Math.min(1, dt * 14);
+  for (const b of balls) {
+    if (b.tx === undefined) continue;
+    if (!b.lane) { b.vy += GRAV * dt; b.tx += b.vx * dt; b.ty += b.vy * dt; }
+    b.x += (b.tx - b.x) * k; b.y += (b.ty - b.y) * k;
+  }
+  for (const f of flips) { if (f.ta !== undefined) f.a += (f.ta - f.a) * Math.min(1, dt * 30); f.hold = Math.max(0, f.hold - dt); }
+  for (const p of bumpers) { if (p.tx !== undefined) p.x += (p.tx - p.x) * k; p.lit = Math.max(0, p.lit - dt); }
+  for (const s of slings) s.k.lit = Math.max(0, s.k.lit - dt);
+}
+const pokesSeen = (j) => { pokes = { go: j.go, stop: j.stop, launch: j.launch, round: j.round }; };
+// (a game Chat Games started as a round of a break: its balls launch by themselves (you may be away), and it
+// doesn't start another when it ends: Chat Games goes on to its next round)
+let inRound = false;
+let frameAt = performance.now();
+const stalled = () => document.hidden || performance.now() - frameAt > 1200;
+async function syncLoop() {
+  let wait = 50;
+  try {
+    // (a copy the browser has stopped drawing, like a minimised window, can't run the game: it hands it on)
+    if (role === "host" && stalled()) role = "follow";
+    if (role === "host") {
+      const snap = snapshot();
+      const j = await (await fetch("/pinball/live", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: ME, snap }) })).json();
+      if (!j.host) role = "follow"; else lastSnap = snap;
+    } else {
+      const j = await (await fetch("/pinball/state.json?snap=1", { cache: "no-store" })).json();
+      pokesSeen(j);
+      const alive = j.host && j.host !== ME && j.age < 2500;
+      if (alive) { role = "follow"; if (j.snap) { lastSnap = j.snap; applySnap(j.snap, false); } }
+      else if (stalled()) wait = 500;
+      else {
+        // (no copy runs it, or the one that did has gone: this one takes it on, from where it was)
+        if (lastSnap && lastSnap.state !== "idle") applySnap(lastSnap, true);
+        role = "host"; wait = 0;
+      }
+    }
+  } catch (e) { wait = 500; }
+  setTimeout(syncLoop, wait);
+}
+
+// ---------------- the app's buttons: Start a Game, Stop the Game, the plunger; Start One by Itself ----------------
+async function statePoll() {
+  let wait = 400;
+  try {
+    if (role === "host" || role === "preview") {
+      const j = await (await fetch("/pinball/state.json", { cache: "no-store" })).json();
+      // (opened just after Chat Games started a round (its stage's frame): that round's game, joined)
+      if (!pokes && j.roundAge < 5000 && state === "idle" && !PREVIEW && !OFF) { inRound = true; newGame(); }
+      if (pokes) {
+        if (j.go !== pokes.go && !OFF) { inRound = j.round !== pokes.round; newGame(); }
+        if (j.stop !== pokes.stop && state !== "idle") { if (PREVIEW) newGame(); else stopGame("The game was stopped."); }
+        // (let go of the plunger: launched as far as it was pulled; a quick press with no pull, a medium launch)
+        if (j.launch !== pokes.launch && state === "play" && balls.some((b) => b.lane)) { if (charge < 0.05) charge = 0.5; launch(); }
+      }
+      pulling = !!j.pull;
+      pokesSeen(j);
+      // (the plunger held: looked at often, so it lets go when you do)
+      if (state === "play" && balls.some((b) => b.lane)) wait = 80;
+    }
+  } catch (e) {}
+  // (by itself: every so many minutes, counted from the last game's end)
+  const every = (+OPT.auto || 0) * 60e3;
+  if (role === "host" && every > 0 && !OFF) {
+    if (state !== "idle") autoAt = 0;
+    else if (!autoAt) autoAt = Date.now() + every;
+    else if (Date.now() >= autoAt) { autoAt = 0; newGame(); }
+  } else if (role === "host") autoAt = 0;
+  setTimeout(statePoll, wait);
+}
+// (between games: hidden, or (The Table, and always in the pop-out and the preview) the table, waiting)
+const showIdle = () => PLAYER || PREVIEW || OPT.between === "table";
+function idleLook() { document.body.classList.toggle("idle", state === "idle" && !showIdle()); }
+// (the pop-out's buttons: what they ask is done by the copy running the game)
+async function poke(what) { try { await fetch("/pinball/poke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ what }) }); } catch (e) {} }
+if (PLAYER) {
+  document.body.classList.add("player");
+  const bar = $("ctl");
+  const btn = (t, tip, f) => { const b = document.createElement("button"); b.textContent = t; b.title = tip; if (f) b.onclick = f; bar.append(b); return b; };
+  btn("Start a Game", "Starts a new game (S)", () => poke("go"));
+  // (hold to pull the plunger back, let go to launch: the button, or Space)
+  const pull = btn("Hold to Launch", "Hold to pull the plunger back, let go to launch. Or hold Space");
+  let held = false;
+  const down = () => { if (held) return; held = true; pull.classList.add("held"); poke("pull"); };
+  const up = () => { if (!held) return; held = false; pull.classList.remove("held"); poke("launch"); };
+  pull.addEventListener("pointerdown", (e) => { pull.setPointerCapture(e.pointerId); down(); });
+  for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) pull.addEventListener(ev, up);
+  btn("Stop the Game", "Ends the game now", () => poke("stop"));
+  const fs = btn("Full Screen", "Fills your screen (F). Esc to leave it", () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
+  document.addEventListener("fullscreenchange", () => { fs.textContent = document.fullscreenElement ? "Leave Full Screen" : "Full Screen"; });
+  const st = document.createElement("span"); st.id = "st"; bar.append(st);
+  setInterval(() => { st.textContent = (OFF ? "Switched off in the app" : state === "idle" ? "No game on" : state === "over" ? "Game over" : "Ball " + Math.min(ballNo, BALLS) + " of " + BALLS) + " · " + players.size + (players.size === 1 ? " player" : " players") + (role === "follow" ? " · showing your stream's game" : ""); }, 500);
+  // (the buttons out of the way while the mouse is still)
+  let still = 0;
+  addEventListener("mousemove", () => { document.body.classList.remove("calm"); clearTimeout(still); still = setTimeout(() => document.body.classList.add("calm"), 2500); });
+  addEventListener("keydown", (e) => { const k = e.key.toLowerCase(); if (e.key === " ") { e.preventDefault(); down(); } else if (k === "s") poke("go"); else if (k === "f") fs.click(); });
+  addEventListener("keyup", (e) => { if (e.key === " ") up(); });
+  addEventListener("blur", up);
+}
+// (switched off in the app (its tile's switch): shows nothing, and starts nothing)
+async function lookPoll() {
+  try {
+    const s = await (await fetch("/now.json", { cache: "no-store" })).json();
+    OFF = !PREVIEW && !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes("games"));
+    document.body.classList.toggle("off", OFF && !PLAYER);
+    if (OFF && state !== "idle" && role === "host") stopGame();
+  } catch (e) {}
+  setTimeout(lookPoll, 2500);
+}
+
+loadLevel(0); apply({});
+settingsPoll(); statePoll(); lookPoll();
+if (!PREVIEW) { chatPoll(); activityPoll(); syncLoop(); }
+else newGame();
+
+// ---------------- the loop ----------------
+let last = performance.now();
+function frame(t) {
+  requestAnimationFrame(frame);
+  frameAt = performance.now();
+  const dt = Math.min(0.05, Math.max(0, (t - last) / 1000)); last = t; now += dt;
+  if (role === "follow") follow(dt);
+  else if (role === "host" || role === "preview") run(dt);
+  shake = Math.max(0, shake - dt);
+  if (state === "idle" && !showIdle()) return;
+  draw();
+}
+requestAnimationFrame(frame);
+// (for checking without a screen: the game run on fast, no drawing)
+window.fast = (secs) => { for (let k = 0; k < secs * 60; k++) { now += 1 / 60; run(1 / 60); } draw(); };
+</script>
+</body></html>

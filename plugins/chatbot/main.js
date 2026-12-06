@@ -1207,6 +1207,7 @@ async function step(st, ctx, depth) {
     }
     case "gamble":
     case "slots": {
+      const fxBet = { user: String(ctx.user || ""), platform: ctx.platform || "" };
       const bet = betOf(f("bet"), ctx.user, num(f("least")), say, ctx);
       if (bet === null) return false;
       let pays = 0;
@@ -1219,6 +1220,8 @@ async function step(st, ctx, depth) {
       }
       const winnings = Math.round(bet * pays);
       addPoints(ctx.user, winnings - bet);
+      if (st.type === "slots") fxShow(Object.assign(fxBet, { kind: "slots", reels: String(ctx.reels).split(" "), symbols: f("symbols").split(/\s+/).filter(Boolean).slice(0, 12), bet, winnings, win: winnings > bet }));
+      else fxShow(Object.assign(fxBet, { kind: "gamble", chance: Math.max(1, Math.min(99, num(f("chance")) || 50)), bet, winnings, win: winnings > bet }));
       Object.assign(ctx, { bet: String(bet), winnings: String(winnings), won: winnings > bet ? "yes" : "no" });
       say(ctx.msgId, f(winnings > bet ? "win" : "lose"));
       break;
@@ -1239,6 +1242,7 @@ async function step(st, ctx, depth) {
         const first = Math.random() < 0.5;
         c.winner = first ? ctx.user : target; c.loser = first ? target : ctx.user;
         addPoints(c.winner, bet); addPoints(c.loser, -bet);
+        fxShow({ kind: "duel", a: String(ctx.user), b: String(target), winner: String(c.winner), bet });
         say(null, fill(st.win, c));
       }, off: setTimeout(() => { if (duels[key]) { delete duels[key]; say(null, fill(st.off, c)); } }, secs * 1000) };
       break;
@@ -1258,6 +1262,7 @@ async function step(st, ctx, depth) {
       const c = Object.assign({}, ctx, { seconds: String(secs) });
       addPoints(ctx.user, -bet);
       heists[key] = { crew: [{ user: ctx.user, bet }] };
+      fxShow({ kind: "heist", phase: "start", user: String(ctx.user), secs });
       say(null, fill(st.start, c));
       setTimeout(() => {
         const crew = (heists[key] || { crew: [] }).crew;
@@ -1268,6 +1273,7 @@ async function step(st, ctx, depth) {
           else caught.push(x.user);
         }
         c.winners = out.join(", ") || "no one"; c.losers = caught.join(", ") || "no one";
+        fxShow({ kind: "heist", phase: "end", away: out.slice(0, 12), caught: caught.slice(0, 12) });
         say(null, fill(st.end, c));
       }, secs * 1000);
       break;
@@ -2843,6 +2849,13 @@ async function twitchGuestsConnect() {
 // /latest-follow, /latest-sub, /raid). What each shows and how is in the Suite's settings.
 let suite = null, suiteSaveT = null, suitePushT = null;
 const today = () => new Date().toISOString().slice(0, 10);
+// (the points games' pictures: the last few, each numbered, for the page to play in turn)
+let fxList = [], fxN = 0;
+function fxShow(e) {
+  fxList.push(Object.assign(e, { n: ++fxN, at: Date.now() }));
+  while (fxList.length > 6) fxList.shift();
+  suitePush();
+}
 function suiteNow() {
   if (!suite) {
     const k = S().suiteState || {};
@@ -2923,6 +2936,9 @@ function suitePush() {
       answer: { on: qaLive(), cur: qa.cur, now: Date.now() },
       quotes: quoteState(),
       games: cgState(),
+      // (the points games, shown: a slot machine, a wheel, a duel, a heist. Only a picture of what the chatbot did;
+      // with Points Games on Stream off, or no source showing it, the games play the same in chat)
+      fx: { on: S().gamesFx !== false, list: fxList },
       voteskip: { on: yes(x.skipOn), votes: fun.votes.size, need: Math.max(1, num(x.skipVotes) || 5), song: fun.song, command: String(x.skipCommand || "!skip") },
       wheel: Object.assign({ prizes: wheelPrizes(), weights: wheelList().map((p) => p.w), command: String(x.wheelCommand || "!spin"), secs: wheelSecs(), colors: String(x.wheelColors || "theme"), hide: yes(x.wheelHide) }, fun.wheel || {}),
       leaderboard: { list: leaders(), name: rankScoreName() },
@@ -3123,7 +3139,7 @@ async function raidIn(ctx) {
 const fun = { hype: 0, plat: {}, level: 0, levelAt: 0, chatAt: {}, votes: new Set(), song: "", wheel: null, spunAt: {}, burst: 0, train: null, warm: [] };
 const funOn = (k) => yes(S()[k] === undefined ? true : S()[k]);
 // (Chat Games: whether a break's running, the round on now, the break's wins, and what just ended)
-const cg = { always: false, on: false, round: null, scores: {}, n: 0, t: null, hintT: null, doneT: null, last: "", next: 0, done: null, pick: null, bag: [], lastKind: "", spins: 0, qs: [], qsLevel: "", filling: null, asking: false };
+const cg = { always: false, on: false, round: null, scores: {}, n: 0, t: null, hintT: null, doneT: null, last: "", next: 0, done: null, pick: null, intro: null, bag: [], lastKind: "", spins: 0, qs: [], qsLevel: "", filling: null, asking: false };
 // (Quick Answers: when each was last given, the ones waiting, and the one on stream now)
 const qa = { at: {}, queue: [], cur: null, n: 0, t: null };
 const hypeStep = () => Math.max(10, num(S().hypeLevel) || 100);
@@ -3657,13 +3673,26 @@ async function cgLookup(word) {
   return ok;
 }
 // (which games a break plays: the ones switched on; none: Unscramble)
+// (Chat Pinball and Bumper Rally as rounds: played on their own pages (on the Chat Games stage, and their own
+// sources), started by telling the app, and over when the page says so: the pinball game ended (the player who
+// flipped the most wins the round), the race won, or nobody joined. Long rounds, so they start switched off)
+function cgPinball() { return { game: "pinball", name: "Chat Pinball", how: "Every message flips a flipper. Everyone who plays shares the score.", big: true, show: "" }; }
+function cgRally() { return { game: "rally", name: "Bumper Rally", how: "Join the race with the command on screen, then boost when the window opens.", big: true, show: "" }; }
+// (Plunge It! and Pancake Tower: played on their own pages too (/plunge, /pancake), always as rounds)
+function cgPlunge() { return { game: "plunge", name: "Plunge It!", how: "Chat is the plunger. Match the force on screen: GENTLE, STEADY or HARD.", big: true, show: "" }; }
+function cgPancake() { return { game: "pancake", name: "Pancake Tower", how: "When you're picked, type a pancake's number to pull it out. Don't topple the stack.", big: true, show: "" }; }
+// (the most a big round can take: past it, it's stopped and the break goes on)
+const CG_BIG_MS = { pinball: 8 * 60000, rally: 5 * 60000, plunge: 4 * 60000, pancake: 8 * 60000 };
 const CG_GAMES = [
   ["unscramble", "Unscramble", "gamesUnscramble", cgWord], ["letters", "Longest Word", "gamesLetters", cgLetters], ["missing", "Missing Letters", "gamesMissing", cgMissing],
   ["vowels", "Missing Vowels", "gamesVowels", cgVowels], ["type", "Typing Race", "gamesType", cgType], ["numbers", "Numbers Game", "gamesNumbers", cgNumbers],
   ["maths", "Quick Maths", "gamesMaths", cgMaths], ["next", "What Comes Next", "gamesNext", cgNext], ["hilo", "Higher or Lower", "gamesHilo", cgHilo], ["count", "Quick Count", "gamesCount", cgCount],
-  ["trivia", "Trivia", "gamesTrivia", cgTrivia],
+  ["trivia", "Trivia", "gamesTrivia", cgTrivia], ["pinball", "Chat Pinball", "gamesPinball", cgPinball, false], ["rally", "Bumper Rally", "gamesRally", cgRally, false],
+  ["plunge", "Plunge It!", "gamesPlunge", cgPlunge, false], ["pancake", "Pancake Tower", "gamesPancake", cgPancake, false],
 ];
-function cgKinds() { const k = CG_GAMES.filter((g) => funOn(g[2])).map((g) => g[0]); return k.length ? k : ["unscramble"]; }
+// (a game's switch: on unless set, or off unless set for the long ones)
+const cgOn = (g) => yes(S()[g[2]] === undefined ? g[4] !== false : S()[g[2]]);
+function cgKinds() { const k = CG_GAMES.filter(cgOn).map((g) => g[0]); return k.length ? k : ["unscramble"]; }
 const cgShuffled = () => String(S().gamesOrder || "shuffle") === "shuffle";
 // (the next game: in turn, or shuffled: every switched-on game once, in a mixed order, before any comes round
 // again, and never the same one twice running)
@@ -3691,16 +3720,52 @@ function cgAlways() {
   else if (!want && cg.on && cg.always) { cg.always = false; cgBreak(false, true); }
 }
 setInterval(() => { try { cgAlways(); } catch (e) {} }, 4000);
+// (the Up Next screen: before each round, the game's name, its rules (yours, or the game's own) and a countdown,
+// for as long as it's set to (Off: straight in). Its animation is the page's: Slide, Zoom, Flip, Glitch or Typewriter)
+const CG_RULES = {
+  unscramble: "The letters of a word, mixed up. Type the word in chat. The first right answer wins. Halfway through, you get its first letter.",
+  letters: "Nine letters. Type the longest real word you can make from them, using each letter once. The longest word when time runs out wins.",
+  missing: "A hidden word. Type one letter at a time, or the whole word. Six wrong letters and it's over.",
+  vowels: "A word with its vowels taken out. Type the whole word. Halfway through, one vowel comes back.",
+  type: "Words appear on screen. Type them exactly. The first to get them right wins.",
+  numbers: "Six numbers and a target. Type a sum that makes the target, like (100 + 4) x 7 - 3, using each number once at most. Closest wins.",
+  maths: "A sum on screen. Type the answer. The fastest right answer wins.",
+  next: "Five numbers that follow a rule. Type the sixth.",
+  hilo: "A hidden number from 1 to 100. Guess it. Each guess shows everyone whether it's higher or lower.",
+  count: "Shapes on screen. Count the kind asked for. One guess each.",
+  trivia: "A question and four answers. Type A, B, C or D. One guess each. Halfway through, two wrong answers go.",
+  pinball: "Every message flips a flipper, left or right. Type !nudge to shake the table, but not too often. Everyone who plays shares the score.",
+  rally: "Type the join command on screen to race. When the boost window opens, type the boost command. First over the line wins.",
+  plunge: "Chat is the plunger. Every 5 seconds it plunges, as hard as chat is busy. The screen says how hard the next plunge should be: GENTLE (only a few messages), STEADY (chat like normal) or HARD (spam it). Too hard when it wants gentle and it splashes. Three splashes floods it. Clear the clog in time and everyone who plunged wins.",
+  pancake: "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides a little, and it goes back on top. Everyone else can type steady to help or shake to make it slide more. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins.",
+};
+// (each game's title: yours, or its own name. It's the Chat Games screen's title while that game's on, and its
+// name on the card, the wheel and the Up Next screen)
+const cgTitle = (kind) => String(S()["gamesTitle_" + kind] || "").trim().slice(0, 40) || (CG_GAMES.find((g) => g[0] === kind) || CG_GAMES[0])[1];
+const cgRules = (kind) => String(S()["gamesRules_" + kind] || "").trim().slice(0, 400) || CG_RULES[kind] || "";
+function cgIntro(kind) {
+  const secs = Math.max(0, Math.min(30, num(S().gamesIntro === undefined ? 8 : S().gamesIntro)));
+  if (!secs || cg.round) return cgStart(kind);
+  cg.spins++;
+  const anim = ["slide", "zoom", "flip", "glitch", "type"].includes(String(S().gamesIntroAnim)) ? String(S().gamesIntroAnim) : "slide";
+  cg.intro = { kind, name: cgTitle(kind), rules: cgRules(kind), at: Date.now(), ms: secs * 1000, anim, n: cg.spins };
+  cg.pick = null; cg.done = null; cg.next = 0;
+  // (Trivia's questions asked for meanwhile, so it starts on time)
+  if (kind === "trivia") cgTriviaFill();
+  clearTimeout(cg.t);
+  cg.t = setTimeout(() => { cg.intro = null; cgStart(kind); }, secs * 1000);
+  suitePush();
+}
 function cgSpin(force) {
-  if (cg.round || cg.pick) return;
+  if (cg.round || cg.pick || cg.intro) return;
   const kinds = cgKinds(), kind = cgNextKind();
-  if (kinds.length < 2 || (!force && (!cgShuffled() || !funOn("gamesWheel")))) return cgStart(kind);
+  if (kinds.length < 2 || (!force && (!cgShuffled() || !funOn("gamesWheel")))) return cgIntro(kind);
   if (kind === "trivia") cgTriviaFill();
   cg.spins++;
-  cg.pick = { names: kinds.map((k) => CG_GAMES.find((g) => g[0] === k)[1]), to: kinds.indexOf(kind), at: Date.now(), ms: CG_SPIN, n: cg.spins };
+  cg.pick = { names: kinds.map(cgTitle), to: kinds.indexOf(kind), at: Date.now(), ms: CG_SPIN, n: cg.spins };
   cg.done = null; cg.next = 0;
   clearTimeout(cg.t);
-  cg.t = setTimeout(() => { cg.pick = null; cgStart(kind); }, CG_SPIN + CG_LAND);
+  cg.t = setTimeout(() => { cg.pick = null; cgIntro(kind); }, CG_SPIN + CG_LAND);
   suitePush();
 }
 // (what chat's told when a round starts. The Typing Race's words aren't said: they could be copied from chat)
@@ -3716,6 +3781,10 @@ function cgSay(r, secs) {
     case "hilo": return "Higher or Lower: guess the number, from 1 to " + r.view.max + ". Each guess narrows it down!";
     case "trivia": return "Trivia: " + r.view.q + " " + r.view.opts.map((o, i) => "ABCD"[i] + ": " + o).join(", ") + ". One guess each!";
     case "count": return "Quick Count: " + r.how.toLowerCase() + " Look at the stream. One guess each!";
+    case "pinball": return "Chat Pinball! Every message flips a flipper, and everyone who plays shares the score.";
+    case "rally": return "Bumper Rally! Join the race with the command on screen.";
+    case "plunge": return "Plunge It! Chat is the plunger: match the force on screen, GENTLE, STEADY or HARD.";
+    case "pancake": return "Pancake Tower! Say anything to be in the draw. When you're picked, type a pancake's number to pull it.";
     default: return "Quick Maths: " + r.text + " = ? First right answer wins!";
   }
 }
@@ -3735,11 +3804,20 @@ function cgStart(kind) {
     return;
   }
   const r = (CG_GAMES.find((x) => x[0] === g) || CG_GAMES[0])[3]();
-  cg.pick = null; cg.lastKind = r.game;
+  cg.pick = null; cg.intro = null; cg.lastKind = r.game;
   const secs = cgNum("gamesSecs", 45, 15, 180);
   cg.n++; cg.done = null; cg.next = 0;
-  cg.round = Object.assign(r, { n: cg.n, secs, endsAt: Date.now() + secs * 1000 });
+  cg.round = Object.assign(r, { name: cgTitle(r.game), n: cg.n, secs, endsAt: Date.now() + secs * 1000 });
   if (cgTalk() === "all") reply(null, cgSay(r, secs), "all");
+  // (a big one: its page told to start it; its end comes from the page, or the most it can take)
+  if (r.big) {
+    const ms = CG_BIG_MS[r.game] || 300000;
+    r.secs = Math.round(ms / 1000); r.endsAt = Date.now() + ms;
+    OmniPulse.app.gamePoke({ game: r.game, what: "round" }).catch(() => {});
+    cg.t = setTimeout(() => { OmniPulse.app.gamePoke({ game: r.game, what: "stop" }).catch(() => {}); cgEnd(""); }, ms);
+    suitePush();
+    return;
+  }
   cg.t = setTimeout(() => cgEnd(""), secs * 1000);
   // (Unscramble, halfway: its first letter given)
   if (r.game === "unscramble") cg.hintT = setTimeout(() => { if (cg.round === r) { r.hint = "It starts with " + r.show[0]; suitePush(); } }, secs * 500);
@@ -3760,7 +3838,8 @@ function cgEnd(winner) {
   const exact = r.game !== "numbers" || (r.best && r.best.off === 0);
   if (!winner && (r.game === "numbers" || r.game === "letters") && r.best) winner = r.best.user;
   // (Longest Word says its own: who won and with how many letters; a longer one there was, shown with it)
-  const head = r.game === "letters" ? (winner ? winner + " wins with " + r.best.len + " letters!" : "Time's up!") : r.out ? "Out of tries!" : "";
+  const head = r.game === "letters" ? (winner ? winner + " wins with " + r.best.len + " letters!" : "Time's up!") : r.out ? "Out of tries!"
+    : r.game === "pinball" ? (winner ? winner + " flipped the most!" : "Game over!") : r.game === "rally" ? (winner ? winner + " won the race!" : "No race this time.") : r.head || "";
   const prize = winner && yes(S().pointsOn) && !channelMode() ? cgNum("gamesPrize", 25, 0, 1000000) : 0;
   if (winner) { cg.scores[winner] = (cg.scores[winner] || 0) + 1; if (prize) addPoints(winner, prize); }
   const answer = r.game === "numbers" ? (r.best && r.best.off === 0 ? r.best.text + " = " + r.target : "One way: " + r.way)
@@ -3790,7 +3869,8 @@ function cgBreak(on, quiet) {
     return "A break's started: games run until you stop it.";
   }
   clearTimeout(cg.t); clearTimeout(cg.hintT);
-  cg.round = null; cg.done = null; cg.next = 0; cg.pick = null; cg.asking = false;
+  if (cg.round && cg.round.big) OmniPulse.app.gamePoke({ game: cg.round.game, what: "stop" }).catch(() => {});
+  cg.round = null; cg.done = null; cg.next = 0; cg.pick = null; cg.intro = null; cg.asking = false;
   const top = Object.entries(cg.scores).sort((a, b) => b[1] - a[1])[0];
   if (!quiet && cgTalk() !== "none") reply(null, "The break's over. Thanks for playing!" + (top ? " Most wins: " + top[0] + " (" + top[1] + ")." : ""), "all");
   suitePush();
@@ -3802,7 +3882,8 @@ function cgChat(user, text, platform, isMod, id) {
   const cmd = String(S().gamesCommand === undefined ? "!break" : S().gamesCommand).trim().toLowerCase();
   if (cmd && said === cmd) { if (isMod) reply(id, cgBreak(), platform); return; }
   const r = cg.round;
-  if (!r || !cgLive() || said.startsWith("!")) return;
+  // (Chat Pinball and Bumper Rally read chat on their own pages)
+  if (!r || r.big || !cgLive() || said.startsWith("!")) return;
   if (r.game === "unscramble") {
     // (the word, or another real one made of the same letters)
     if (said === r.answer || (said.length === r.answer.length && said !== r.tiles.join("").toLowerCase() && cgSorted(said) === cgSorted(r.answer) && cgPool().includes(said))) { r.show = said.toUpperCase(); cgEnd(user); }
@@ -3854,11 +3935,14 @@ function cgChat(user, text, platform, isMod, id) {
 function cgState() {
   const r = cg.round;
   return {
-    on: cgLive(), brk: cg.on, now: Date.now(), next: cg.next, done: cg.done, pick: cg.pick,
-    round: r ? { game: r.game, name: r.name, how: r.how, tiles: r.tiles, target: r.target || 0, text: r.text || "", hint: r.hint || "", best: r.best ? { user: r.best.user, off: r.best.off || 0, len: r.best.len || 0 } : null, secs: r.secs, endsAt: r.endsAt, n: r.n, view: r.view || null, foot: r.foot || "", rev: r.rev || 0 } : null,
+    on: cgLive(), brk: cg.on, now: Date.now(), next: cg.next, done: cg.done, pick: cg.pick, intro: cg.intro,
+    round: r ? { game: r.game, name: r.name, how: r.how, big: !!r.big, tiles: r.tiles, target: r.target || 0, text: r.text || "", hint: r.hint || "", best: r.best ? { user: r.best.user, off: r.best.off || 0, len: r.best.len || 0 } : null, secs: r.secs, endsAt: r.endsAt, n: r.n, view: r.view || null, foot: r.foot || "", rev: r.rev || 0 } : null,
     scores: Object.entries(cg.scores).sort((a, b) => b[1] - a[1]).slice(0, 5),
     // (the full-screen page's own look: /games/full)
-    full: { bg: String(S().gamesFullBg || "glow"), title: String(S().gamesFullTitle ?? "Chat Games"), board: S().gamesFullBoard !== false, how: S().gamesFullHow !== false, idle: String(S().gamesFullIdle || "card"), idleText: String(S().gamesFullIdleText || "Back soon. Chat games start here on the next break."), size: String(S().gamesFullSize || "m"), top: S().gamesFullTop !== false },
+    titles: Object.fromEntries(CG_GAMES.map((g) => [g[0], cgTitle(g[0])])),
+    // (Plunge It! and Pancake Tower's own settings, read by their pages)
+    play: { plunge: { clog: String(S().gamesPlungeClog || "random") }, pancake: { height: num(S().gamesPancakeHeight) || 16, syrup: S().gamesPancakeSyrup !== false } },
+    full: { look: String(S().gamesFullLook || "theme"), bg: String(S().gamesFullBg || "glow"), title: String(S().gamesFullTitle ?? ""), board: S().gamesFullBoard !== false, how: S().gamesFullHow !== false, idle: String(S().gamesFullIdle || "card"), idleText: String(S().gamesFullIdleText || "Back soon. Chat games start here on the next break."), size: String(S().gamesFullSize || "m"), top: S().gamesFullTop !== false },
     cmd: String(S().gamesCommand || "!break"),
   };
 }
@@ -4093,6 +4177,16 @@ function suiteTest(kind) {
     trainAdd(hypeStep() * 0.6, "You", "twitch");
     return (k ? "A test " + trainKindName(k) + " Train" : what === "shared" ? "A test shared train" : "A test record") + ": it ends in " + trainSecs() + " s unless more comes in.";
   }
+  // (the points games' pictures, one of each, to see them: pretend players, no points moved)
+  if (kind === "fxall") {
+    if (S().gamesFx === false) return "Switch on Show Them on Stream first.";
+    fxShow({ kind: "slots", user: "PixelPanda", platform: "twitch", reels: ["🍒", "🍒", "🔔"], symbols: ["🍒", "🍋", "🔔", "⭐", "7"], bet: 100, winnings: 150, win: true });
+    fxShow({ kind: "gamble", user: "Moth_Lamp", platform: "twitch", chance: 45, bet: 50, winnings: 0, win: false });
+    fxShow({ kind: "duel", a: "PixelPanda", b: "Moth_Lamp", winner: "Moth_Lamp", bet: 25 });
+    fxShow({ kind: "heist", phase: "start", user: "CaptainCrunch", secs: 60 });
+    fxShow({ kind: "heist", phase: "end", away: ["CaptainCrunch", "PixelPanda"], caught: ["Moth_Lamp"] });
+    return "Showing one of each: a spin, a gamble, a duel and a heist. Nobody's points changed.";
+  }
   // (Chat Games: a break started or stopped, or one round of a game, to see it)
   if (kind === "gamesbreak") return cgBreak(true);
   if (kind === "gamesstop") return cgBreak(false);
@@ -4100,15 +4194,15 @@ function suiteTest(kind) {
   if (kind.startsWith("gamessay ")) { cgChat("PixelPanda", kind.slice(9), "twitch", false, null); return "Said."; }
   if (kind.startsWith("games")) {
     if (!cgLive()) return "Chat Games is switched off. Switch it on in the Suite's Widgets first.";
-    if (cg.round || cg.pick) return "A round's on already: it ends by itself.";
+    if (cg.round || cg.pick || cg.intro) return "A round's on already: it ends by itself.";
     if (kind === "gameswheel") {
       if (cgKinds().length < 2) return "Switch on two games at least: a wheel needs something to choose from.";
       cgSpin(true);
       return "The wheel's spinning. The game it lands on plays one round.";
     }
     const g = kind.slice(5);
-    cgStart(CG_GAMES.some((x) => x[0] === g) ? g : undefined);
-    return cg.round ? "A round of " + cg.round.name + " has started. Type in your own chat to play it." : "Getting a question. The round starts in a moment.";
+    cgIntro(CG_GAMES.some((x) => x[0] === g) ? g : cgNextKind());
+    return cg.intro ? "The Up Next screen for " + cg.intro.name + " is on. Its round starts after it. Type in your own chat to play it." : cg.round ? "A round of " + cg.round.name + " has started. Type in your own chat to play it." : "Getting a question. The round starts in a moment.";
   }
   if (kind === "quotes") {
     if (!quotesShown()) return "Switch Quotes on first (and its widget, in the Widgets list).";
@@ -4382,6 +4476,11 @@ async function infoRead() {
 
 // (Bumper Rally's races already heard from: "<race id>:<what>")
 const rallySeen = [];
+// (Chat Pinball's games already heard from: "<game id>:<what>")
+const pinballSeen = [];
+const playSeen = [];
+// (a number with commas: 12,500)
+const commas = (n) => String(Math.floor(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 async function dockDo(cmd) {
   // (the message acted on is Kick's: not `kick`, which is the Kick connection itself)
   const fromKick = cmd.platform === "kick";
@@ -4619,6 +4718,17 @@ async function dockDo(cmd) {
       const id = String(cmd.id || "") + ":" + String(cmd.ev || "");
       if (!cmd.id || rallySeen.includes(id)) return "";
       rallySeen.push(id); while (rallySeen.length > 60) rallySeen.shift();
+      // (a Chat Games round of it: over with this race. Its winner wins the round; Chat Games says it and gives the prize)
+      const round = cg.round && cg.round.game === "rally" ? cg.round : null;
+      if (round && (cmd.ev === "empty" || cmd.ev === "stopped")) { round.show = cmd.ev === "empty" ? "No one joined the race." : "The race was stopped."; cgEnd(""); return ""; }
+      if (round && cmd.ev === "won") {
+        const winner = String(cmd.user || "").slice(0, 40);
+        const prize = num(cmd.prize) > 0 && yes(S().pointsOn) && !channelMode() ? Math.min(1000000, Math.floor(num(cmd.prize))) : 0;
+        if (prize && winner) addPoints(String(cmd.login || winner), prize);
+        round.show = Math.max(0, Math.floor(num(cmd.racers))) + " racers";
+        cgEnd(winner);
+        return "";
+      }
       if (cmd.ev === "won") {
         const winner = String(cmd.user || "").slice(0, 40);
         if (!winner) return "";
@@ -4630,6 +4740,66 @@ async function dockDo(cmd) {
         const text = String(cmd.text || "").trim().slice(0, 300);
         if (text) reply(null, text, "all");
       }
+      return "";
+    }
+    // (Chat Pinball's page: a game started said in chat (with Say It in Chat on); a game over, its score shared:
+    // each player given their share as points, the share said in chat, and A Chat Game Won's actions run for the
+    // player who flipped the most. Each once a game, however many copies of the page are open)
+    case "pinball": {
+      const id = String(cmd.id || "") + ":" + String(cmd.ev || "");
+      if (!cmd.id || pinballSeen.includes(id)) return "";
+      pinballSeen.push(id); while (pinballSeen.length > 60) pinballSeen.shift();
+      const round = cg.round && cg.round.game === "pinball" ? cg.round : null;
+      if (round && cmd.ev === "stopped") { round.show = "The game was stopped."; cgEnd(""); return ""; }
+      if (cmd.ev === "over") {
+        const players = (Array.isArray(cmd.players) ? cmd.players : []).slice(0, 500).filter((p) => p && (p.login || p.user));
+        const each = Math.max(0, Math.floor(num(cmd.share))), score = Math.max(0, Math.floor(num(cmd.score)));
+        const prize = num(cmd.prize) > 0 && yes(S().pointsOn) && !channelMode() ? Math.min(100000, Math.floor(num(cmd.prize))) : 0;
+        if (prize) for (const p of players) addPoints(String(p.login || p.user), prize);
+        // (a Chat Games round of it: the shares given as above, then the round over, won by the top flipper)
+        if (round) {
+          const n = players.length;
+          round.show = n ? (n === 1 ? "Scored " + commas(score) : n + " players shared " + commas(score) + ": " + commas(each) + " each") + (prize ? " (+" + prize + " " + pointsName() + (n > 1 ? " each)" : ")") : "") : "No one played.";
+          cgEnd(String(cmd.top || "").slice(0, 40));
+          return "";
+        }
+        if (cmd.say && players.length) {
+          const n = players.length;
+          reply(null, "Chat Pinball is over! " + (n === 1 ? String(players[0].user || players[0].login) + " scored " + commas(score) : n + " players share " + commas(score) + ": " + commas(each) + " each") + (prize ? " (+" + prize + " " + pointsName() + (n > 1 ? " each)" : ")") : ""), "all");
+        }
+        const top = String(cmd.top || "").slice(0, 40);
+        if (top) fire("gamewon", { user: top, amount: String(prize), message: "Chat Pinball", rawInput: players.length + " players share " + score, platform: "all", replay: true });
+      } else if (cmd.ev === "start" && cmd.say) {
+        const text = String(cmd.text || "").trim().slice(0, 300);
+        if (text) reply(null, text, "all");
+      }
+      return "";
+    }
+    // (Plunge It! and Pancake Tower's pages: their Chat Games round over. Plunge It!: cleared, everyone who
+    // plunged in a hit gets the prize, and the top plunger wins the round. Pancake Tower: most pulls wins, toppled or not.
+    // Each once a game, however many copies of the page are open)
+    case "plunge":
+    case "pancake": {
+      const id = cmd.do + ":" + String(cmd.id || "") + ":" + String(cmd.ev || "");
+      if (!cmd.id || playSeen.includes(id)) return "";
+      playSeen.push(id); while (playSeen.length > 60) playSeen.shift();
+      const round = cg.round && cg.round.game === cmd.do ? cg.round : null;
+      if (!round) return "";
+      if (cmd.ev === "stopped" || cmd.ev === "empty") { round.show = cmd.ev === "empty" ? "Nobody came to play." : "The game was stopped."; cgEnd(""); return ""; }
+      if (cmd.ev !== "over") return "";
+      const winner = String(cmd.winner || "").slice(0, 40), text = String(cmd.text || "").slice(0, 120);
+      if (cmd.do === "plunge") {
+        const players = (Array.isArray(cmd.players) ? cmd.players : []).slice(0, 500).filter((p) => p && (p.login || p.user));
+        const prize = winner && yes(S().pointsOn) && !channelMode() ? cgNum("gamesPrize", 25, 0, 1000000) : 0;
+        if (prize) for (const p of players) if (String(p.user) !== winner) addPoints(String(p.login || p.user), prize);
+        round.head = winner ? "Clog cleared! " + winner + " plunged the most!" : text || "The clog won.";
+        round.show = winner ? players.length + (players.length === 1 ? " plunger" : " plungers") + (prize ? " (+" + prize + " " + pointsName() + " each)" : "") : String(cmd.clog || "");
+      } else {
+        const loser = String(cmd.loser || "").slice(0, 40);
+        round.head = winner ? winner + " pulled the most!" : text || "Game over!";
+        round.show = loser ? loser + " toppled the tower." : "The tower stands!";
+      }
+      cgEnd(winner);
       return "";
     }
     case "delete":

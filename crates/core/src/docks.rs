@@ -372,7 +372,12 @@ pub fn dock_do(cmd: Value) -> Result<String, String> {
         "hlclear" => { hl_clear(); Ok(String::new()) }
         // (its settings changed on the page itself, its gear in OBS: kept by OmniPulse, as its own page's)
         "delete" | "timeout" | "ban" | "unban" | "say" | "rerun" | "settings" | "autoban" | "chatmode" | "shield" | "clearchat" | "lockdown" | "info" | "catsearch" | "setinfo" | "refund" | "stats"
-        | "raid" | "unraid" | "raidfind" | "shoutout" | "announce" | "marker" | "ad" | "rally" => {
+        | "raid" | "unraid" | "raidfind" | "shoutout" | "announce" | "marker" | "ad" | "rally" | "pinball" | "plunge" | "pancake" => {
+            // (a self-test's game: shown in its log, never sent on to the chatbot and your real chat)
+            if matches!(cmd["do"].as_str(), Some("rally" | "pinball" | "plunge" | "pancake")) && std::env::var_os("OMNIPULSE_SELFTEST").is_some() {
+                println!("selftest: dock do {} {} players {} share {}", cmd["do"].as_str().unwrap_or(""), cmd["ev"].as_str().unwrap_or(""), cmd["players"].as_array().map_or(0, |a| a.len()), cmd["share"]);
+                return Ok(String::new());
+            }
             let mut cmd = cmd;
             // (an action run again: the event as it was kept, from the feed)
             if cmd["do"] == "rerun" {

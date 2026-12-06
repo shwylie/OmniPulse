@@ -6,7 +6,9 @@
 // A Chatbot Action key runs one of the chatbot's actions (its settings: ui/chatbot.html), its name on it.
 // The Dismiss keys (the Chat Dock's highlighted messages) show how many are waiting.
 // The games' keys: Chat Games (a break, a round, ending one), Spin the Wheel, Name That Tune, and Bumper Rally
-// (start, boost window, stop, its pop-out). Chat Games Break and Start Bumper Rally light up while theirs is on.
+// (start, boost window, stop, its pop-out), and Chat Pinball (start, launch, stop, its pop-out). Chat Games Break,
+// Start Bumper Rally and Start Chat Pinball light up while theirs is on. Launch Chat Pinball pulls the plunger back
+// while it's held and launches the ball when it's let go.
 
 import streamDeck from "@elgato/streamdeck";
 import { readFile } from "node:fs/promises";
@@ -31,6 +33,7 @@ const STATES = {
   sets: (s) => s.setsAllowed,
   "games-break": (s) => s.gamesBreak,
   "rally-start": (s) => s.rallyRacing,
+  "pinball-start": (s) => s.pinballPlaying,
 };
 // keys that can show the cover
 const ART_KEYS = new Set(["toggle", "play", "pause"]);
@@ -171,10 +174,26 @@ streamDeck.actions.onKeyDown(async (ev) => {
       await ev.action.showOk();
       return;
     }
+    // (Launch Chat Pinball: held, the plunger pulls back; the launch comes when it's let go)
+    if (name === "pinball-launch") {
+      await ev.action.setState(1).catch(() => {});
+      paint(await call("pinball-pull"));
+      return;
+    }
     paint(await call(name));
-    if (!STATES[name] || name === "rally-start") await ev.action.showOk();   // toggles show their new state instead
+    if (!STATES[name] || name === "rally-start" || name === "pinball-start") await ev.action.showOk();   // toggles show their new state instead
   } catch (e) {
     streamDeck.logger.warn(`${name}: ${e.message}`);
+    await ev.action.showAlert();
+  }
+});
+
+// Launch Chat Pinball let go: the ball launched, as far as it was pulled
+streamDeck.actions.onKeyUp(async (ev) => {
+  if (nameOf(ev.action) !== "pinball-launch") return;
+  await ev.action.setState(0).catch(() => {});
+  try { paint(await call("pinball-launch")); } catch (e) {
+    streamDeck.logger.warn(`pinball-launch: ${e.message}`);
     await ev.action.showAlert();
   }
 });

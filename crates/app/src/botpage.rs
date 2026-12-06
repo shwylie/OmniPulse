@@ -213,6 +213,25 @@ fn f(kind: &'static str, key: &str, label: &str, note: &str, value: &str, extra:
     Field { key: key.into(), kind, label: label.into(), note: note.into(), value: value.into(), extra: extra.into(), n: 0, cols: Vec::new() }
 }
 
+/// Chat Games' rules for the Up Next screen, each game's own until you change them (as the chatbot's CG_RULES)
+const GAME_RULES: [(&str, &str, &str); 15] = [
+    ("unscramble", "Unscramble", "The letters of a word, mixed up. Type the word in chat. The first right answer wins. Halfway through, you get its first letter."),
+    ("letters", "Longest Word", "Nine letters. Type the longest real word you can make from them, using each letter once. The longest word when time runs out wins."),
+    ("missing", "Missing Letters", "A hidden word. Type one letter at a time, or the whole word. Six wrong letters and it's over."),
+    ("vowels", "Missing Vowels", "A word with its vowels taken out. Type the whole word. Halfway through, one vowel comes back."),
+    ("type", "Typing Race", "Words appear on screen. Type them exactly. The first to get them right wins."),
+    ("numbers", "Numbers Game", "Six numbers and a target. Type a sum that makes the target, like (100 + 4) x 7 - 3, using each number once at most. Closest wins."),
+    ("maths", "Quick Maths", "A sum on screen. Type the answer. The fastest right answer wins."),
+    ("next", "What Comes Next", "Five numbers that follow a rule. Type the sixth."),
+    ("hilo", "Higher or Lower", "A hidden number from 1 to 100. Guess it. Each guess shows everyone whether it's higher or lower."),
+    ("count", "Quick Count", "Shapes on screen. Count the kind asked for. One guess each."),
+    ("trivia", "Trivia", "A question and four answers. Type A, B, C or D. One guess each. Halfway through, two wrong answers go."),
+    ("pinball", "Chat Pinball", "Every message flips a flipper, left or right. Type !nudge to shake the table, but not too often. Everyone who plays shares the score."),
+    ("rally", "Bumper Rally", "Type the join command on screen to race. When the boost window opens, type the boost command. First over the line wins."),
+    ("plunge", "Plunge It!", "Chat is the plunger. Every 5 seconds it plunges, as hard as chat is busy. The screen says how hard the next plunge should be: GENTLE (only a few messages), STEADY (chat like normal) or HARD (spam it). Too hard when it wants gentle and it splashes. Three splashes floods it. Clear the clog in time and everyone who plunged wins."),
+    ("pancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides a little, and it goes back on top. Everyone else can type steady to help or shake to make it slide more. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins."),
+];
+
 /// A widget's address in OBS, copied with its icon (the widget server's port, as set)
 fn addr(path: &str, note: &str) -> Field {
     let port = crate::SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().map(|a| a.web.prefs["widgetPort"].as_u64().unwrap_or(7878)))).unwrap_or(7878);
@@ -1543,15 +1562,23 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("head", "", "Full Screen", "", "", ""),
                 f("note", "", "A scene of its own for your breaks: the games big in the middle, the wins beside them, and how to play along the bottom. Add it as a Browser source the size of your canvas.", "", "", ""),
                 addr("/games/full", "1920 × 1080."),
+                f("note", "", "For a vertical stream (TikTok, YouTube Shorts) or a vertical scene, add the portrait version as well, or instead. It shows the same games, so you can use both at once.", "", "", ""),
+                addr("/games/full?tall=1", "1080 × 1920. The portrait version."),
                 f("link", "", "See It in a Window", "The full-screen page in a window of its own. Click Full Screen in it, or press F, to fill your screen.", "", "realprev:games"),
+                f("chips", "gamesFullLook", "Chat Pinball and Bumper Rally", "How they look on the full screen. Their own look is what you set on their own pages.", if s(cur, "gamesFullLook") == "own" { "own" } else { "theme" }, "theme=In Your Chat Games Colours|own=Their Own Look"),
                 f("chips", "gamesFullBg", "Backdrop", "See-Through shows only the games, over your scene.", match s(cur, "gamesFullBg") { "dark" => "dark", "clear" => "clear", _ => "glow" }, "glow=Your Colours, Glowing|dark=Dark|clear=See-Through"),
-                f("text", "gamesFullTitle", "Title", "At the top. Leave it empty for none.", if cur.get("gamesFullTitle").is_some() { s(cur, "gamesFullTitle") } else { "Chat Games" }, "Chat Games"),
+                f("text", "gamesFullTitle", "Title Between Games", "At the top while no game's on. While one is, its own title shows there (set them under Titles and Rules). Leave it empty for none.", s(cur, "gamesFullTitle"), "Back Soon"),
                 f("chips", "gamesFullSize", "Size", "How big the games are.", match s(cur, "gamesFullSize") { "s" => "s", "l" => "l", _ => "m" }, "s=Small|m=Normal|l=Large"),
                 f("toggle", "gamesFullBoard", "The Wins Beside It", "This break's wins, on the right.", yes("gamesFullBoard"), ""),
                 f("toggle", "gamesFullTop", "Top Points Too", "Your leaderboard's top five, under the wins. It needs Points and Ranks on.", yes("gamesFullTop"), ""),
                 f("toggle", "gamesFullHow", "How to Play", "One line along the bottom saying how to play.", yes("gamesFullHow"), ""),
                 f("chips", "gamesFullIdle", "When No Break Is On", "", if s(cur, "gamesFullIdle") == "hide" { "hide" } else { "card" }, "card=A Card|hide=Nothing"),
                 f("text", "gamesFullIdleText", "The Card Says", "Shown when When No Break Is On is A Card.", if cur.get("gamesFullIdleText").is_some() { s(cur, "gamesFullIdleText") } else { "Back soon. Chat games start here on the next break." }, "Back soon."),
+                f("head", "", "Up Next Screen", "", "", ""),
+                f("note", "", "Before each round, the game's name and its rules, then a countdown. It shows on the Chat Games source and the full screen.", "", "", ""),
+                f("chips", "gamesIntro", "Show It For", "", match s(cur, "gamesIntro") { "0" => "0", "5" => "5", "12" => "12", _ => "8" }, "0=Off|5=5 Seconds|8=8 Seconds|12=12 Seconds"),
+                f("chips", "gamesIntroAnim", "How It Comes In", "", match s(cur, "gamesIntroAnim") { x @ ("zoom" | "flip" | "glitch" | "type") => x, _ => "slide" }, "slide=Slide|zoom=Zoom|flip=Flip|glitch=Glitch|type=Typewriter"),
+                f("link", "", "Try It", "Shows the Up Next screen, then plays one round of the next game.", "", "call:suiteTest:gamesnextup"),
                 f("head", "", "Which Game Is Next", "", "", ""),
                 f("chips", "gamesOrder", "The Order", "Shuffled plays every game once before any comes round again.", if s(cur, "gamesOrder") == "turn" { "turn" } else { "shuffle" }, "shuffle=Shuffled|turn=In Turn"),
                 f("toggle", "gamesWheel", "Spin a Wheel for the Next Game", "Before each shuffled round, a wheel of your games spins and lands on the next one.", yes("gamesWheel"), "call:suiteTest:gameswheel=Try"),
@@ -1568,6 +1595,15 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("toggle", "gamesHilo", "Higher or Lower", "A hidden number from 1 to 100. Each guess narrows where it can be.", yes("gamesHilo"), "call:suiteTest:gameshilo=Try"),
                 f("toggle", "gamesCount", "Quick Count", "Circles, squares and triangles. Chat counts one kind. One guess each.", yes("gamesCount"), "call:suiteTest:gamescount=Try"),
                 f("toggle", "gamesTrivia", "Trivia", "A question and four answers on stream, from the Open Trivia Database. One guess each. Halfway through, two wrong answers go. It needs the internet.", yes("gamesTrivia"), "call:suiteTest:gamestrivia=Try"),
+                f("toggle", "gamesPinball", "Chat Pinball", "Every message flips a flipper, and everyone who plays shares the score. A game takes a few minutes. In a break its balls launch by themselves, so you can step away.", if on(cur, "gamesPinball", false) { "true" } else { "false" }, "call:suiteTest:gamespinball=Try"),
+                f("link", "", "Chat Pinball Settings", "Its tables, its look, balls for supporters, and points.", "", "dockset:pinball"),
+                f("toggle", "gamesRally", "Bumper Rally", "Chat joins a bumper-car race, then boosts when the window opens. A race takes a few minutes.", if on(cur, "gamesRally", false) { "true" } else { "false" }, "call:suiteTest:gamesrally=Try"),
+                f("link", "", "Bumper Rally Settings", "Its track, racers, commands and prize.", "", "dockset:rally"),
+                f("toggle", "gamesPlunge", "Plunge It!", "Chat is the plunger: every 5 seconds it plunges, as hard as chat is busy. The screen asks for gentle, steady or hard. Clear the clog before it floods. A game takes up to 3 minutes.", if on(cur, "gamesPlunge", false) { "true" } else { "false" }, "call:suiteTest:gamesplunge=Try"),
+                f("chips", "gamesPlungeClog", "The Clog", "What's stuck. Each one is harder than the last. The Ancient Evil fights back.", match s(cur, "gamesPlungeClog") { "hair" => "hair", "toy" => "toy", "evil" => "evil", _ => "random" }, "random=Any|hair=The Hairball|toy=The Mystery Toy|evil=The Ancient Evil"),
+                f("toggle", "gamesPancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Viewers are picked in turn to pull one out and put it on top, and the stack leans more each time. Whoever topples it loses. A game takes up to 7 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try"),
+                f("chips", "gamesPancakeHeight", "How Many Pancakes", "A taller stack has more weight to lean.", match s(cur, "gamesPancakeHeight") { "12" => "12", "20" => "20", _ => "16" }, "12=12 Pancakes|16=16 Pancakes|20=20 Pancakes"),
+                f("toggle", "gamesPancakeSyrup", "Syrup From Subs", "A sub pours syrup over the top of the stack. Gifted subs pour once each. Sticky pancakes slide less and can hang further over an edge, so the stack stands longer.", if on(cur, "gamesPancakeSyrup", true) { "true" } else { "false" }, ""),
                 f("chips", "gamesTriviaLevel", "Trivia Questions", "How hard they are.", match s(cur, "gamesTriviaLevel") { "easy" => "easy", "medium" => "medium", "hard" => "hard", _ => "any" }, "any=Any|easy=Easy|medium=Medium|hard=Hard"),
                 f("head", "", "Rounds and Prizes", "", "", ""),
                 f("number", "gamesSecs", "A round lasts", "Seconds.", &n(cur, "gamesSecs"), "45"),
@@ -1579,7 +1615,27 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("note", "", "Actions can run on a win: Fun > A Chat Game Won. In it, %user% is the winner and %message% is the game.", "", "", ""),
                 f("head", "", "Games on Points", "", "", ""),
                 f("note", "", "Viewers bet the points they've earned. Switch a game on and it makes its own action, with its command. Switch it off and the action is kept, switched off, with what you set.", "", "", ""),
+                f("toggle", "gamesFx", "Show Them on Stream", "A slot machine for slots, a wheel for gamble, a face-off for duels, a vault for heists, on a screen of their own (not the Chat Games screen). Add the address below as a Browser source. The games play the same in chat with this off, or with no source.", if on(cur, "gamesFx", true) { "true" } else { "false" }, ""),
+                addr("/games/fx", "1920 × 1080, or 1080 × 1920 for a vertical stream. It only shows while one's playing, so you can leave it in your scene."),
+                f("link", "", "Try Them", "Shows one of each with pretend players. Nobody's points change.", "", "call:suiteTest:fxall"),
             ];
+            // (the rules the Up Next screen shows, for each game switched on: the game's own until changed; emptied, the game's own again)
+            if let Some(at) = v.iter().position(|x| x.extra == "call:suiteTest:gamesnextup") {
+                let mut rules = vec![
+                    f("head", "", "Titles and Rules", "", "", ""),
+                    f("note", "", "For each game you've switched on. Its title shows at the top of the full screen while it's on, and on the card, the wheel and the Up Next screen. Its rules show on the Up Next screen. Leave one empty for the game's own.", "", "", ""),
+                ];
+                for (kind, name, own) in GAME_RULES {
+                    let switch = format!("games{}{}", kind[..1].to_uppercase(), &kind[1..]);
+                    if !on(cur, &switch, !matches!(kind, "pinball" | "rally" | "plunge" | "pancake")) { continue; }
+                    let tkey = format!("gamesTitle_{kind}");
+                    rules.push(f("text", &tkey, &format!("Title: {name}"), "", s(cur, &tkey), name));
+                    let key = format!("gamesRules_{kind}");
+                    let val = if cur.get(&key).is_some() { s(cur, &key).to_string() } else { own.to_string() };
+                    rules.push(f("text", &key, &format!("Rules: {name}"), "", &val, own));
+                }
+                v.splice(at + 1..at + 1, rules);
+            }
             if !on(cur, "pointsOn", false) { v.push(f("status", "", "These need Points and Ranks switched on (Suite > Points and Ranks).", "", "warn", "")); }
             let actions = pgames_actions();
             for (kind, name, note) in PGAMES {

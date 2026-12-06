@@ -7978,6 +7978,7 @@ fn remote_state(a: &App) -> serde_json::Value {
         // (the games' keys that light up: a Chat Games break running, a Bumper Rally race on)
         "gamesBreak": integrations::SUITE.lock().ok().and_then(|s| s.as_ref().map(|s| s["games"]["brk"] == true)).unwrap_or(false),
         "rallyRacing": omnipulse_core::widget::rally_racing(),
+        "pinballPlaying": omnipulse_core::widget::pinball_playing(),
     })
 }
 
@@ -7989,6 +7990,16 @@ fn rally_popout(shared: &Shared) {
     // (its server, if no widget's on yet)
     if integrations::widget_start(&prefs).is_none() { let mut on = prefs.clone(); if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); } let _ = integrations::widget_start(&on); }
     if let Err(e) = web_preview("rally-player", "Bumper Rally", &format!("http://127.0.0.1:{port}/rally?player=1"), 1280, 760) { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Couldn't open the race window: {e}").into()); } }
+}
+
+/// Chat Pinball's pop-out: the game in a window of its own, with Hold to Launch, Start a Game, Stop the Game and
+/// Full Screen. It shows the same game as the stream (see pinball.html)
+fn pinball_popout(shared: &Shared) {
+    let prefs = shared.borrow().web.prefs.clone();
+    let port = prefs["widgetPort"].as_u64().unwrap_or(7878);
+    // (its server, if no widget's on yet)
+    if integrations::widget_start(&prefs).is_none() { let mut on = prefs.clone(); if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); } let _ = integrations::widget_start(&on); }
+    if let Err(e) = web_preview("pinball-player", "Chat Pinball", &format!("http://127.0.0.1:{port}/pinball?player=1"), 1280, 760) { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Couldn't open the game window: {e}").into()); } }
 }
 
 /// Whether a web view's page has something in full screen (the pop-out race's Full Screen)
@@ -8071,6 +8082,12 @@ fn remote_action(shared: &Shared, id: u64, action: &str) {
         "rally-boost" => omnipulse_core::widget::rally_poke("boost"),
         "rally-stop" => omnipulse_core::widget::rally_poke("stop"),
         "rally-popout" => rally_popout(shared),
+        // (Chat Pinball's: the launch key pulls the plunger while it's held and launches when it's let go)
+        "pinball-start" => omnipulse_core::widget::pinball_poke("go"),
+        "pinball-stop" => omnipulse_core::widget::pinball_poke("stop"),
+        "pinball-pull" => omnipulse_core::widget::pinball_poke("pull"),
+        "pinball-launch" => omnipulse_core::widget::pinball_poke("launch"),
+        "pinball-popout" => pinball_popout(shared),
         // (a Chatbot Action key: that action run, as the Actions page's Run Now runs it)
         a if a.starts_with("chatbot:") => match plugrun::get(BOT) {
             Some(p) => {
@@ -9968,7 +9985,7 @@ fn panel_open(shared: &Shared, name: &str) {
         let output = panels::output_of(name).map(|(k, _)| k.to_string());
         let name = output.as_deref().unwrap_or(name);
         let cat = match name {
-            "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" => "Streaming",
+            "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" | "pinball" => "Streaming",
             n if n.starts_with("social:") => "Streaming",
             "youtube" => "Integrations",
             n if n.starts_with("alert:") => "Streaming",
@@ -9978,7 +9995,7 @@ fn panel_open(shared: &Shared, name: &str) {
             _ => "Library",
         };
         let mut path = vec![("Settings".to_string(), "root".to_string()), (cat.to_string(), format!("cat:{cat}"))];
-        let widgety = matches!(name, "widget" | "lyricsw" | "alerts" | "alertlist" | "requests" | "replies" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally") || name.starts_with("alert:") || name.starts_with("social:");
+        let widgety = matches!(name, "widget" | "lyricsw" | "alerts" | "alertlist" | "requests" | "replies" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" | "pinball") || name.starts_with("alert:") || name.starts_with("social:");
         if widgety && plugin_on(&shared.borrow().web.prefs, botpage::BOT) {
             if let Some(m) = bot_manifest() { path.push((place_label(&m), format!("plugin:{}", botpage::BOT))); }
             let which = BOT_WIDGETS.with(|w| w.borrow().clone());
@@ -10205,7 +10222,7 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
     if let Some(ui) = shared.borrow().ui.upgrade() {
         ui.set_pf_fields(ModelRc::from(Rc::new(VecModel::from(rows))));
         // (the Lyrics Widget's page: a preview of its look, as it's set)
-        ui.set_pf_preview(if name == "lyricsw" { "lyrics".into() } else if name == "socials" { "socials".into() } else if name == "multichat" { "multichat".into() } else if name == "rally" { "rally".into() } else if name == "alerts" || name.starts_with("alert:") { "alerts".into() } else if name == "widget" { "widget".into() } else if docksets::is_dock(name) { name.into() } else { "".into() });
+        ui.set_pf_preview(if name == "lyricsw" { "lyrics".into() } else if name == "socials" { "socials".into() } else if name == "multichat" { "multichat".into() } else if name == "rally" { "rally".into() } else if name == "pinball" { "pinball".into() } else if name == "alerts" || name.starts_with("alert:") { "alerts".into() } else if name == "widget" { "widget".into() } else if docksets::is_dock(name) { name.into() } else { "".into() });
         if name == "lyricsw" { ui.set_pf_lyrics(lyrics_look(vals)); }
         if name == "socials" { social_preview(&ui, &shared.borrow().web.prefs, vals); }
         if name == "multichat" { chat_preview(&ui, vals); }
@@ -10522,6 +10539,24 @@ fn panel_press(shared: &Shared, key: &str) {
         return;
     }
     if key == "rallyPop" { return rally_popout(shared); }
+    // (Chat Pinball: a game started or stopped, or the ball launched, now; on stream and in the preview)
+    if key == "pinGo" || key == "pinStop" || key == "pinLaunch" {
+        omnipulse_core::widget::pinball_poke(match key { "pinGo" => "go", "pinStop" => "stop", _ => "launch" });
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(match key { "pinGo" => "A new game has started. Every message flips a flipper.", "pinStop" => "The game is stopped, if one was on.", _ => "Launched, if a ball was waiting." }.into()); }
+        return;
+    }
+    if key == "pinPop" { return pinball_popout(shared); }
+    // (its pictures: behind the table or on it, copied into the widgets' own folder)
+    if key == "pinRoomPic" || key == "pinFieldPic" {
+        let Some(p) = ask_path(rfd::FileDialog::new().set_title(if key == "pinRoomPic" { "A picture behind the table" } else { "A picture for the table" }).add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"]), Ask::Open, { let s = shared.clone(); let k = key.to_string(); move || panel_press(&s, &k) }) else { return };
+        match omnipulse_core::widget::overlay_media(&p.to_string_lossy(), false) {
+            Ok(url) => {
+                PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { v.insert(if key == "pinRoomPic" { "roomPic" } else { "fieldPic" }.into(), serde_json::json!(url)); });
+                return pf_paint(shared);
+            }
+            Err(e) => { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(e.into()); } return; }
+        }
+    }
     // (its racers: a picture of yours added, copied into the widgets' own folder; or all of them taken away)
     if key == "rallyPic" || key == "rallyPicsClear" {
         let mut vals = PF_EDIT.with(|e| e.borrow().as_ref().map(|x| x.1.clone())).unwrap_or_default();
@@ -11093,7 +11128,9 @@ fn live_path(ui: &AppWindow) -> Option<String> {
         "dockstats" => "/dock/stats?preview=1".to_string(),
         "dockcombined" => "/dock/combined?preview=1".to_string(),
         // (Bumper Rally: races of made-up viewers on a loop, as the page has it now, saved or not)
-        "rally" => "/rally?preview=1".to_string(),
+        "rally" => format!("/rally?preview=1{}", if pf_tall() { "&tall=1" } else { "" }),
+        // (Chat Pinball: made-up chat playing, as the page has it now, saved or not)
+        "pinball" => format!("/pinball?preview=1{}", if pf_tall() { "&tall=1" } else { "" }),
         // (with no platforms added, the drawing's sample ones: the real one would be empty)
         "socials" if !ui.get_pf_social().sample => format!("/socials?{q}"),
         // (its look is in its address, as an OBS source's is: the page's settings put there)
@@ -11109,6 +11146,12 @@ fn live_path(ui: &AppWindow) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// Whether a game's settings page (Bumper Rally, Chat Pinball) has its preview showing the portrait version: The
+/// Preview Shows, as the page has it now, saved or not
+fn pf_tall() -> bool {
+    PF_EDIT.with(|e| e.borrow().as_ref().is_some_and(|x| x.1.get("pv").and_then(|v| v.as_str()) == Some("tall")))
 }
 
 /// Whether something's over a preview's web view (which draws over everything in the window): a dialog or a page
@@ -11136,6 +11179,8 @@ fn live_widget(shared: &Shared) {
     // for a moment (a big resize), not the spot gone, so it's given a while)
     let alive = PULSE.with(|p| { let (last, at) = p.get(); if now != last { p.set((now, Some(std::time::Instant::now()))); true } else { at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500) && web_paged().is_none_or(|c| t >= c)) } });
     let tick = TICK.with(|t| { t.set(t.get().wrapping_add(1)); t.get() });
+    let tall = matches!(ui.get_pf_preview().as_str(), "rally" | "pinball") && pf_tall();
+    if ui.get_pf_tall() != tall { ui.set_pf_tall(tall); }
     let path = if ui.get_pf_open() && alive { live_path(&ui) } else { None };
     let Some(path) = path else {
         LIVE_SHOT.with(|s| s.set((None, None)));
@@ -11154,7 +11199,7 @@ fn live_widget(shared: &Shared) {
     // stream does, not its lines wrapped into a column and cut off at the top)
     // (Bumper Rally's: the size its source has on stream, 1920 by 1080, so the race looks as it will there)
     let (vw, vh) = if ui.get_pf_preview() == "lyrics" { (1280.0, 400.0) }
-        else if ui.get_pf_preview() == "rally" { (1920.0, 1080.0) }
+        else if ui.get_pf_preview() == "rally" || ui.get_pf_preview() == "pinball" { if pf_tall() { (1080.0, 1920.0) } else { (1920.0, 1080.0) } }
         else if ui.get_pf_preview() == "multichat" { let k = (720.0 / w as f64).max(1.0); (w as f64 * k, h as f64 * k) }
         else { (w as f64, h as f64) };
     let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(-vw - 400.0, 0.0).into(), size: wry::dpi::LogicalSize::new(vw, vh).into() };
@@ -15441,7 +15486,7 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
             if let Some(v) = view {
                 let _ = v.set_bounds(rect);
                 // (the pop-out race's Full Screen: its window fills the screen while the page asks for it)
-                if key2 == "rally-player" || key2 == "real-games" { let full = view_full(v); if full != win.window().is_fullscreen() { win.window().set_fullscreen(full); } }
+                if key2 == "rally-player" || key2 == "pinball-player" || key2 == "real-games" { let full = view_full(v); if full != win.window().is_fullscreen() { win.window().set_fullscreen(full); } }
                 // (Twitch's sign-in done: it lands on Twitch's front page. The window closes itself)
                 if key2 == "player-twitch" && v.url().is_ok_and(|u| twitch_front(&u)) {
                     let _ = p[at].1.hide();
@@ -16259,6 +16304,19 @@ fn plugin_app(shared: &Shared, plugin: &str, ask: serde_json::Value, answer: Box
             let v = args.first().cloned().unwrap_or(serde_json::Value::Null);
             if !v.is_object() { return send(serde_json::json!({ "error": "give it an object" })); }
             omnipulse_core::docks::viewers_set(v);
+            send(serde_json::json!({ "ok": true }));
+        }
+        // (Chat Games' rounds of Chat Pinball and Bumper Rally: started and stopped on their pages, as the app's buttons do)
+        "gamePoke" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            let v = args.first().cloned().unwrap_or(serde_json::Value::Null);
+            let what = match v["what"].as_str().unwrap_or("") { "stop" => "stop", _ => "round" };
+            match v["game"].as_str().unwrap_or("") {
+                "pinball" => omnipulse_core::widget::pinball_poke(what),
+                "rally" => omnipulse_core::widget::rally_poke(what),
+                g if omnipulse_core::widget::PLAY_GAMES.contains(&g) => omnipulse_core::widget::play_poke(g, what),
+                _ => return send(serde_json::json!({ "error": "no such game" })),
+            }
             send(serde_json::json!({ "ok": true }));
         }
         "dockChat" | "dockGone" | "dockActivity" => {
@@ -18856,6 +18914,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 v
             }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("selects") { vec![(9, "selects:requests"), (11, "selects:alerts"), (13, "selects:widget"), (15, "selects:replies"), (17, "selects:discord"), (19, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("pinball") { vec![(9, "openpinball"), (12, "pinpop"), (15, "pingo"), (120, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alerts") { vec![(9, "openwidget"), (11, "alerton"), (12, "alertshow"), (13, "alerton"), (14, "alertshow"), (15, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("qorder") { vec![(9, "rediscover"), (14, "play"), (18, "qshow"), (19, "qadd"), (20, "qshow"), (22, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("beat1") { vec![(9, "play"), (10, "smartprep"), (12, "tprefs"), (13, "beatearlier"), (14, "tpsave"), (15, "end")] }
@@ -19768,6 +19827,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
                 // Settings > Streaming > Stream Widget, and its Alerts switch pressed (as a click does)
+                // (Chat Pinball: its settings page (the preview), the pop-out, and a game started)
+                "openpinball" => { ui.invoke_nav("settings".into()); ui.set_set_cat("Streaming".into()); panel_open(&s, "pinball"); }
+                "pinpop" => panel_press(&s, "pinPop"),
+                "pingo" => panel_press(&s, "pinGo"),
                 "openwidget" => { ui.invoke_nav("settings".into()); ui.set_set_cat("Streaming".into()); panel_open(&s, "widget"); }
                 "alerton" => {
                     let f = ui.get_pf_fields();
