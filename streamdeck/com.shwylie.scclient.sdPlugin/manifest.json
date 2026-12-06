@@ -1,9 +1,9 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "Name": "OmniPulse",
-  "Version": "1.4.0.0",
+  "Version": "1.5.0.0",
   "Author": "SHWYLiE",
-  "Description": "Playback controls for OmniPulse: play, pause, skip, like, favourite, shuffle, repeat, clearing the queue or chat requests, rating Seamless Mix transitions, running your chatbot's actions, and dismissing the Chat Dock's highlighted messages.",
+  "Description": "Playback controls for OmniPulse: play, pause, skip, like, favourite, shuffle, repeat, clearing the queue or chat requests, rating Seamless Mix transitions, running your chatbot's actions, and dismissing the Chat Dock's highlighted messages, and the games: Chat Games, Spin the Wheel, Name That Tune and Bumper Rally.",
   "UUID": "com.shwylie.scclient",
   "Icon": "imgs/plugin",
   "Category": "OmniPulse",
@@ -314,6 +314,147 @@
       "States": [
         {
           "Image": "imgs/actions/chat-dismiss-all-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Chat Games Break",
+      "UUID": "com.shwylie.scclient.games-break",
+      "Icon": "imgs/actions/games-break",
+      "Tooltip": "Chat Games: starts a break (games one after another), or stops the one running. Lit while one runs",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/games-break-key"
+        },
+        {
+          "Image": "imgs/actions/games-break-on"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Play a Chat Game",
+      "UUID": "com.shwylie.scclient.games-round",
+      "Icon": "imgs/actions/games-round",
+      "Tooltip": "Chat Games: one round now (the wheel picks it, if it's on)",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/games-round-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "End the Chat Game Round",
+      "UUID": "com.shwylie.scclient.games-end",
+      "Icon": "imgs/actions/games-end",
+      "Tooltip": "Chat Games: ends the round on now (the closest wins in Longest Word and the Numbers Game)",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/games-end-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Spin the Wheel",
+      "UUID": "com.shwylie.scclient.wheel-spin",
+      "Icon": "imgs/actions/wheel-spin",
+      "Tooltip": "Spin the Wheel: a free spin, on stream",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/wheel-spin-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Name That Tune",
+      "UUID": "com.shwylie.scclient.tune-start",
+      "Icon": "imgs/actions/tune-start",
+      "Tooltip": "Name That Tune: a round on what's playing",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/tune-start-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Start Bumper Rally",
+      "UUID": "com.shwylie.scclient.rally-start",
+      "Icon": "imgs/actions/rally-start",
+      "Tooltip": "Bumper Rally: opens the lobby for a race. Lit while a race is on",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/rally-start-key"
+        },
+        {
+          "Image": "imgs/actions/rally-start-on"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Bumper Rally Boost Window",
+      "UUID": "com.shwylie.scclient.rally-boost",
+      "Icon": "imgs/actions/rally-boost",
+      "Tooltip": "Bumper Rally: opens the boost window now, during a race",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/rally-boost-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Stop Bumper Rally",
+      "UUID": "com.shwylie.scclient.rally-stop",
+      "Icon": "imgs/actions/rally-stop",
+      "Tooltip": "Bumper Rally: ends the race on now, with no winner",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/rally-stop-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Pop Out Bumper Rally",
+      "UUID": "com.shwylie.scclient.rally-popout",
+      "Icon": "imgs/actions/rally-popout",
+      "Tooltip": "Bumper Rally: the race in a window of its own, with its buttons",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/rally-popout-key"
         }
       ],
       "UserTitleEnabled": true

@@ -385,6 +385,8 @@ global Icons {
     // (panes of different sizes: the Combined Dock)
     out property <string> panes: "M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z";
     out property <string> pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z";
+    // (a car: Bumper Rally)
+    out property <string> car: "M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.5 16c-.83 0-1.5-.67-1.5-1.5S5.67 13 6.5 13s1.5.67 1.5 1.5S7.33 16 6.5 16zm11 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zM5 11l1.5-4.5h11L19 11H5z";
     out property <string> next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z";
     out property <string> prev: "M6 6h2v12H6zm3.5 6l8.5 6V6z";
     out property <string> queue: "M4 5h16v3H4zm0 5.5h16v3H4zM4 16h16v3H4z";
@@ -5586,6 +5588,23 @@ component SocialPreview inherits Rectangle {
     LiveCover { note: "The real page, as it will look."; }
 }
 
+/// Bumper Rally's preview: the real race page, at the size it has on stream (1920 by 1080), shrunk to fit; under
+/// it, while it loads, a still of the track
+component RallyPreview inherits Rectangle {
+    in property <length> view-top: -100000px;
+    in property <length> view-bottom: 100000px;
+    height: self.width * 9 / 16;
+    border-radius: 14px;
+    background: #07061a;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    Text { text: "Bumper Rally"; color: #22e4ff; font-size: 22px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
+    Text { y: parent.height / 2 + 18px; width: parent.width; text: "The preview is loading."; color: #ffffff80; font-size: 11px; horizontal-alignment: center; }
+    LiveSpot { x: 0; y: 0; width: root.width; height: root.height; view-top: root.view-top; view-bottom: root.view-bottom; }
+    LiveCover { note: "Made-up viewers racing, at the size it has on stream (1920 × 1080)."; }
+}
+
 component LyricsPreview inherits Rectangle {
     // (the part of the page in sight: the real page is shown only while all of it is)
     in property <length> view-top: -100000px;
@@ -7625,7 +7644,7 @@ component BotPage inherits Rectangle {
                     // (three across at most, as the Fun ones below, so their names fit)
                     property <int> cols: max(1, min(3, floor((self.width + 8px) / 208px)));
                     property <length> cw: (self.width - (self.cols - 1) * 10px) / self.cols;
-                    height: ceil(9 / self.cols) * 86px - 10px;
+                    height: ceil(10 / self.cols) * 86px - 10px;
                     for w[wi] in [
                         { n: "Goals", k: "goals", p: "/goals", s: "goals", i: Icons.check, h: "127.0.0.1" },
                         { n: "Timer", k: "timer", p: "/timer", s: "timer", i: Icons.refresh, h: "127.0.0.1" },
@@ -7640,6 +7659,8 @@ component BotPage inherits Rectangle {
                         { n: "Chat Games", k: "games", p: "/games", s: "games", i: Icons.dice, h: "127.0.0.1" },
                         // (your chat's quotes, each with its own sound, video or GIF)
                         { n: "Quotes", k: "quotes", p: "/quotes", s: "quotes", i: Icons.pin, h: "127.0.0.1" },
+                        // (a race chat plays; its settings a page of their own, with the race as its preview)
+                        { n: "Bumper Rally", k: "rally", p: "/rally", s: "", i: Icons.car, h: "127.0.0.1" },
                     ]: WidgetTile {
                         x: mod(wi, wgrid.cols) * (wgrid.cw + 10px);
                         y: floor(wi / wgrid.cols) * 86px;
@@ -7647,7 +7668,7 @@ component BotPage inherits Rectangle {
                         tint: BotLook.tile(wi + 1); name: w.n; d: w.i; path: w.p; on: Wid.on(w.k, Wid.rev);
                         toggle => { root.act("woff:" + w.k); }
                         copy => { root.act("copy:http://" + w.h + ":" + root.port + w.p); }
-                        gear => { root.act(w.k == "multichat" ? "dockset:multichat" : "sheet:" + w.s); }
+                        gear => { root.act(w.k == "multichat" || w.k == "rally" ? "dockset:" + w.k : "sheet:" + w.s); }
                     }
                 }
                 // the fun: chat playing along, shown
@@ -8515,8 +8536,6 @@ export component AppWindow inherits Window {
     // Sets & Podcasts: only the ones in your likes (the web app's setsLiked)
     in-out property <bool> sets-liked;
     // Library: songs that couldn't be found anywhere to play, left out
-    in-out property <bool> lib-hide-missing;
-    callback lib-hide-missing-changed(bool);
     callback sets-liked-changed(bool);
     // Search: leave out what you've liked (the web app's Hide likes)
     in-out property <bool> hide-likes;
@@ -9548,7 +9567,6 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.page == "library": Rectangle { width: rp7.width; rp7 := Pill { label: "Hide Missing Songs"; tip: "Leave out songs that couldn't be found on any platform when you tried to play them. Settings > Library > Missing Songs lists them, so you can give one a link."; on: root.lib-hide-missing; y: 7px; clicked => { root.lib-hide-missing = !root.lib-hide-missing; root.lib-hide-missing-changed(root.lib-hide-missing); } } }
                         if root.page == "sets": Rectangle { width: rp4.width; rp4 := Pill { label: "Liked only"; d: Icons.library; on: root.sets-liked; y: 7px; clicked => { root.sets-liked = !root.sets-liked; root.sets-liked-changed(root.sets-liked); } } }
                         if root.page == "artist" && root.follow-more != "": Rectangle { width: rp5.width; rp5 := PlatPill { to: root.follow-more; label: "Also follow"; tip: root.follow-more == "spotify" ? "Also follow them on Spotify" : "Also follow them on SoundCloud"; y: 7px; clicked => { root.follow-more-click(); } } }
                         // (right-click: each platform on its own, as the web app's)
@@ -10789,6 +10807,7 @@ export component AppWindow inherits Window {
                                 }
                                 // ---- songs that couldn't be found, and the links you've given them ----
                                 SectionHead { text: "Missing Songs"; }
+                                VerticalLayout { spacing: 0; for r in root.set-rows-library: VerticalLayout { if r.key == "libHideMissing": SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } } }
                                 Text { text: root.missing-rows.length == 0 ? "A song that can't be found to play shows up here, so you can find it yourself. Nothing's missing right now." : "These couldn't be found to play. Click Find to search for one in your own words and pick what it plays from. You can also right-click any song and choose Play From a Link."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                 // (one card, a short line each: the first six, the rest behind Show All)
                                 if root.missing-rows.length > 0: Card {
@@ -11295,6 +11314,7 @@ export component AppWindow inherits Window {
                             if root.width < 1440px && root.pf-preview == "lyrics": LyricsPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-lyrics; }
                             if root.width < 1440px && root.pf-preview == "socials": SocialPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; items: root.pf-social-items; look: root.pf-social; }
                             if root.width < 1440px && root.pf-dock: DockPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; name: root.pf-dock-name; }
+                            if root.width < 1440px && root.pf-preview == "rally": RallyPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; }
                             if root.width < 1440px && root.pf-preview == "multichat": ChatPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-chat; samples: root.pf-chat-samples; }
                             if root.width < 1440px && root.pf-preview == "alerts": AlertPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-alert; }
                             if root.width < 1440px && root.pf-preview == "widget": WidgetPreview { view-top: pfsv.absolute-position.y; view-bottom: pfsv.absolute-position.y + pfsv.visible-height; look: root.pf-widget; art: root.now-art; title: root.now-title == "Nothing playing" || root.now-title == "" ? "A Song You Love" : root.now-title; artist: root.now-artist == "" ? "Your Favourite Artist" : root.now-artist; }
@@ -11513,6 +11533,7 @@ export component AppWindow inherits Window {
                             if root.pf-preview == "lyrics": LyricsPreview { look: root.pf-lyrics; }
                             if root.pf-preview == "socials": SocialPreview { items: root.pf-social-items; look: root.pf-social; }
                             if root.pf-preview == "multichat": ChatPreview { look: root.pf-chat; samples: root.pf-chat-samples; }
+                            if root.pf-preview == "rally": RallyPreview { }
                             if root.pf-dock: DockPreview { name: root.pf-dock-name; }
                             if root.pf-preview == "alerts": AlertPreview { look: root.pf-alert; }
                             if root.pf-preview == "widget": WidgetPreview { look: root.pf-widget; art: root.now-art; title: root.now-title == "Nothing playing" || root.now-title == "" ? "A Song You Love" : root.now-title; artist: root.now-artist == "" ? "Your Favourite Artist" : root.now-artist; }

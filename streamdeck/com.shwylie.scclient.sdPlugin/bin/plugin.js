@@ -5,6 +5,8 @@
 // The Play / Pause keys show the cover of what's playing (each key's settings: ui/art.html).
 // A Chatbot Action key runs one of the chatbot's actions (its settings: ui/chatbot.html), its name on it.
 // The Dismiss keys (the Chat Dock's highlighted messages) show how many are waiting.
+// The games' keys: Chat Games (a break, a round, ending one), Spin the Wheel, Name That Tune, and Bumper Rally
+// (start, boost window, stop, its pop-out). Chat Games Break and Start Bumper Rally light up while theirs is on.
 
 import streamDeck from "@elgato/streamdeck";
 import { readFile } from "node:fs/promises";
@@ -27,6 +29,8 @@ const STATES = {
   shuffle: (s) => s.shuffle,
   repeat: (s) => s.repeat && s.repeat !== "off",
   sets: (s) => s.setsAllowed,
+  "games-break": (s) => s.gamesBreak,
+  "rally-start": (s) => s.rallyRacing,
 };
 // keys that can show the cover
 const ART_KEYS = new Set(["toggle", "play", "pause"]);
@@ -168,7 +172,7 @@ streamDeck.actions.onKeyDown(async (ev) => {
       return;
     }
     paint(await call(name));
-    if (!STATES[name]) await ev.action.showOk();   // toggles show their new state instead
+    if (!STATES[name] || name === "rally-start") await ev.action.showOk();   // toggles show their new state instead
   } catch (e) {
     streamDeck.logger.warn(`${name}: ${e.message}`);
     await ev.action.showAlert();

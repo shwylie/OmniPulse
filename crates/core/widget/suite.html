@@ -334,16 +334,72 @@
   #raid .where svg { width: 1.1rem; height: 1.1rem; fill: #fff; animation: beat 1.1s ease-in-out infinite; }
   @keyframes beat { 0%, 100% { transform: scale(1); } 20% { transform: scale(1.25); } 40% { transform: scale(0.95); } }
   #raid iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 0.7rem; background: #000; }
+  /* (Chat Games full screen: /games/full, a 1920 x 1080 scene of its own; ?window=1 is the app's window) */
+  #full { display: none; }
+  body.full #full { display: grid; position: absolute; inset: 0; grid-template: "head head" auto "main side" 1fr "how how" auto / 1fr auto; gap: calc(var(--u) * 28); padding: calc(var(--u) * 48) calc(var(--u) * 64); box-sizing: border-box; transition: opacity 0.6s; }
+  body.full.f-none #full { opacity: 0; }
+  body.full.fb-glow { background: #0b0916; }
+  body.full.fb-dark { background: #0c0b11; }
+  body.full.fb-glow #fbg { position: absolute; inset: -20%; z-index: -1; background: radial-gradient(40% 45% at 30% 35%, color-mix(in srgb, var(--c1) 55%, transparent), transparent 70%), radial-gradient(38% 42% at 72% 68%, color-mix(in srgb, var(--c2) 50%, transparent), transparent 70%); animation: f-drift 26s ease-in-out infinite alternate; }
+  body.full.still #fbg { animation: none; }
+  @keyframes f-drift { to { transform: translate(6%, -5%) rotate(8deg) scale(1.08); } }
+  body.full #fhead { grid-area: head; display: flex; align-items: center; justify-content: space-between; gap: calc(var(--u) * 24); }
+  body.full #ftitle { margin: 0; font-size: calc(var(--u) * 64); font-weight: 900; letter-spacing: 0.04em; text-transform: uppercase; background: linear-gradient(90deg, var(--c1), var(--c2)); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 calc(var(--u) * 4) calc(var(--u) * 10) rgba(0, 0, 0, 0.5)); }
+  body.full #fround { font-size: calc(var(--u) * 30); font-weight: 800; opacity: 0.85; }
+  body.full #fround:empty { display: none; }
+  body.full #fmain { grid-area: main; position: relative; min-width: 0; }
+  body.full #fmain #stage { position: absolute; inset: 0; }
+  body.full #games { width: 32.5rem; }
+  body.full #fside { grid-area: side; display: flex; flex-direction: column; gap: calc(var(--u) * 24); width: calc(var(--u) * 430); justify-content: center; }
+  body.full.f-noside #fside { display: none; }
+  body.full .fbox { padding: calc(var(--u) * 22) calc(var(--u) * 26); border-radius: calc(var(--u) * 22); }
+  body.full .fbox[hidden] { display: none; }
+  body.full .fbox h2 { margin: 0 0 calc(var(--u) * 12); font-size: calc(var(--u) * 24); text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.75; }
+  body.full .fbox .row { display: flex; justify-content: space-between; gap: calc(var(--u) * 16); padding: calc(var(--u) * 8) calc(var(--u) * 12); border-radius: calc(var(--u) * 10); font-size: calc(var(--u) * 30); font-weight: 700; }
+  body.full .fbox .row:nth-child(even) { background: rgba(255, 255, 255, 0.07); }
+  body.full .fbox .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.full .fbox .row b { font-variant-numeric: tabular-nums; color: var(--c1); }
+  body.full .fbox .row:first-of-type b { color: var(--c2); }
+  body.full .fbox .none { font-size: calc(var(--u) * 26); opacity: 0.6; }
+  body.full #fhow { grid-area: how; text-align: center; font-size: calc(var(--u) * 30); font-weight: 600; padding: calc(var(--u) * 16) calc(var(--u) * 24); border-radius: calc(var(--u) * 18); justify-self: center; }
+  body.full #fhow[hidden] { display: none; }
+  body.full #fhow b { color: var(--c1); }
+  #ffs { display: none; }
+  body.full.win #ffs { display: block; position: fixed; right: 18px; bottom: 18px; padding: 10px 18px; border: 0; border-radius: 10px; font: 600 15px "Segoe UI", system-ui, sans-serif; color: #fff; background: rgba(20, 16, 36, 0.85); cursor: pointer; transition: opacity 0.4s; }
+  body.full.win.calm #ffs { opacity: 0; }
+  body.full.win.calm { cursor: none; }
 </style>
 </head>
 <body>
+<div id="full"><div id="fbg"></div><div id="fhead"><h1 id="ftitle"></h1><div id="fround"></div></div><div id="fmain"></div><div id="fside"><div class="fbox panel" id="fwins"><h2>This Break's Wins</h2><div class="list"></div></div><div class="fbox panel" id="ftop"><h2></h2><div class="list"></div></div></div><div id="fhow" class="panel"></div></div>
 <div id="stage"></div>
+<button id="ffs" title="F or a double-click. Esc leaves it.">Full Screen</button>
 <script>
   "use strict";
   const $ = (id) => document.getElementById(id);
   const PATH = location.pathname.replace(/\.html$/, "").replace(/\/$/, "") || "/goals";
   const PREVIEW = /[?&]preview=1/.test(location.search);
   if (PREVIEW) document.body.classList.add("preview");
+  // (Chat Games full screen: the games' card in a scene of their own, with the wins beside it)
+  const FULL = PATH === "/games/full";
+  const WIN = FULL && /[?&]window=1/.test(location.search);
+  if (FULL) {
+    document.body.classList.add("full");
+    document.body.classList.remove("preview");
+    document.getElementById("fmain").append(document.getElementById("stage"));
+    if (WIN) {
+      document.body.classList.add("win");
+      const flip = () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {});
+      document.getElementById("ffs").onclick = flip;
+      addEventListener("dblclick", flip);
+      addEventListener("keydown", (e) => { if (e.key === "f" || e.key === "F") flip(); });
+      // (the button out of the way while the mouse is still)
+      let calmT = 0;
+      const wake = () => { document.body.classList.remove("calm"); clearTimeout(calmT); calmT = setTimeout(() => document.body.classList.add("calm"), 2500); };
+      addEventListener("mousemove", wake); wake();
+      document.addEventListener("fullscreenchange", () => { document.getElementById("ffs").textContent = document.fullscreenElement ? "Leave Full Screen" : "Full Screen"; });
+    }
+  }
   const HEART = "M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54z";
   const STAR = "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z";
   const MOTIONS = { rise: ["rise-in", "rise-out"], slide: ["slide-in", "slide-out"], flip: ["flip-in", "flip-out"], pop: ["pop-in", "pop-out"] };
@@ -792,9 +848,10 @@
     const pick = g.on && !r && g.pick && g.pick.names ? g.pick : null;
     const done = g.on && !r && !pick && g.done && clock() - g.done.at < 9000 ? g.done : null;
     const wait = g.on && !r && !pick && !done && g.brk;
+    const idle = FULL && fullOpt().idle === "card" && !r && !pick && !done && !wait;
     clearInterval(gamesTick);
-    if (!r && !pick && !done && !wait) { if (box && gamesKey) { moving(box); box.classList.remove("in"); box.classList.add("out"); setTimeout(() => box.remove(), outMs()); } gamesKey = ""; return; }
-    const key = r ? "r" + r.n : pick ? "p" + pick.n : done ? "d" + done.n : "w";
+    if (!r && !pick && !done && !wait && !idle) { if (box && gamesKey) { moving(box); box.classList.remove("in"); box.classList.add("out"); setTimeout(() => box.remove(), outMs()); } gamesKey = ""; return; }
+    const key = r ? "r" + r.n : pick ? "p" + pick.n : done ? "d" + done.n : idle ? "i" : "w";
     const fresh = key !== gamesKey || !box;
     if (fresh) {
       gamesKey = key;
@@ -902,6 +959,13 @@
       foot.textContent = [done.prize ? "+" + done.prize + " " + ((suite.leaderboard || {}).name || "points") : "", done.credit || ""].filter(Boolean).join(" · ");
       // (gone when its few seconds are up, if nothing follows)
       clearTimeout(box.goT); box.goT = setTimeout(draw, Math.max(200, 9100 - (clock() - done.at)));
+    } else if (idle) {
+      box.querySelector(".gn").textContent = "Chat Games";
+      box.querySelector(".how").textContent = "";
+      line.hidden = true;
+      body.textContent = "";
+      add("big", fullOpt().idleText || "Back soon.");
+      foot.textContent = "";
     } else {
       box.querySelector(".gn").textContent = "Chat Games";
       box.querySelector(".how").textContent = (g.scores || []).length ? "This break's wins" : "";
@@ -1133,6 +1197,35 @@
   }
   if (PATH === "/emotes") { document.body.classList.add("rainy"); setInterval(rainPoll, 1500); rainPoll(); }
 
+  // (the full-screen page's options, from the Games settings)
+  function fullOpt() { return (suite && suite.games && suite.games.full) || {}; }
+  function fullFit() {
+    const o = fullOpt(), u = Math.min(innerWidth / 1920, innerHeight / 1080);
+    document.body.style.setProperty("--u", u + "px");
+    document.documentElement.style.fontSize = 16 * u * ({ s: 1.8, m: 2.2, l: 2.6 }[o.size] || 2.2) + "px";
+  }
+  function fullFrame() {
+    const g = suite.games || {}, o = fullOpt(), b = document.body;
+    ["glow", "dark", "clear"].forEach((k) => b.classList.toggle("fb-" + k, (o.bg || "glow") === k));
+    $("ftitle").textContent = o.title == null ? "Chat Games" : o.title;
+    $("fround").textContent = g.on && g.round ? "Round " + g.round.n : "";
+    const busy = g.on && (g.round || g.pick || g.done || g.brk);
+    // (nothing on and Hidden picked: the whole page fades out, so it can stay in your scene)
+    b.classList.toggle("f-none", !busy && o.idle === "hide");
+    // (the wins and the points, beside it)
+    const rows = (el, list, none) => { el.textContent = ""; if (!list.length) { const n = document.createElement("div"); n.className = "none"; n.textContent = none; el.append(n); } for (const [who, v] of list) { const e = document.createElement("div"), s = document.createElement("span"), x = document.createElement("b"); e.className = "row"; s.textContent = who; x.textContent = v; e.append(s, x); el.append(e); } };
+    rows($("fwins").querySelector(".list"), g.scores || [], "No wins yet.");
+    const lb = suite.leaderboard || {}, top = (lb.list || []).slice(0, 5).map((x) => [x.user, x.points]);
+    $("ftop").hidden = !(o.top !== false && top.length);
+    $("ftop").querySelector("h2").textContent = "Top " + (lb.name || "Points");
+    rows($("ftop").querySelector(".list"), top, "");
+    b.classList.toggle("f-noside", o.board === false);
+    // (how to play, along the bottom)
+    const how = $("fhow");
+    how.hidden = o.how === false;
+    how.innerHTML = "Type your answer in chat. <b>The first right answer wins</b>" + (g.round && g.round.how ? " &middot; " + esc(g.round.how) : "") + ".";
+  }
+
   function draw() {
     if (!suite) return;
     document.body.classList.toggle("still", animOf() === "none");
@@ -1155,6 +1248,7 @@
     else if (PATH === "/answers") { fit(520, 200); answers(); }
     else if (PATH === "/quotes") { const m = suite.quotes && suite.quotes.cur && suite.quotes.cur.media; fit(520, m && m.kind !== "audio" ? 420 : 200); quotes(); }
     else if (PATH === "/games") { fit(520, 300); games(); }
+    else if (FULL) { fullFit(); games(); fullFrame(); }
     else if (PATH === "/wheel") { fit(520, 560); wheel(); }
     else if (PATH === "/leaderboard") { fit(420, 380); leaderboard(); }
     else if (PATH === "/tune") { fit(520, 180); tune(); }

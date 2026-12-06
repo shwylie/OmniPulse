@@ -39,6 +39,51 @@ const HUD_HTML: &str = include_str!("../widget/hud.html");
 const SCENE_HTML: &str = include_str!("../widget/scene.html");
 /// The GPU visualiser scenes, for OBS (/vis/<scene>), run in WebGL2
 const VIS_HTML: &str = include_str!("../widget/vis.html");
+/// Bumper Rally, the chat race game: its page for a Browser source
+const RALLY_HTML: &str = include_str!("../widget/rally.html");
+/// Bumper Rally's Start a Race and Open the Boost Window Now, from the app: counts that go up with each press,
+/// for its page to see
+static RALLY_GO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RALLY_BOOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RALLY_STOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Bumper Rally asked to start a race ("go"), open its boost window now ("boost") or stop the race ("stop")
+pub fn rally_poke(what: &str) {
+    let c = match what { "boost" => &RALLY_BOOST, "stop" => &RALLY_STOP, _ => &RALLY_GO };
+    c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The race as the copy of the page that runs it last sent it: that copy's id, when, and what's happening. With
+/// the source in two scenes or the pop-out open too, one copy runs the race and the others show this
+static RALLY_LIVE: Mutex<Option<(String, std::time::Instant, Value)>> = Mutex::new(None);
+/// How long a copy that runs the race can go quiet before another takes it on
+const RALLY_GONE_MS: u128 = 2500;
+
+/// A copy's latest: kept if it runs the race, or none does (or the one that did has gone quiet); whether it does
+pub fn rally_live(id: &str, snap: Value) -> bool {
+    if id.is_empty() || id.len() > 40 { return false; }
+    let mut g = RALLY_LIVE.lock().unwrap();
+    let free = g.as_ref().is_none_or(|(h, at, _)| h == id || at.elapsed().as_millis() > RALLY_GONE_MS);
+    if free { *g = Some((id.to_string(), std::time::Instant::now(), snap)); }
+    free
+}
+
+/// Bumper Rally's state for its pages: the presses' counts, and (snap) which copy runs the race, how long since it
+/// said, and what's happening
+pub fn rally_state(snap: bool) -> Value {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut v = json!({ "go": RALLY_GO.load(Relaxed), "boost": RALLY_BOOST.load(Relaxed), "stop": RALLY_STOP.load(Relaxed) });
+    if snap {
+        let g = RALLY_LIVE.lock().unwrap();
+        if let Some((h, at, s)) = g.as_ref() { v["host"] = json!(h); v["age"] = json!(at.elapsed().as_millis() as u64); v["snap"] = s.clone(); }
+    }
+    v
+}
+
+/// Whether a race is on now, as the copy running it last said (for Stream Deck: lobby, race or finished)
+pub fn rally_racing() -> bool {
+    RALLY_LIVE.lock().unwrap().as_ref().is_some_and(|(_, at, s)| at.elapsed().as_millis() <= RALLY_GONE_MS && s["state"].as_str().is_some_and(|x| x != "idle"))
+}
 
 /// The kinds of alert, as /alert?type= names them
 /// (custom ones, set up in the app, come on top: see custom_kinds)
@@ -333,7 +378,15 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut buf = vec![0u8; 8192];
-                let n = stream.read(&mut buf).unwrap_or(0);
+                let mut n = stream.read(&mut buf).unwrap_or(0);
+                // (a body longer than the first read (Bumper Rally's race, sent by its page): read to its length, 1 MB at most)
+                if let Some(head_end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                    let want = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0).min(1 << 20);
+                    let total = head_end + 4 + want;
+                    if total > buf.len() { buf.resize(total, 0); }
+                    while n < total { match stream.read(&mut buf[n..total]) { Ok(0) | Err(_) => break, Ok(m) => n += m } }
+                }
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let mut first = req.split_whitespace();
                 let method = first.next().unwrap_or("GET").to_string();
@@ -431,12 +484,29 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                         reply_own(&mut stream, status, "application/json", v.to_string().as_bytes());
                     }
                     "/hud" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", HUD_HTML.as_bytes()),
+                    // (Bumper Rally: its page (its own, as the docks are, so it can tell OmniPulse who won), and when to start)
+                    "/rally" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", RALLY_HTML.as_bytes()),
+                    "/rally/state.json" => {
+                        let v = rally_state(query.split('&').any(|q| q == "snap=1"));
+                        reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
+                    }
+                    // (the copy running the race, saying what's happening; the pop-out's buttons)
+                    "/rally/live" | "/rally/poke" => {
+                        let body = req.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+                        let asked = if method != "POST" || !crate::docks::trusted(&req, port) { None } else { serde_json::from_str::<Value>(body).ok() };
+                        let v = match (asked, path) {
+                            (Some(a), "/rally/live") => json!({ "host": rally_live(a["id"].as_str().unwrap_or(""), a["snap"].clone()) }),
+                            (Some(a), _) if matches!(a["what"].as_str(), Some("go" | "boost" | "stop")) => { rally_poke(a["what"].as_str().unwrap_or("")); json!({ "ok": true }) }
+                            _ => json!({ "ok": false }),
+                        };
+                        reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
+                    }
                     "/scene" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SCENE_HTML.as_bytes()),
                     "/panels" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", PANELS_HTML.as_bytes()),
                     p if p == "/cam" || p.starts_with("/cam/") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAM_HTML.as_bytes()),
                     "/socials" | "/socials.html" | "/sponsors" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SOCIALS_HTML.as_bytes()),
                     p if p.starts_with("/goals/") && p.len() < 24 => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
-                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" | "/quotes" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
+                    "/goals" | "/timer" | "/latest-follow" | "/latest-sub" | "/raid" | "/hype" | "/voteskip" | "/wheel" | "/leaderboard" | "/emotes" | "/tune" | "/credits" | "/answers" | "/games" | "/games/full" | "/quotes" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SUITE_HTML.as_bytes()),
                     // (the GPU visualiser for OBS: its page, its scenes, the sound's latest frame (asking for it
                     // keeps the app reading the sound), and the cover)
                     p if p == "/vis" || p.strip_prefix("/vis/").is_some_and(|n| !n.is_empty() && n.len() < 20 && n.bytes().all(|b| b.is_ascii_lowercase())) => {

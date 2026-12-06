@@ -1,0 +1,1182 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Bumper Rally</title>
+<!--
+  Bumper Rally: a chat race game for a Browser source (1920 x 1080). Viewers type the join command while the
+  lobby is open, then the boost command while the boost window is open. Set in the app: Settings > Streaming >
+  Suite > Bumper Rally (its gear). Reads its settings from /dock/settings.json?page=rally, chat from
+  /dock/chat.json, tips and bits from /dock/activity.json, the music from /vis/frame.json, and when to start
+  from /rally/state.json. With ?preview=1 (the app's own preview) it plays races of made-up viewers on a loop.
+  Between races it shows nothing, so the source can stay in your scene.
+-->
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;font-family:"Segoe UI",system-ui,sans-serif}
+#cv,#hud{transition:opacity .6s}
+body.idle #cv,body.idle #hud{opacity:0}
+body.off{display:none}
+#note{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);padding:14px 26px;font-size:20px;font-weight:700;opacity:0;transition:opacity .4s}
+#note.on{opacity:1}
+#board{transform:scale(var(--hud,1));transform-origin:top left}
+body.bright #board{left:auto;right:24px;transform-origin:top right}
+body.bright #cam{right:auto;left:24px;transform-origin:top left}
+#lap{transform:translateX(-50%) scale(var(--hud,1));transform-origin:top center}
+#cam{transform:scale(var(--hud,1));transform-origin:top right}
+#banner{transform:translateX(-50%) scale(calc(var(--hud,1)*.85));transform-origin:top center}
+#banner.on{transform:translateX(-50%) scale(var(--hud,1))}
+#lobby{transform:translateX(-50%) scale(var(--hud,1));transform-origin:bottom center}
+#podium{transform:translate(-50%,-50%) scale(var(--hud,1))}
+#chat{transform:scale(var(--hud,1));transform-origin:bottom right}
+body.nolap #lap,body.nocam #cam,body.noboard #board{visibility:hidden}
+#ctl{display:none}
+body.player{background:#07061a}
+body.player #ctl{display:flex;position:fixed;left:50%;bottom:18px;transform:translateX(-50%);gap:8px;align-items:center;padding:8px 10px;border-radius:14px;background:rgba(12,10,32,.82);border:1px solid rgba(255,255,255,.16);color:#fff;font-size:13px;transition:opacity .4s;z-index:5}
+body.player #ctl button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:10px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer}
+body.player #ctl button:hover{background:#22c3ff;color:#001;border-color:#22c3ff}
+body.player #ctl #st{opacity:.75;padding:0 8px;white-space:nowrap}
+body.player.calm #ctl{opacity:0}
+body.player.calm{cursor:none}
+body.player #lobby{bottom:96px}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#hud{position:fixed;inset:0;pointer-events:none;color:#fff}
+.panel{background:rgba(12,10,32,.74);border:1px solid rgba(255,255,255,.14);border-radius:14px;backdrop-filter:blur(6px);box-shadow:0 8px 30px rgba(0,0,0,.35)}
+#board{position:absolute;left:24px;top:24px;width:270px;padding:10px 12px}
+#board h3{margin:0 0 6px;font-size:12px;letter-spacing:.14em;opacity:.7;text-transform:uppercase}
+.row{display:flex;align-items:center;gap:8px;height:24px;font-size:14px}
+.row b{width:22px;text-align:right;opacity:.85}
+.row i{width:12px;height:12px;border-radius:50%;flex:none}
+.bd{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:4px;font-size:10px;font-weight:900;color:#fff;margin-right:3px;vertical-align:-2px}
+.row span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row em{font-style:normal;font-size:12px;opacity:.7}
+.row.boost span{color:#ffc14d}
+.more{font-size:12px;opacity:.6;margin-top:4px}
+#lap{position:absolute;left:50%;top:22px;transform:translateX(-50%);padding:8px 20px;font-weight:800;font-size:22px;letter-spacing:.08em}
+#cam{position:absolute;right:24px;top:24px;padding:6px 12px;font-size:11px;letter-spacing:.16em;opacity:.85}
+#cam::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff3d5a;margin-right:8px;vertical-align:1px;animation:rec 1s steps(2) infinite}
+@keyframes rec{50%{opacity:.2}}
+#banner{position:absolute;left:50%;top:84px;transform:translateX(-50%) scale(.85);opacity:0;transition:.35s cubic-bezier(.2,.9,.3,1.3);padding:14px 28px;text-align:center;min-width:420px}
+#banner.on{opacity:1;transform:translateX(-50%) scale(1)}
+#banner .big{font-size:34px;font-weight:900;letter-spacing:.05em;background:linear-gradient(90deg,#ffd34d,#ff5a3d);-webkit-background-clip:text;color:transparent}
+#banner .sm{font-size:15px;opacity:.85;margin-top:2px}
+#banner .bar{height:7px;border-radius:4px;background:rgba(255,255,255,.15);margin-top:10px;overflow:hidden}
+#banner .bar i{display:block;height:100%;background:linear-gradient(90deg,#ffb100,#ff3d6e)}
+#big{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);font-size:130px;font-weight:900;text-shadow:0 6px 30px rgba(0,0,0,.6);white-space:nowrap;transition:opacity .3s}
+#big.small{font-size:64px}
+#lobby{position:absolute;left:50%;bottom:64px;transform:translateX(-50%);padding:16px 30px;text-align:center}
+#lobby .t{font-size:30px;font-weight:900}
+#lobby .s{font-size:15px;opacity:.8;margin-top:4px}
+#podium{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:flex-end;gap:14px;padding:22px 26px 18px}
+#podium[hidden]{display:none}
+.pod{width:170px;text-align:center}
+.pod .nm{font-weight:800;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pod .tm{font-size:13px;opacity:.75;margin-bottom:6px}
+.pod .blk{border-radius:10px 10px 4px 4px;display:flex;align-items:flex-start;justify-content:center;font-size:40px;font-weight:900;padding-top:8px}
+#chat{position:absolute;right:24px;bottom:84px;width:300px;display:flex;flex-direction:column;gap:5px;align-items:flex-end}
+.msg{padding:5px 10px;font-size:13px;border-radius:10px;background:rgba(12,10,32,.72);animation:mi .25s ease-out}
+.msg u{text-decoration:none;font-weight:700}
+.msg s{text-decoration:none;display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px}
+@keyframes mi{from{transform:translateX(20px);opacity:0}}
+</style></head>
+<body class="idle">
+<canvas id="cv"></canvas>
+<div id="hud">
+  <div id="board" class="panel"><h3>Standings</h3><div id="rows"></div></div>
+  <div id="lap" class="panel">LAP 1 / 3</div>
+  <div id="cam" class="panel">WIDE</div>
+  <div id="banner" class="panel"><div class="big">BOOST WINDOW OPEN</div><div class="sm"></div><div class="bar"><i></i></div></div>
+  <div id="big"></div>
+  <div id="lobby" class="panel"><div class="t"></div><div class="s"></div></div>
+  <div id="podium" class="panel" hidden></div>
+  <div id="chat"></div>
+</div>
+<div id="note" class="panel"></div>
+<div id="ctl"></div>
+<script>
+"use strict";
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize() { DPR = Math.min(2, devicePixelRatio || 1); W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR; }
+addEventListener("resize", resize); resize();
+const $ = id => document.getElementById(id);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const wrapA = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+
+// ---------------- themes ----------------
+const THEMES = {
+  neon:    { name: "Neon Night", bg: "#07061a", stripe: null, grid: "rgba(120,80,255,.22)", asphalt: "#14102f", kerbA: "#ff2bd6", kerbB: "#21184d", wall: "#241a63", wallTop: "#22e4ff", glow: true, line: "#e9e6ff", decor: ["pylon"], grip: 6, label: "#fff", oil: "rgba(0,0,0,.6)" },
+  funfair: { name: "Funfair", bg: "#58b85a", stripe: "#4fae52", asphalt: "#5d6170", kerbA: "#e8343b", kerbB: "#ffffff", wall: "#c62d36", wallTop: "#ffe9a8", glow: false, line: "#fff", decor: ["tree", "tree", "tent"], grip: 6, label: "#fff", oil: "rgba(20,20,30,.55)" },
+  desert:  { name: "Desert Dusk", bg: "#e2ac67", stripe: "#d99f5a", asphalt: "#6e5a4a", kerbA: "#ff7a00", kerbB: "#fff3d6", wall: "#2c2523", wallTop: "#5a4a44", glow: false, line: "#fff3d6", decor: ["cactus", "rock", "rock"], grip: 5, label: "#fff", oil: "rgba(30,15,5,.55)" },
+  snow:    { name: "Snow Cup", bg: "#eaf2fb", stripe: "#dfeaf6", asphalt: "#4d5f76", kerbA: "#2f80ff", kerbB: "#ffffff", wall: "#ffffff", wallTop: "#cfe3ff", glow: false, line: "#fff", decor: ["pine", "pine", "rock"], grip: 3.2, label: "#0b1830", oil: "rgba(160,210,255,.55)" },
+  // (a grill: the road is the grate, hot coals glowing through it; ketchup, mustard and tomatoes round the edge)
+  grill:   { name: "Grill", bg: "#120c0a", stripe: null, asphalt: "#5a1e08", kerbA: "#ff5a1f", kerbB: "#3b2a22", wall: "#46484e", wallTop: "#ff7a2e", glow: true, line: "#ffb070", decor: ["bottle", "bottle", "tomato", "coals", "coals"], grip: 5.5, label: "#fff", oil: "rgba(255,150,40,.4)", grate: true, embers: true, dash: null, spark: "#ffb14d", grease: true, veh: "patty" },
+};
+let TH = THEMES.neon;
+
+// ---------------- the track ----------------
+const CTRL = [[0,0],[900,-150],[1600,-50],[1950,350],[1550,720],[1000,620],[720,980],[1120,1380],[1800,1300],[2250,1620],[1650,2000],[420,1880],[-220,1320],[-320,620]];
+function cr(p0, p1, p2, p3, t) { const t2 = t * t, t3 = t2 * t; return [0, 1].map(k => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3)); }
+const raw = []; { const n = CTRL.length; for (let i = 0; i < n; i++) { const p0 = CTRL[(i - 1 + n) % n], p1 = CTRL[i], p2 = CTRL[(i + 1) % n], p3 = CTRL[(i + 2) % n]; for (let s = 0; s < 80; s++) raw.push(cr(p0, p1, p2, p3, s / 80)); } }
+const cum = [0]; for (let i = 1; i <= raw.length; i++) { const a = raw[i - 1], b = raw[i % raw.length]; cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+const LEN = cum[raw.length], N = Math.round(LEN / 12), C = [];
+{ let j = 0; for (let i = 0; i < N; i++) { const d = i * LEN / N; while (cum[j + 1] < d) j++; const a = raw[j], b = raw[(j + 1) % raw.length], f = (d - cum[j]) / ((cum[j + 1] - cum[j]) || 1); C.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]); } }
+const NR = [], ANG = [], CURV = [];
+for (let i = 0; i < N; i++) { const a = C[(i - 1 + N) % N], b = C[(i + 1) % N], dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); NR.push([-dy / l, dx / l]); ANG.push(Math.atan2(dy, dx)); }
+for (let i = 0; i < N; i++) { let m = 0; for (let k = 4; k <= 28; k += 4) m = Math.max(m, Math.abs(wrapA(ANG[(i + k) % N] - ANG[i]))); CURV.push(m); }
+const HW = 115, KERB = 14, WALL = HW + KERB + 6;
+let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9; for (const p of C) { bx0 = Math.min(bx0, p[0]); by0 = Math.min(by0, p[1]); bx1 = Math.max(bx1, p[0]); by1 = Math.max(by1, p[1]); }
+const at = (i, off) => { i = ((i % N) + N) % N; return [C[i][0] + NR[i][0] * off, C[i][1] + NR[i][1] * off]; };
+const OILS = [[Math.round(N * .31), 40], [Math.round(N * .64), -45], [Math.round(N * .86), 20]].map(([i, o]) => ({ i, o, r: 46, p: at(i, o) }));
+const PADS = [[Math.round(N * .12), -50], [Math.round(N * .47), 55], [Math.round(N * .74), 0]].map(([i, o]) => ({ i, o, p: at(i, o) }));
+
+// scenery: away from the track
+function seeded(s) { return () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; }
+let DECOR = [];
+function makeDecor() {
+  const r = seeded(7); DECOR = [];
+  let tries = 0;
+  while (DECOR.length < 170 && tries++ < 6000) {
+    const x = bx0 - 700 + r() * (bx1 - bx0 + 1400), y = by0 - 700 + r() * (by1 - by0 + 1400);
+    let d = 1e9; for (let i = 0; i < N; i += 4) d = Math.min(d, Math.hypot(x - C[i][0], y - C[i][1]));
+    if (d < WALL + 70) continue;
+    DECOR.push({ x, y, k: TH.decor[Math.floor(r() * TH.decor.length)], s: 0.8 + r() * 0.5, v: r() });
+  }
+}
+
+// ---------------- the visualiser: the track moving to the music ----------------
+// (32 levels, low to high, and the kick: from the song OmniPulse is playing, as its own visualiser has them
+// (/vis/frame.json). In the preview with nothing playing, a made-up 124 BPM beat stands in, with a quieter
+// breakdown every 32 beats)
+const VIS = { mode: "both", bands: new Float32Array(32), kick: 0, bass: 0, beat: 0, t: 0, real: null, playing: false, was: 0 };
+function visStep(dt) {
+  VIS.t += dt;
+  if (VIS.playing && VIS.real) {
+    const f = VIS.real, sp = f.sp;
+    for (let k = 0; k < 32; k++) { const want = sp[k] || 0, v = VIS.bands[k]; VIS.bands[k] = want > v ? v + (want - v) * Math.min(1, dt * 30) : v + (want - v) * Math.min(1, dt * 6); }
+    const kick = clamp(+f.a[4] || 0, 0, 1);
+    VIS.kick = Math.max(kick, VIS.kick * Math.exp(-dt * 6));
+    if (kick > .5 && VIS.was <= .5) VIS.beat++;
+    VIS.was = kick;
+    VIS.bass = (VIS.bands[0] + VIS.bands[1] + VIS.bands[2] + VIS.bands[3]) / 4;
+    return;
+  }
+  if (!PREVIEW) { for (let k = 0; k < 32; k++) VIS.bands[k] *= Math.exp(-dt * 4); VIS.kick *= Math.exp(-dt * 6); VIS.bass = (VIS.bands[0] + VIS.bands[1] + VIS.bands[2] + VIS.bands[3]) / 4; return; }
+  const bl = 60 / 124, ph = VIS.t / bl, bi = Math.floor(ph), fr = ph - bi, energy = (bi % 32) >= 24 ? .45 : 1;
+  const kick = (bi % 32) >= 24 ? 0 : Math.exp(-fr * 6), snare = (bi % 2) * Math.exp(-fr * 8), hat = Math.exp(-((ph * 2) % 1) * 14), bass = .5 + .5 * Math.sin(VIS.t * 1.3);
+  VIS.beat = bi; VIS.kick = kick;
+  for (let k = 0; k < 32; k++) {
+    const n = Math.random();
+    const want = (k < 4 ? kick * .95 + .1 * bass : k < 10 ? .25 * bass + .45 * snare * (k > 5) + .15 * n : k < 20 ? .2 + .4 * snare + .25 * n : hat * .7 + .15 * n) * energy;
+    const v = VIS.bands[k];
+    VIS.bands[k] = want > v ? v + (want - v) * Math.min(1, dt * 30) : v + (want - v) * Math.min(1, dt * 6);
+  }
+  VIS.bass = (VIS.bands[0] + VIS.bands[1] + VIS.bands[2] + VIS.bands[3]) / 4;
+}
+// (along the walls: every 64 steps of track runs low-high-low, in bars of four steps)
+const visLevel = i => { const g = Math.floor(i / 4) * 4, x = (g % 64) / 64, m = x < .5 ? x * 2 : (1 - x) * 2; return VIS.bands[Math.min(31, Math.floor(m * 32))]; };
+const visOn = what => VIS.mode === "both" || VIS.mode === what;
+// (any of it on: the lights (walls, kerbs), the road's own, or what's round the track)
+const visAny = () => VIS.mode !== "off" || (typeof OPT !== "undefined" && (OPT.visRoad !== "plain" || OPT.visAround !== "none"));
+// (how strongly it moves: Subtle, Normal, Wild)
+const VK = () => ({ subtle: .6, wild: 1.6 }[OPT.visStrength] || 1);
+// (a smooth level along the track, for the Wave Road's edges: every 96 steps runs low-high-low)
+function visWave(i) {
+  const x = (((i % 96) + 96) % 96) / 96, m = (x < .5 ? x * 2 : (1 - x) * 2) * 31, a = Math.floor(m), f = m - a;
+  return VIS.bands[a] * (1 - f) + VIS.bands[Math.min(31, a + 1)] * f;
+}
+// (its colour: the theme's own, or a rainbow that turns slowly; k picks where in it)
+function visCol(k) { return OPT.visColour === "rainbow" ? `hsl(${Math.round((k * 360 + VIS.t * 40) % 360)} 100% 62%)` : k < .5 ? TH.kerbA : TH.wallTop; }
+// (the Spectrum Road: the music's last few seconds laid along the track, eight bands across it, the newest at
+// the start line, so the music flows round the track as it plays)
+const SPEC = { hist: [], acc: 0 };
+function specStep(dt) {
+  // (30 rows a second, whatever the frame rate: a slow frame adds the rows it missed)
+  SPEC.acc = Math.min(SPEC.acc + dt, 0.5);
+  if (SPEC.acc < 1 / 30) return;
+  const cols = []; for (let c = 0; c < 8; c++) { let m = 0; for (let k = c * 4; k < c * 4 + 4; k++) m = Math.max(m, VIS.bands[k]); cols.push(m); }
+  while (SPEC.acc >= 1 / 30) { SPEC.acc -= 1 / 30; SPEC.hist.unshift(cols); }
+  if (SPEC.hist.length > Math.ceil(N / 3)) SPEC.hist.length = Math.ceil(N / 3);
+}
+// (round the track: equaliser towers in a ring, and rings on the ground on each beat)
+let TOWERS = null, RINGS = [], ringBeat = -1;
+function makeTowers() {
+  TOWERS = [];
+  const cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, rx = (bx1 - bx0) / 2 + 420, ry = (by1 - by0) / 2 + 420, n = 56;
+  for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2; TOWERS.push({ x: cx + Math.cos(a) * rx, y: cy + Math.sin(a) * ry, b: Math.round((k < n / 2 ? k / (n / 2) : (n - k) / (n / 2)) * 31), k: k / n }); }
+}
+function drawTower(t) {
+  const lv = VIS.bands[t.b], hgt = 30 + lv * 260 * VK(), base = proj(t.x, t.y), top = proj(t.x, t.y, hgt);
+  if (!onScreen(base[0], base[1], 200) && !onScreen(top[0], top[1], 200)) return;
+  const r = 30 * base[2], rt = 30 * top[2], col = visCol(OPT.visColour === "rainbow" ? t.k : lv);
+  ctx.fillStyle = "rgba(0,0,0,.3)"; ctx.beginPath(); ctx.ellipse(base[0] + 6 * base[2], base[1] + 3 * base[2], r, r * P.cp, 0, 0, Math.PI * 2); ctx.fill();
+  const g = ctx.createLinearGradient(0, base[1], 0, top[1]); g.addColorStop(0, "rgba(10,8,30,.95)"); g.addColorStop(1, col);
+  ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(base[0] - r, base[1]); ctx.lineTo(top[0] - rt, top[1]); ctx.lineTo(top[0] + rt, top[1]); ctx.lineTo(base[0] + r, base[1]); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = col; if (TH.glow) { ctx.shadowColor = col; ctx.shadowBlur = 16; }
+  ctx.beginPath(); ctx.ellipse(top[0], top[1], rt, rt * P.cp, 0, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+}
+function drawRings(dt) {
+  if (VIS.beat !== ringBeat) { if (ringBeat >= 0 && VIS.kick > .3) RINGS.push({ r: 60, life: 1 }); ringBeat = VIS.beat; }
+  const cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2;
+  for (const g of RINGS) {
+    g.r += 1500 * dt * VK(); g.life -= dt * .7;
+    const pts = []; for (let k = 0; k <= 64; k++) { const a = k / 64 * Math.PI * 2; pts.push(proj(cx + Math.cos(a) * g.r, cy + Math.sin(a) * g.r * .8)); }
+    ctx.globalAlpha = Math.max(0, g.life) * .8; ctx.strokeStyle = visCol(OPT.visColour === "rainbow" ? g.r / 3000 : .9); ctx.lineWidth = Math.max(2, 8 * cam.z);
+    ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  RINGS = RINGS.filter(g => g.life > 0);
+}
+
+// ---------------- camera and projection ----------------
+// (a tilted, perspective view of the flat world: the far side smaller, things given height drawn upward)
+const cam = { x: 900, y: 900, z: .3, yaw: 0, tilt: .5, ay: .5 };
+let P = {};
+function setProj() { P = { c: Math.cos(cam.yaw), s: Math.sin(cam.yaw), z: cam.z * (visAny() ? 1 + VIS.kick * .018 * VK() : 1), cp: Math.cos(cam.tilt), sp: Math.sin(cam.tilt) * .85, F: 1050 / cam.z, ax: W / 2, ay: H * cam.ay, zf: .3 + .7 * Math.sin(cam.tilt) }; }
+function proj(x, y, z = 0) {
+  const dx = x - cam.x, dy = y - cam.y, rx = dx * P.c - dy * P.s, ry = dx * P.s + dy * P.c;
+  let den = P.F - ry * P.sp; if (den < P.F * .3) den = P.F * .3;
+  const p = P.F / den * P.z;
+  return [P.ax + rx * p, P.ay + ry * P.cp * p - z * p * P.zf, p, ry];
+}
+const onScreen = (x, y, m = 80) => x > -m && x < W + m && y > -m && y < H + m;
+
+// ---------------- viewers and cars ----------------
+const ADJ = ["Turbo","Neon","Pixel","Lucky","Sneaky","Cosmic","Rusty","Spicy","Fuzzy","Mighty","Salty","Zippy","Wonky","Chill","Hyper","Sleepy","Rapid","Lazy","Funky","Mega","Tiny","Grumpy"];
+const NOUN = ["Taco","Fox","Waffle","Panda","Gecko","Noodle","Otter","Badger","Comet","Bean","Moose","Ninja","Pickle","Raccoon","Toast","Yeti","Llama","Mango","Ghost","Duck","Squid","Bagel"];
+const PLAT = [["Twitch", "#a970ff", "twitch"], ["Kick", "#53fc18", "kick"], ["YouTube", "#ff3b3b", "youtube"], ["TikTok", "#25f4ee", "tiktok"]];
+function fakeName() { const a = ADJ[Math.floor(Math.random() * ADJ.length)], b = NOUN[Math.floor(Math.random() * NOUN.length)], f = Math.random(); return f < .3 ? a + b : f < .55 ? (a + "_" + b).toLowerCase() : f < .8 ? a + b + Math.floor(rnd(1, 99)) : b.toLowerCase() + "_" + a.toLowerCase(); }
+let cars = [], LAPS = 3, PLAYERS = 24;
+const PREVIEW = new URLSearchParams(location.search).get("preview") === "1";
+// (Twitch-style chat colours, for the made-up viewers)
+const CHATCOL = ["#FF0000","#0000FF","#008000","#B22222","#FF7F50","#9ACD32","#FF4500","#2E8B57","#DAA520","#D2691E","#5F9EA0","#1E90FF","#FF69B4","#8A2BE2","#00FF7F","#c64bff","#ff8ad8","#00c8ff"];
+function fakeViewer() {
+  return { color: CHATCOL[Math.floor(Math.random() * CHATCOL.length)], sub: Math.random() < .3 ? Math.floor(rnd(1, 40)) : 0, mod: Math.random() < .08, vip: Math.random() < .06, gave: Math.random() < .15 ? [2, 5, 10, 25, 50, 100][Math.floor(Math.random() * 6)] : 0 };
+}
+function hexHue(hex) {
+  const n = parseInt(hex.slice(1), 16), r = (n >> 16 & 255) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255, mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  if (!d) return 0;
+  const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+// (flairs: chat colours on, badges and trails on; perks are only noted for now)
+const FLAIR = { colours: true, on: true };
+// (a viewer's badges, as chat shows them: subscriber (with months), moderator, VIP, and a tip or bits this stream)
+function badges(v) {
+  if (!FLAIR.on || !v) return [];
+  const b = [];
+  if (v.mod) b.push(["⚔", "#00ad03", "Moderator"]);
+  if (v.vip) b.push(["◆", "#e005b9", "VIP"]);
+  if (v.sub) b.push(["★", "#8a4bff", v.sub > 1 ? "Subscriber, " + v.sub + " months" : "Subscriber"]);
+  if (v.gave) b.push(["$", "#e89a00", "Gave " + v.gave + " this stream"]);
+  return b;
+}
+function addCar(name, plat, v, key) {
+  const i = cars.length, row = Math.floor(i / 4), col = i % 4, idx = ((N - 8 - row * 5) % N + N) % N, lat = (col - 1.5) * 50;
+  const p = at(idx, lat), hue = FLAIR.colours && v ? Math.round(hexHue(v.color)) : Math.floor(Math.random() * 360);
+  cars.push({ name, plat, v, color: `hsl(${hue} 85% 58%)`, dark: `hsl(${hue} 70% 34%)`, light: `hsl(${hue} 95% 76%)`,
+    x: p[0], y: p[1], vx: 0, vy: 0, h: ANG[idx], w: 0, idx, lap: -1, lane: lat, laneT: lat, laneAt: rnd(1, 3),
+    skill: rnd(.95, 1.05), boost: 0, boosted: false, done: 0, place: 0, stuck: 0, hit: 0, pic: Math.floor(Math.random() * 1000), bob: Math.random() * 6, hue, key: key || name });
+}
+const prog = c => c.lap * N + c.idx;
+
+// ---------------- the race ----------------
+let state = PREVIEW ? "lobby" : "idle", stT = 0, raceT = 0, slow = 1, joins = [], boostWin = null, boostUsed = false, finished = [], shake = 0, finalLap = false;
+let parts = [], chat = [], bigText = "", bigUntil = 0, camMode = "auto", shot = "wide", shotT = 0, shotI = 0, winner = null;
+// (a race's own: its id, so what it reports is reported once however many copies of the page are open; and
+// when its boost window opens, as a share of the whole race)
+let raceId = "", boostAt = .43;
+function reset(to) {
+  cars = []; finished = []; parts = []; boostWin = null; boostUsed = false; finalLap = false; winner = null;
+  state = to || (PREVIEW ? "lobby" : "idle"); stT = 0; raceT = 0; slow = 1;
+  raceId = Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+  boostAt = OPT.boostWhen === "random" ? rnd(.2, .75) : +OPT.boostWhen || .43;
+  // (the preview: pretend chat joining over the lobby's time)
+  joins = PREVIEW ? Array.from({ length: PLAYERS }, () => ({ t: rnd(.3, lobbyLen() - 1), name: fakeName(), plat: PLAT[Math.floor(Math.random() * (Math.random() < .55 ? 1 : 4))], v: fakeViewer() })).sort((a, b) => a.t - b.t) : [];
+  $("podium").hidden = true;
+  idleLook();
+}
+// (the lobby's length: as set; the preview's at most 8.5 seconds, so it shows a race soon)
+const lobbyLen = () => PREVIEW ? Math.min(8.5, +OPT.lobby || 30) : clamp(+OPT.lobby || 30, 5, 300);
+// (a race asked for: the lobby opens, if one isn't running and the widget's on)
+function openLobby() {
+  if (state !== "idle" || OFF) return;
+  reset("lobby");
+  note("");
+  tell("open", { text: "Bumper Rally is starting! Type " + OPT.join + " in chat to race. You have " + Math.round(lobbyLen()) + " seconds." });
+}
+let noteT = 0;
+function note(t) { const n = $("note"); n.textContent = t; n.classList.toggle("on", !!t); clearTimeout(noteT); if (t) noteT = setTimeout(() => n.classList.remove("on"), 5000); }
+function say(name, plat, text, v) { chat.push({ name, plat, text, v, t: performance.now() }); if (chat.length > 7) chat.shift(); drawChat(); }
+function big(text, secs, small) { bigText = text; bigUntil = performance.now() + secs * 1000; $("big").className = small ? "small" : ""; }
+function openBoost() {
+  if (boostWin || state !== "race") return;
+  const len = clamp(+OPT.boostLen || 10, 3, 60);
+  boostWin = { t: 0, len, n: 0 }; boostUsed = true;
+  // (the preview's pretend chat: most racers type the boost command at some point in the window)
+  for (const c of cars) if (PREVIEW && !c.done && Math.random() < .8) c.boostAt = rnd(.4, len - .4); else c.boostAt = -1;
+  tell("boost", { text: "Boost window open! Type " + OPT.boostCmd + " in chat now. " + Math.round(len) + " seconds." });
+}
+function boostCar(c) {
+  if (c.boosted || c.done) return; c.boosted = true; c.boost = 2.4; boostWin.n++;
+  say(c.name, c.plat, OPT.boostCmd, c.v);
+}
+
+function step(dt) {
+  stT += dt;
+  if (state === "idle") return;
+  if (state === "lobby") {
+    while (joins.length && joins[0].t <= stT) { const j = joins.shift(); addCar(j.name, j.plat, j.v); say(j.name, j.plat, OPT.join, j.v); }
+    if (stT > lobbyLen()) {
+      if (cars.length) { state = "count"; stT = 0; }
+      else if (!PREVIEW) { reset("idle"); note("No one joined, so there's no race this time."); }
+    }
+    return;
+  }
+  if (state === "count") {
+    const n = 3 - Math.floor(stT); if (n >= 1) { if (bigText !== String(n)) big(String(n), .9); } else { big("GO!", .8); state = "race"; stT = 0; raceT = 0; }
+    return;
+  }
+  if (state === "race" || state === "done") raceT += dt;
+  if (boostWin) {
+    boostWin.t += dt;
+    for (const c of cars) if (c.boostAt > 0 && !c.boosted && boostWin.t >= c.boostAt) boostCar(c);
+    if (boostWin.t >= boostWin.len) boostWin = null;
+  }
+  const leader = order()[0];
+  if (OPT.boostOn && !boostUsed && leader && prog(leader) > N * LAPS * boostAt) openBoost();
+  if (!finalLap && leader && leader.lap === LAPS - 1) { finalLap = true; big("FINAL LAP", 1.6, true); }
+  // ---- driving ----
+  for (const c of cars) {
+    const f = [Math.cos(c.h), Math.sin(c.h)];
+    c.laneAt -= dt; if (c.laneAt < 0) { c.laneT = rnd(-75, 75); c.laneAt = rnd(1.5, 4); }
+    c.lane += (c.laneT - c.lane) * Math.min(1, dt * .9);
+    const ti = (c.idx + 14) % N, tp = at(ti, c.lane);
+    const want = Math.atan2(tp[1] - c.y, tp[0] - c.x);
+    c.h += clamp(wrapA(want - c.h), -3.3 * dt, 3.3 * dt) + c.w * dt; c.w *= Math.max(0, 1 - 3 * dt);
+    let cap = (c.done ? 150 : 330 * c.skill) * (1 - Math.min(.42, CURV[c.idx] * .55));
+    let acc = 520;
+    if (c.boost > 0) { c.boost -= dt; cap *= 1.6; acc *= 1.9; }
+    fxCar(c, dt);
+    const sp = c.vx * f[0] + c.vy * f[1];
+    if (sp < cap) { c.vx += f[0] * acc * dt; c.vy += f[1] * acc * dt; } else { c.vx *= 1 - 1.2 * dt; c.vy *= 1 - 1.2 * dt; }
+    let grip = TH.grip;
+    for (const o of OILS) if (Math.hypot(c.x - o.p[0], c.y - o.p[1]) < o.r) { grip = .5; if (Math.abs(c.w) < 2) c.w += rnd(-6, 6) * dt * 8; }
+    for (const pd of PADS) if (Math.hypot(c.x - pd.p[0], c.y - pd.p[1]) < 40 && c.boost < .6) c.boost = .6;
+    const fs = c.vx * f[0] + c.vy * f[1], lx = c.vx - f[0] * fs, ly = c.vy - f[1] * fs, g = Math.min(1, grip * dt);
+    c.vx -= lx * g; c.vy -= ly * g;
+    c.vx *= 1 - .15 * dt; c.vy *= 1 - .15 * dt;
+    c.x += c.vx * dt; c.y += c.vy * dt;
+    if (Math.hypot(c.vx, c.vy) < 25 && state === "race") { c.stuck += dt; if (c.stuck > 1.5) { c.h = ANG[c.idx]; c.stuck = 0; } } else c.stuck = 0;
+  }
+  // ---- bumping ----
+  for (let a = 0; a < cars.length; a++) for (let b = a + 1; b < cars.length; b++) {
+    const A = cars[a], B = cars[b], dx = A.x - B.x, dy = A.y - B.y, d2 = dx * dx + dy * dy, R = 34 * VEH.size;
+    if (d2 >= R * R || d2 === 0) continue;
+    const d = Math.sqrt(d2), nx = dx / d, ny = dy / d, ov = (R - d) / 2;
+    A.x += nx * ov; A.y += ny * ov; B.x -= nx * ov; B.y -= ny * ov;
+    const un = (A.vx - B.vx) * nx + (A.vy - B.vy) * ny;
+    if (un < 0) {
+      const j = -(1 + .85) * un / 2;
+      A.vx += nx * j; A.vy += ny * j; B.vx -= nx * j; B.vy -= ny * j;
+      const hard = -un; A.w += rnd(-1, 1) * hard / 90; B.w += rnd(-1, 1) * hard / 90;
+      A.hit = B.hit = Math.max(A.hit, Math.min(1, hard / 250));
+      if (hard > 120) { sparks((A.x + B.x) / 2, (A.y + B.y) / 2, Math.min(14, hard / 25)); if (hard > 220) shake = Math.min(14, shake + hard / 40); }
+    }
+  }
+  // ---- walls, and where each is on the track ----
+  for (const c of cars) {
+    const prev = c.idx; c.idx = nearest(c);
+    if (prev > N * .75 && c.idx < N * .25) { c.lap++; if (c.lap >= LAPS && !c.done && state !== "lobby") finish(c); }
+    else if (prev < N * .25 && c.idx > N * .75) c.lap--;
+    const n = NR[c.idx], off = (c.x - C[c.idx][0]) * n[0] + (c.y - C[c.idx][1]) * n[1], lim = WALL - 19;
+    if (Math.abs(off) > lim) {
+      const sg = Math.sign(off), ex = Math.abs(off) - lim;
+      c.x -= n[0] * sg * ex; c.y -= n[1] * sg * ex;
+      const vn = (c.vx * n[0] + c.vy * n[1]) * sg;
+      if (vn > 0) { c.vx -= n[0] * sg * vn * 1.5; c.vy -= n[1] * sg * vn * 1.5; if (vn > 90) sparks(c.x + n[0] * sg * 18, c.y + n[1] * sg * 18, vn / 30); }
+    }
+  }
+  // ---- sparks and flames ----
+  partsStep(dt);
+  // (the podium once everyone's in, or 14 seconds after the winner; a new lobby 8 seconds later)
+  if (state === "done") {
+    if ($("podium").hidden) { if (stT > 3 && (cars.every(c => c.done) || stT > 14)) { showPodium(); podAt = stT; } }
+    else if (stT - podAt > 8) reset();
+  }
+}
+// (what comes off a racer: boost flames, a subscriber's sparkles, a giver's coins, a patty's steam)
+function fxCar(c, dt) {
+  const f = [Math.cos(c.h), Math.sin(c.h)];
+  if (c.boost > 0 && Math.random() < .9) parts.push({ x: c.x - f[0] * 22 + rnd(-5, 5), y: c.y - f[1] * 22 + rnd(-5, 5), z: 6, vx: -f[0] * 60 + c.vx * .5, vy: -f[1] * 60 + c.vy * .5, vz: rnd(10, 40), life: .45, max: .45, col: Math.random() < .5 ? "#ffb100" : "#ff4d2e", size: rnd(5, 9) });
+  if (FLAIR.on && c.v && state !== "lobby") {
+    const back = [c.x - f[0] * 20, c.y - f[1] * 20];
+    if (c.v.sub && Math.random() < dt * 7) parts.push({ x: back[0] + rnd(-8, 8), y: back[1] + rnd(-8, 8), z: rnd(10, 30), vx: rnd(-20, 20), vy: rnd(-20, 20), vz: rnd(10, 50), life: .7, max: .7, col: Math.random() < .5 ? "#fff" : "#c8a6ff", size: 2.5, star: true });
+    if (c.v.gave && Math.random() < dt * (c.v.gave >= 50 ? 12 : c.v.gave >= 10 ? 7 : 4)) parts.push({ x: back[0], y: back[1], z: 14, vx: rnd(-40, 40), vy: rnd(-40, 40), vz: rnd(120, 200), life: .9, max: .9, col: "#ffd34d", size: 3.5, coin: true });
+  }
+  if (VEH.kind === "image" && VEH.stages && state !== "lobby" && Math.random() < dt * (1 + cookOf(c) * 2)) parts.push({ x: c.x + rnd(-10, 10), y: c.y + rnd(-10, 10), z: 30, vx: rnd(-10, 10), vy: rnd(-10, 10), vz: rnd(30, 60), life: 1.4, max: 1.4, col: "rgba(235,235,240,.32)", size: 6, grow: true, float: true });
+}
+function partsStep(dt) {
+  for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.z = Math.max(0, p.z + p.vz * dt); if (!p.float) p.vz -= 300 * dt; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+}
+function nearest(c) {
+  let best = 1e18, bi = c.idx;
+  for (let k = -15; k <= 40; k++) { const i = (c.idx + k + N) % N, dx = c.x - C[i][0], dy = c.y - C[i][1], d = dx * dx + dy * dy; if (d < best) { best = d; bi = i; } }
+  if (best > (HW * 3) ** 2) for (let i = 0; i < N; i++) { const dx = c.x - C[i][0], dy = c.y - C[i][1], d = dx * dx + dy * dy; if (d < best) { best = d; bi = i; } }
+  return bi;
+}
+function sparks(x, y, n) { for (let i = 0; i < n; i++) parts.push({ x, y, z: rnd(4, 14), vx: rnd(-160, 160), vy: rnd(-160, 160), vz: rnd(60, 200), life: rnd(.25, .5), max: .5, col: Math.random() < .5 ? "#fff3a0" : "#ffcc33", size: rnd(2, 4) }); }
+function finish(c) {
+  c.done = raceT; finished.push(c); c.place = finished.length;
+  if (c.place === 1) {
+    winner = c; state = "done"; stT = 0; big(VEH.stages ? "Order up! " + c.name + " wins" : c.name + " wins!", 3, true); slowUntil = performance.now() + 1600;
+    tell("won", { user: c.name, login: c.key.slice(c.key.indexOf(":") + 1), platform: c.plat[2] || "all", racers: cars.length });
+  }
+}
+let slowUntil = 0, podAt = 0;
+function order() { return cars.slice().sort((a, b) => (a.place || 1e9) - (b.place || 1e9) || prog(b) - prog(a)); }
+
+// ---------------- camera shots ----------------
+const SHOTS = [["leader", 7], ["battle", 6], ["leader", 6], ["wide", 4], ["battle", 6], ["chase", 6]];
+function camWant(dt) {
+  const o = order(), lead = o[0];
+  let mode = camMode !== "auto" ? camMode : "wide";
+  if (camMode === "auto") {
+    if (state === "lobby" || state === "idle") mode = "wide";
+    else if (state === "count") mode = "grid";
+    else if (state === "done") mode = stT < 3.5 && winner ? "finish" : "wide";
+    else if (OPT.camera === "wide") mode = "wide";
+    else if (OPT.camera === "leader") mode = "leader";
+    else if (boostWin) mode = "pack";
+    else { shotT += dt; if (shotT > SHOTS[shotI][1]) { shotT = 0; shotI = (shotI + 1) % SHOTS.length; } mode = SHOTS[shotI][0]; }
+  }
+  shot = mode;
+  const fit = () => ({ x: (bx0 + bx1) / 2, y: (by0 + by1) / 2 + 60, z: Math.min(W / (bx1 - bx0 + 520), H / ((by1 - by0 + 520) * .82)), yaw: state === "lobby" || state === "idle" ? .16 * Math.sin(performance.now() / 9000) : 0, tilt: .55, ay: .5 });
+  const follow = (c, z, tilt, ahead) => { const a = ANG[(c.idx + 10) % N]; return { x: c.x + Math.cos(a) * ahead, y: c.y + Math.sin(a) * ahead, z, yaw: -Math.PI / 2 - a, tilt, ay: .6 }; };
+  if (!lead || mode === "wide") return fit();
+  if (mode === "grid") { const i = (N - 40) % N, a = ANG[i]; return { x: C[i][0] + Math.cos(a) * 60, y: C[i][1] + Math.sin(a) * 60, z: 1.05, yaw: -Math.PI / 2 - a, tilt: .95, ay: .55 }; }
+  if (mode === "leader") return follow(lead, 1.25, .95, 110);
+  if (mode === "finish") return follow(winner || lead, 1.9, 1.02, 30);
+  // (pack: the middle of the field, pulled back, so the boosts going off show)
+  if (mode === "pack") { const live = o.filter(c => !c.done), c = live[Math.floor(live.length / 2)] || lead; return follow(c, .72, .8, 0); }
+  if (mode === "chase") { const c = o[Math.min(o.length - 1, 1 + Math.floor(o.length / 3))]; return follow(c, 1.5, 1.05, 60); }
+  // (battle: where the most cars are close together)
+  let best = lead, bn = -1;
+  for (const c of cars) { if (c.done) continue; let n = 0; for (const d of cars) if (Math.abs(c.x - d.x) < 230 && Math.abs(c.y - d.y) < 230) n++; if (n > bn) { bn = n; best = c; } }
+  return follow(best, 1.0, .85, 40);
+}
+function camStep(dt) {
+  const w = camWant(dt), k = 1 - Math.exp(-dt * 2.2), ky = 1 - Math.exp(-dt * 1.6);
+  cam.x += (w.x - cam.x) * k; cam.y += (w.y - cam.y) * k; cam.z *= Math.exp(Math.log(w.z / cam.z) * k);
+  cam.yaw += wrapA(w.yaw - cam.yaw) * ky; cam.tilt += (w.tilt - cam.tilt) * k; cam.ay += (w.ay - cam.ay) * k;
+}
+
+// ---------------- drawing ----------------
+function poly(pts) { ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.closePath(); }
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+let EMBERS = null;
+let lastGround = performance.now();
+function drawGround() {
+  const now = performance.now(), gdt = Math.min(.05, (now - lastGround) / 1000); lastGround = now;
+  if (OPT.backdrop === "clear") { ctx.save(); ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, W, H); ctx.restore(); }
+  else { ctx.fillStyle = OPT.backdrop === "colour" && /^#[0-9a-f]{6}$/i.test(OPT.bgc) ? OPT.bgc : TH.bg; ctx.fillRect(0, 0, W, H); }
+  if (OPT.visAround === "rings" || OPT.visAround === "both") drawRings(gdt);
+  if (OPT.backdrop !== "theme") return;
+  const X0 = bx0 - 1400, X1 = bx1 + 1400, Y0 = by0 - 1400, Y1 = by1 + 1400;
+  if (TH.embers) {
+    if (!EMBERS) { const r = seeded(11); EMBERS = Array.from({ length: 320 }, () => [X0 + r() * (X1 - X0), Y0 + r() * (Y1 - Y0), r()]); }
+    const t = performance.now() / 1000;
+    for (const [x, y, v] of EMBERS) { const q = proj(x, y); if (!onScreen(q[0], q[1])) continue; ctx.globalAlpha = Math.min(1, .25 + .3 * (1 + Math.sin(t * 1.7 + v * 40)) / 2 + (visAny() ? VIS.bass * .45 * VK() : 0)); ctx.fillStyle = v < .5 ? "#ff5a1f" : "#ffb14d"; ctx.beginPath(); ctx.ellipse(q[0], q[1], (4 + v * 10) * q[2], (4 + v * 10) * q[2] * P.cp, 0, 0, Math.PI * 2); ctx.fill(); }
+    ctx.globalAlpha = 1;
+  }
+  if (TH.grid) {
+    ctx.strokeStyle = TH.grid; ctx.lineWidth = 1; if (visAny()) ctx.globalAlpha = Math.min(1, .6 + VIS.bass * 1.2 * VK());
+    ctx.beginPath();
+    for (let x = Math.floor(X0 / 160) * 160; x <= X1; x += 160) for (let y = Y0; y < Y1; y += 400) { const a = proj(x, y), b = proj(x, y + 400); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+    for (let y = Math.floor(Y0 / 160) * 160; y <= Y1; y += 160) for (let x = X0; x < X1; x += 400) { const a = proj(x, y), b = proj(x + 400, y); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+    ctx.stroke(); ctx.globalAlpha = 1;
+  } else if (TH.stripe) {
+    ctx.fillStyle = TH.stripe;
+    for (let x = Math.floor(X0 / 240) * 240; x <= X1; x += 480) for (let y = Y0; y < Y1; y += 500) poly([proj(x, y), proj(x + 240, y), proj(x + 240, y + 500), proj(x, y + 500)]), ctx.fill();
+  }
+}
+function drawTrack() {
+  // (shadow of the walls, the road, the kerbs, then the walls)
+  const L = [], R = [], KL = [], KR = [], WL = [], WR = [], wave = OPT.visRoad === "wave", road = OPT.visRoad;
+  for (let i = 0; i < N; i++) {
+    const r = wave ? visWave(i) * 46 * VK() : 0;
+    L.push(proj(...at(i, HW + r))); R.push(proj(...at(i, -HW - r))); KL.push(proj(...at(i, HW + KERB + r))); KR.push(proj(...at(i, -HW - KERB - r))); WL.push(at(i, WALL + r)); WR.push(at(i, -WALL - r));
+  }
+  // kerb band
+  ctx.fillStyle = TH.kerbB; ctx.beginPath(); ctx.moveTo(...KL[0].slice(0, 2)); for (const p of KL) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.moveTo(...KR[0].slice(0, 2)); for (const p of KR) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.fill("evenodd");
+  ctx.fillStyle = TH.kerbA;
+  const chase = visOn("kerbs") && VIS.mode !== "off";
+  for (let i = 0; i < N; i++) {
+    if (Math.floor(i / 3) % 2) continue; const j = (i + 1) % N;
+    const lit = chase && (Math.floor(i / 6) + VIS.beat) % 4 === 0;
+    for (const [E, K] of [[L, KL], [R, KR]]) {
+      const a = E[i], b = E[j], c = K[j], d = K[i]; if (!onScreen(a[0], a[1], 200)) continue;
+      poly([a, b, c, d]); ctx.fillStyle = TH.kerbA; ctx.fill();
+      if (lit || (chase && VIS.kick > .3)) { ctx.globalAlpha = lit ? .45 + VIS.kick * .5 : VIS.kick * .35; ctx.fillStyle = "#fff"; ctx.fill(); ctx.globalAlpha = 1; }
+    }
+  }
+  // road
+  ctx.fillStyle = road === "bars" ? "rgba(4,3,14,.92)" : TH.asphalt; ctx.beginPath(); ctx.moveTo(L[0][0], L[0][1]); for (const p of L) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.moveTo(R[0][0], R[0][1]); for (const p of R) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.fill("evenodd");
+  // the grill's grate: iron bars across the road, the coals glowing between them
+  if (road === "bars") drawSpecRoad();
+  if (road === "lit") drawLitRoad(L, R);
+  if (TH.grate && road !== "bars") {
+    ctx.save();
+    ctx.beginPath(); ctx.moveTo(L[0][0], L[0][1]); for (const p of L) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.moveTo(R[0][0], R[0][1]); for (const p of R) ctx.lineTo(p[0], p[1]); ctx.closePath(); ctx.clip("evenodd");
+    const t = performance.now() / 1000, gl = ctx.createLinearGradient(0, 0, W, H); gl.addColorStop(0, "rgba(255,120,30,.25)"); gl.addColorStop(.5 + .1 * Math.sin(t), "rgba(255,60,10,.05)"); gl.addColorStop(1, "rgba(255,150,40,.25)"); ctx.fillStyle = gl; ctx.fillRect(0, 0, W, H);
+    for (let y = Math.floor((by0 - 300) / 34) * 34; y <= by1 + 300; y += 34) for (let x = bx0 - 300; x < bx1 + 300; x += 400) {
+      const a = proj(x, y), b = proj(x + 400, y); if (!onScreen(a[0], a[1], 600) && !onScreen(b[0], b[1], 600)) continue;
+      const wdt = 20 * (a[2] + b[2]) / 2 * (.55 + .45 * P.cp);
+      ctx.strokeStyle = "#26272b"; ctx.lineWidth = wdt; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      ctx.strokeStyle = "#4e5057"; ctx.lineWidth = wdt * .3; ctx.beginPath(); ctx.moveTo(a[0], a[1] - wdt * .22); ctx.lineTo(b[0], b[1] - wdt * .22); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // centre dashes
+  if (road !== "bars") ctx.strokeStyle = TH.dash !== undefined ? (TH.dash || "transparent") : TH.glow ? "rgba(140,120,255,.35)" : "rgba(255,255,255,.28)"; ctx.lineWidth = Math.max(1, 3 * cam.z); ctx.beginPath();
+  for (let i = 0; i < N; i += 6) { const a = proj(...C[i]), b = proj(...C[(i + 3) % N]); if (!onScreen(a[0], a[1])) continue; ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); }
+  ctx.stroke();
+  // start line: a chequered band
+  for (let r = 0; r < 2; r++) for (let k = 0; k < 10; k++) { const o0 = -HW + k * HW / 5, o1 = o0 + HW / 5, i0 = r * 2, i1 = i0 + 2; ctx.fillStyle = (k + r) % 2 ? "#111" : "#fff"; poly([proj(...at(i0, o0)), proj(...at(i0, o1)), proj(...at(i1, o1)), proj(...at(i1, o0))]); ctx.fill(); }
+  // oil and boost pads
+  for (const o of OILS) { const pts = []; for (let k = 0; k < 18; k++) { const a = k / 18 * Math.PI * 2; pts.push(proj(o.p[0] + Math.cos(a) * o.r * (1 + .18 * Math.sin(a * 3)), o.p[1] + Math.sin(a) * o.r * (1 + .18 * Math.cos(a * 2)))); } ctx.fillStyle = TH.oil; poly(pts); ctx.fill(); }
+  const t = performance.now() / 1000;
+  for (const pd of PADS) { const a = ANG[pd.i], f = [Math.cos(a), Math.sin(a)], n = NR[pd.i]; for (let k = 0; k < 3; k++) { const s = -26 + k * 20, on = (Math.floor(t * 6) - k) % 3 === 0; const P0 = [pd.p[0] + f[0] * s, pd.p[1] + f[1] * s]; const tip = proj(P0[0] + f[0] * 14, P0[1] + f[1] * 14), l = proj(P0[0] + n[0] * 26, P0[1] + n[1] * 26), r = proj(P0[0] - n[0] * 26, P0[1] - n[1] * 26), m = proj(P0[0] + f[0] * 2, P0[1] + f[1] * 2); ctx.fillStyle = on ? "#ffe14d" : "rgba(255,200,40,.55)"; poly([l, tip, r, m]); ctx.fill(); } }
+  // walls: a low barrier with height
+  // (with the visualiser on the walls, each bar of wall rises with its part of the music and lights up)
+  const eq = visOn("walls") && VIS.mode !== "off";
+  const wh = i => eq ? 14 + visLevel(i) * 64 * VK() : 18;
+  for (const Wp of [WL, WR]) {
+    for (let i = 0; i < N; i++) {
+      const a = Wp[i], b = Wp[(i + 1) % N], A0 = proj(a[0], a[1]), B0 = proj(b[0], b[1]); if (!onScreen(A0[0], A0[1], 200)) continue;
+      const hh = wh(i); poly([A0, B0, proj(b[0], b[1], hh), proj(a[0], a[1], hh)]);
+      ctx.fillStyle = TH.wall; ctx.fill();
+      if (eq) { ctx.globalAlpha = Math.min(.85, visLevel(i) * .9); ctx.fillStyle = TH.wallTop; ctx.fill(); ctx.globalAlpha = 1; }
+    }
+    ctx.strokeStyle = TH.wallTop; ctx.lineWidth = Math.max(1.5, 4 * cam.z);
+    if (TH.glow) { ctx.shadowColor = TH.wallTop; ctx.shadowBlur = 14; }
+    ctx.beginPath(); for (let i = 0; i <= N; i++) { const a = Wp[i % N], p = proj(a[0], a[1], wh(i % N)); i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); } ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+}
+// (Lit Road: light washing along the road with the music, each stretch with its own part of it)
+function drawLitRoad(L, R) {
+  const k = VK(), buckets = new Map();
+  for (let i = 0; i < N; i += 2) {
+    const j = (i + 2) % N, a = L[i]; if (!onScreen(a[0], a[1], 300) && !onScreen(R[i][0], R[i][1], 300)) continue;
+    const lv = Math.min(1, visLevel(i) * k), al = Math.round(lv * 5) / 5; if (al <= 0) continue;
+    const col = visCol(OPT.visColour === "rainbow" ? i / N : lv), key = col + "|" + al;
+    let p = buckets.get(key); if (!p) { p = new Path2D(); buckets.set(key, p); }
+    p.moveTo(L[i][0], L[i][1]); p.lineTo(L[j][0], L[j][1]); p.lineTo(R[j][0], R[j][1]); p.lineTo(R[i][0], R[i][1]); p.closePath();
+  }
+  for (const [key, p] of buckets) { const [col, al] = key.split("|"); ctx.globalAlpha = +al * .55; ctx.fillStyle = col; ctx.fill(p); }
+  ctx.globalAlpha = 1;
+}
+// (Spectrum Road: the road made of glowing tiles, eight bands across, lifted by their level; the music flowing
+// along it from the start line. Tiles of a colour and brightness drawn together, so it stays quick)
+function drawSpecRoad() {
+  const k = VK(), w = HW * 2 / 8, buckets = new Map(), shade = new Path2D();
+  for (let s = 0; s < SPEC.hist.length; s++) {
+    const i0 = s * 3, i1 = i0 + 2; if (i1 >= N) break;
+    const m = at(i0, 0), q = proj(m[0], m[1]); if (!onScreen(q[0], q[1], 260)) continue;
+    const row = SPEC.hist[s];
+    for (let c = 0; c < 8; c++) {
+      const lv = Math.min(1, row[c] * k), o0 = -HW + c * w + 4, o1 = o0 + w - 8, z = lv * 22;
+      const a = at(i0, o0), b = at(i0, o1), cc = at(i1, o1), d = at(i1, o0);
+      const A = proj(a[0], a[1], z), B = proj(b[0], b[1], z), C2 = proj(cc[0], cc[1], z), D = proj(d[0], d[1], z);
+      if (z > 2) { const A0 = proj(a[0], a[1]), B0 = proj(b[0], b[1]); shade.moveTo(A0[0], A0[1]); shade.lineTo(B0[0], B0[1]); shade.lineTo(B[0], B[1]); shade.lineTo(A[0], A[1]); shade.closePath(); }
+      const al = .25 + Math.round(lv * 4) / 4 * .75, col = visCol(OPT.visColour === "rainbow" ? c / 8 * .8 : c < 4 ? .2 : .8), key = col + "|" + al;
+      let p = buckets.get(key); if (!p) { p = new Path2D(); buckets.set(key, p); }
+      p.moveTo(A[0], A[1]); p.lineTo(B[0], B[1]); p.lineTo(C2[0], C2[1]); p.lineTo(D[0], D[1]); p.closePath();
+    }
+  }
+  ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fill(shade);
+  if (TH.glow) { ctx.shadowBlur = 10; }
+  for (const [key, p] of buckets) { const [col, al] = key.split("|"); ctx.globalAlpha = +al; ctx.fillStyle = col; if (TH.glow) ctx.shadowColor = col; ctx.fill(p); }
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+}
+function stack(x, y, layers) {
+  // (a thing with height: rings drawn bottom to top, each lifted by its height)
+  for (const [z, r, col] of layers) { const p = proj(x, y, z); ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(p[0], p[1], r * p[2], r * p[2] * P.cp, 0, 0, Math.PI * 2); ctx.fill(); }
+}
+function drawDecor(d) {
+  const s = d.s, g = proj(d.x, d.y);
+  if (!onScreen(g[0], g[1] - 80 * g[2], 120)) return;
+  ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.beginPath(); ctx.ellipse(g[0] + 8 * g[2], g[1] + 4 * g[2], 30 * s * g[2], 30 * s * g[2] * P.cp, 0, 0, Math.PI * 2); ctx.fill();
+  if (d.k === "tree") { stack(d.x, d.y, [[0, 6 * s, "#6b4a2b"], [8, 6 * s, "#6b4a2b"], [16, 30 * s, "#2f8a3a"], [28, 27 * s, "#38a046"], [40, 21 * s, "#45b552"], [50, 13 * s, "#5bc865"]]); }
+  else if (d.k === "pine") { stack(d.x, d.y, [[0, 6 * s, "#5a4030"], [8, 28 * s, "#1f5e3f"], [24, 22 * s, "#24704a"], [40, 15 * s, "#2b8155"], [54, 9 * s, "#f4f9ff"], [62, 4 * s, "#ffffff"]]); }
+  else if (d.k === "tent") { const L = []; for (let k = 0; k < 9; k++) L.push([k * 7, (34 - k * 4) * s, k % 2 ? "#fff" : "#e8343b"]); L.push([66, 3, "#ffd34d"]); stack(d.x, d.y, L); }
+  else if (d.k === "cactus") { const L = []; for (let k = 0; k < 9; k++) L.push([k * 6, 8 * s, k % 2 ? "#3d8b4a" : "#357a40"]); stack(d.x, d.y, L); stack(d.x + 12 * s, d.y, [[22, 5 * s, "#357a40"], [28, 5 * s, "#3d8b4a"], [34, 5 * s, "#3d8b4a"]]); }
+  else if (d.k === "rock") { stack(d.x, d.y, [[0, 22 * s, TH === THEMES.snow ? "#9aa7b6" : "#8a6d55"], [6, 18 * s, TH === THEMES.snow ? "#b8c4d2" : "#a3826a"], [11, 11 * s, TH === THEMES.snow ? "#ffffff" : "#b9977d"]]); }
+  else if (d.k === "bottle") {
+    // (ketchup or mustard, standing up, with its cap and nozzle)
+    const col = d.v < .5 ? ["#c8141e", "#e0262f"] : ["#e8b400", "#ffcc1a"], L = [];
+    for (let k = 0; k < 10; k++) L.push([k * 5.5, 13 * s, k % 2 ? col[0] : col[1]]);
+    L.push([56, 9 * s, d.v < .5 ? "#fff" : "#c8141e"], [61, 6 * s, d.v < .5 ? "#fff" : "#c8141e"], [67, 2.5 * s, "#eee"]);
+    stack(d.x, d.y, L);
+  }
+  else if (d.k === "tomato") { stack(d.x, d.y, [[0, 16 * s, "#b8121c"], [6, 20 * s, "#d9202a"], [13, 18 * s, "#ec3a3f"], [19, 11 * s, "#f25a5c"], [22, 5 * s, "#3c9a3c"]]); }
+  else if (d.k === "coals") { stack(d.x, d.y, [[0, 24 * s, "#2a2522"], [5, 18 * s, "#3a2f2a"], [9, 12 * s, "#ff5a1f"], [11, 6 * s, "#ffc04d"]]); }
+  else if (d.k === "pylon") {
+    const a = proj(d.x, d.y, 0), b = proj(d.x, d.y, 70 * s * (visAny() ? .8 + VIS.bass * .7 * VK() : 1)), hue = d.v < .5 ? "#22e4ff" : "#ff2bd6";
+    ctx.strokeStyle = hue; ctx.lineWidth = Math.max(1, 3 * a[2]); ctx.shadowColor = hue; ctx.shadowBlur = 12;
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    ctx.fillStyle = hue; ctx.beginPath(); ctx.arc(b[0], b[1], 5 * b[2] + 1, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+  }
+}
+// ---------------- vehicles: the bumper car, or the streamer's own pictures ----------------
+// (kind "bumper" or "image"; an image racer stands up facing the camera (any picture works), or lies flat and
+// turns with the road (for pictures drawn from above); each racer gets one of the pictures)
+const VEH = { kind: "bumper", imgs: [], mode: "stand", size: 1, ring: true, name: "Bumper Car", hue: false };
+// (Colour Per Racer: the picture's colours turned round the colour wheel by the racer's own amount, so one picture
+// makes a whole field; whites, greys and blacks stay as they are. Each shifted copy made once, in 24 steps)
+// (a picture's main colour, so Colour Per Racer can turn it to each viewer's chat colour)
+function baseHue(img) {
+  if (img._hue !== undefined) return img._hue;
+  const c = document.createElement("canvas"); c.width = c.height = 32; const g = c.getContext("2d"); g.drawImage(img, 0, 0, 32, 32);
+  const d = g.getImageData(0, 0, 32, 32).data; let x = 0, y = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255, mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+    if (d[i + 3] < 128 || mx - mn < .25) continue;
+    const hx = "#" + ((1 << 24) | (d[i] << 16) | (d[i + 1] << 8) | d[i + 2]).toString(16).slice(1), a = hexHue(hx) * Math.PI / 180, wgt = mx - mn;
+    x += Math.cos(a) * wgt; y += Math.sin(a) * wgt;
+  }
+  return img._hue = (x || y) ? (Math.atan2(y, x) * 180 / Math.PI + 360) % 360 : 0;
+}
+function tinted(img, hue) {
+  const b = Math.round(((hue % 360) + 360) % 360 / 15) % 24;
+  if (b === 0) return img;
+  img._tint = img._tint || [];
+  if (!img._tint[b]) {
+    const k = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = c.getContext("2d"); g.filter = `hue-rotate(${b * 15}deg) saturate(1.15)`; g.drawImage(img, 0, 0, c.width, c.height);
+    img._tint[b] = c;
+  }
+  return img._tint[b];
+}
+function sample(draw) { const c = document.createElement("canvas"); c.width = c.height = 160; draw(c.getContext("2d")); const i = new Image(); i.src = c.toDataURL(); return i; }
+const SAMPLES = {
+  duck: () => [sample(g => {
+    g.fillStyle = "#ffcf2e"; g.beginPath(); g.ellipse(76, 104, 56, 40, 0, 0, Math.PI * 2); g.fill();          // body
+    g.beginPath(); g.ellipse(124, 80, 14, 22, .5, 0, Math.PI * 2); g.fill();                                   // tail
+    g.beginPath(); g.arc(56, 56, 32, 0, Math.PI * 2); g.fill();                                                 // head
+    g.fillStyle = "#ffb000"; g.beginPath(); g.ellipse(84, 104, 30, 18, -.3, 0, Math.PI * 2); g.fill();          // wing
+    g.fillStyle = "#ff7a00"; g.beginPath(); g.ellipse(24, 64, 18, 9, .1, 0, Math.PI * 2); g.fill();            // beak
+    g.fillStyle = "#1b1b1b"; g.beginPath(); g.arc(50, 48, 6, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(48, 46, 2, 0, Math.PI * 2); g.fill();
+  })],
+  potato: () => ["#c08a4e", "#b47b40", "#cf9a5c"].map(col => sample(g => {
+    g.fillStyle = col; g.beginPath(); g.moveTo(30, 90); g.bezierCurveTo(20, 40, 70, 20, 110, 34); g.bezierCurveTo(150, 48, 148, 110, 120, 132); g.bezierCurveTo(90, 152, 40, 140, 30, 90); g.fill();
+    g.fillStyle = "rgba(90,55,20,.35)"; for (const [x, y, r] of [[60, 60, 5], [104, 70, 4], [84, 118, 6], [118, 104, 3], [52, 104, 3]]) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = "#fff"; for (const x of [70, 100]) { g.beginPath(); g.arc(x, 80, 11, 0, Math.PI * 2); g.fill(); }
+    g.fillStyle = "#1b1b1b"; for (const x of [73, 103]) { g.beginPath(); g.arc(x, 82, 5, 0, Math.PI * 2); g.fill(); }
+    g.strokeStyle = "#5a3412"; g.lineWidth = 4; g.lineCap = "round"; g.beginPath(); g.arc(86, 100, 12, .3, Math.PI - .3); g.stroke();
+  })),
+};
+// (Patties, seen from above: five pictures, raw to well done: pink and glistening, then grill marks seared in
+// darker each time, the edge browning, a little char at the end; each racer shows the one for how far round the
+// race it is, with the side of the patty (PATTY_SIDE) under it for its thickness)
+const PATTY_SIDE = ["#c45f66", "#a4584a", "#7c4430", "#5c3421", "#3b2114"];
+SAMPLES.patty = () => [0, 1, 2, 3, 4].map(k => sample(g => {
+  const r = seeded(5);
+  const top = ["#e08a8e", "#c97462", "#9c5a3c", "#7a4429", "#55301c"][k];
+  // (a slightly uneven round)
+  g.beginPath(); for (let i = 0; i <= 40; i++) { const a = i / 40 * Math.PI * 2, rad = 70 + Math.sin(a * 5) * 2.5 + Math.cos(a * 3) * 2; g.lineTo(80 + Math.cos(a) * rad, 80 + Math.sin(a) * rad); } g.closePath();
+  g.fillStyle = top; g.fill();
+  g.save(); g.clip();
+  // (the edge browns first)
+  if (k >= 1) { const e = g.createRadialGradient(80, 80, 40, 80, 80, 74); e.addColorStop(0, "rgba(60,25,10,0)"); e.addColorStop(1, `rgba(60,25,10,${.15 + k * .12})`); g.fillStyle = e; g.fillRect(0, 0, 160, 160); }
+  // (the mince's texture: darker and lighter flecks)
+  for (let i = 0; i < 260; i++) { const x = 10 + r() * 140, y = 10 + r() * 140; g.fillStyle = r() < .5 ? "rgba(0,0,0,.12)" : (k < 2 ? "rgba(255,220,220,.22)" : "rgba(255,200,150,.12)"); g.fillRect(x, y, 2 + r() * 3, 2 + r() * 2); }
+  // (raw: wet shine)
+  if (k < 2) { g.fillStyle = `rgba(255,255,255,${k ? .12 : .22})`; g.beginPath(); g.ellipse(58, 52, 26, 12, -.5, 0, Math.PI * 2); g.fill(); }
+  // (grill marks, seared in darker as it cooks)
+  if (k >= 1) { g.strokeStyle = `rgba(25,10,4,${.2 + k * .17})`; g.lineWidth = 9; g.lineCap = "round"; for (let x = -40; x <= 160; x += 30) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x + 100, 160); g.stroke(); } }
+  // (well done: a little char)
+  if (k >= 4) { g.fillStyle = "rgba(15,6,2,.55)"; for (const [x, y, rr3] of [[40, 110, 9], [118, 46, 7], [100, 120, 6], [52, 40, 5]]) { g.beginPath(); g.arc(x, y, rr3, 0, Math.PI * 2); g.fill(); } }
+  g.restore();
+}));
+// (how cooked: 0 raw to 4 well done, by how far round the race it is)
+function cookOf(c) { return state === "lobby" || state === "count" ? 0 : clamp(Math.floor((c.done ? 1 : Math.max(0, prog(c)) / (LAPS * N)) * 5), 0, 4); }
+function useSample(k) { VEH.fromTheme = false; VEH.kind = "image"; VEH.imgs = SAMPLES[k](); VEH.name = k; VEH.mode = k === "patty" ? "flat" : "stand"; VEH.stages = k === "patty"; VEH.thick = k === "patty"; }
+function useFiles(files) {
+  const imgs = [];
+  for (const f of files) { const i = new Image(); i.src = URL.createObjectURL(f); imgs.push(i); }
+  if (imgs.length) { VEH.kind = "image"; VEH.imgs = imgs; VEH.name = "own"; VEH.stages = false; VEH.thick = false; VEH.fromTheme = false; controls(); }
+}
+function drawPic(c) {
+  const [sx, sy, s] = proj(c.x, c.y);
+  if (!onScreen(sx, sy, 160)) return;
+  const pic = VEH.stages ? VEH.imgs[cookOf(c)] : VEH.imgs[c.pic % VEH.imgs.length];
+  if (!pic.complete || !pic.naturalWidth) return;
+  const img = VEH.hue ? tinted(pic, c.hue - baseHue(pic)) : pic;
+  const size = 58 * VEH.size, ar = pic.naturalWidth / pic.naturalHeight;
+  const w = (ar >= 1 ? size : size * ar), hgt = (ar >= 1 ? size / ar : size);
+  const sp = Math.hypot(c.vx, c.vy), t = performance.now() / 1000;
+  c.hit *= .9;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // (its shadow, and a ring in the racer's colour so you can tell same-picture racers apart)
+  ctx.fillStyle = "rgba(0,0,0,.32)"; ctx.beginPath(); ctx.ellipse(sx + 4 * s, sy + 3 * s, w * .48 * s, w * .48 * s * P.cp, 0, 0, Math.PI * 2); ctx.fill();
+  if (VEH.ring) { ctx.strokeStyle = c.color; ctx.lineWidth = Math.max(2, 4 * s); ctx.beginPath(); ctx.ellipse(sx, sy, w * .5 * s, w * .5 * s * P.cp, 0, 0, Math.PI * 2); ctx.stroke(); }
+  if (c.boost > 0) { ctx.fillStyle = "rgba(255,170,0,.35)"; ctx.beginPath(); ctx.ellipse(sx, sy, w * .62 * s, w * .62 * s * P.cp, 0, 0, Math.PI * 2); ctx.fill(); }
+  if (VEH.mode === "flat") {
+    // (lying flat: turned to where it's going, a little lifted, with a squash on a bump; a patty has its side
+    // under it, so it has some thickness)
+    let lift = 4;
+    if (VEH.thick) {
+      const side = PATTY_SIDE[cookOf(c)];
+      for (let z = 0; z <= 9; z += 1.5) { const q = sy - z * s * P.zf; ctx.fillStyle = side; ctx.beginPath(); ctx.ellipse(sx, q, w * .47 * s, w * .47 * s * P.cp, 0, 0, Math.PI * 2); ctx.fill(); }
+      lift = 10;
+      // (sizzling: grease spitting up round it)
+      if (state !== "lobby" && Math.random() < .25) parts.push({ x: c.x + rnd(-24, 24), y: c.y + rnd(-24, 24), z: 6, vx: rnd(-30, 30), vy: rnd(-30, 30), vz: rnd(80, 160), life: .35, max: .35, col: Math.random() < .5 ? "#ffd27a" : "#ff9a3c", size: 1.8 });
+    }
+    ctx.translate(sx, sy - lift * s * P.zf); ctx.scale(s, s * P.cp); ctx.rotate(c.h + cam.yaw + Math.PI / 2);
+    const k = 1 + c.hit * .25; ctx.scale(k, 1 / k);
+    ctx.drawImage(img, -w / 2, -hgt / 2, w, hgt);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    c._sx = sx; c._sy = sy - hgt * .6 * s * P.cp; c._s = s; return;
+  }
+  // (standing up: a hop as it goes, leaning into turns, facing the way it moves on screen, squashed by a bump)
+  const hop = Math.abs(Math.sin(t * (4 + sp / 60) + c.bob)) * Math.min(1, sp / 150) * 6;
+  const scr = proj(c.x + c.vx * .1, c.y + c.vy * .1), left = scr[0] < sx - .5;
+  const lean = clamp(c.w * .08 + (left ? -1 : 1) * Math.min(.12, sp / 2500), -.35, .35);
+  const sq = c.hit * .3;
+  ctx.translate(sx, sy - hop * s * P.zf); ctx.rotate(lean); ctx.scale((left ? -1 : 1) * s * (1 + sq), s * (1 - sq));
+  ctx.drawImage(img, -w / 2, -hgt, w, hgt);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  c._sx = sx; c._sy = sy - (hgt + hop + 4) * s * P.zf * 1.15; c._s = s;
+}
+function drawCar(c) {
+  if (VEH.kind === "image" && VEH.imgs.length) return drawPic(c);
+  const [sx, sy, s] = proj(c.x, c.y);
+  if (!onScreen(sx, sy, 120)) return;
+  const rot = c.h + cam.yaw, zf = P.zf, cp = P.cp;
+  const at3 = (z) => { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.translate(sx, sy - z * s * zf); ctx.scale(s, s * cp); ctx.rotate(rot); };
+  at3(0); ctx.translate(5, 4); ctx.fillStyle = "rgba(0,0,0,.35)"; rr(-22, -18, 44, 36, 16); ctx.fill();
+  for (let k = 0; k < 3; k++) { at3(k * 1.6); ctx.fillStyle = k === 2 ? "#3a3a44" : "#1c1c22"; rr(-22, -17, 44, 34, 15); ctx.fill(); }
+  for (let k = 3; k < 8; k++) { at3(k * 1.6); ctx.fillStyle = k < 7 ? c.dark : c.color; rr(-18, -14, 36, 28, 11); ctx.fill(); }
+  at3(8 * 1.6); ctx.fillStyle = c.light; rr(4, -11, 12, 22, 6); ctx.fill();   // (the bonnet's shine)
+  ctx.fillStyle = "rgba(0,0,0,.35)"; rr(-14, -10, 12, 20, 5); ctx.fill();      // (the seat)
+  at3(19); ctx.fillStyle = "#f4f4f8"; ctx.beginPath(); ctx.arc(-6, 0, 7, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = c.color; ctx.fillRect(-1, -4, 3, 8);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // (the pole a bumper car has, with a spark where it meets the ceiling)
+  const bxp = sx - Math.cos(rot) * 15 * s, byp = sy - Math.sin(rot) * 15 * s * cp, top = byp - 50 * s * zf;
+  ctx.strokeStyle = "rgba(220,220,235,.9)"; ctx.lineWidth = Math.max(1, 2 * s); ctx.beginPath(); ctx.moveTo(bxp, byp - 12 * s * zf); ctx.lineTo(bxp, top); ctx.stroke();
+  const fl = c.boost > 0 ? "#ffb100" : TH.spark || (TH.glow ? "#22e4ff" : "#ffe38a");
+  ctx.fillStyle = fl; if (TH.glow || c.boost > 0) { ctx.shadowColor = fl; ctx.shadowBlur = 10; }
+  ctx.beginPath(); ctx.arc(bxp, top, (c.boost > 0 ? 4.5 : 3) * s + 1, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+  c._sx = sx; c._sy = top; c._s = s;
+}
+function drawLabels(o) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+  const many = cam.z < .7, taken = [];
+  // (the top three and anyone boosting first, then the rest where there's room: never one name over another)
+  const first = o.map((c, i) => [c, i]).sort((a, b) => ((a[1] < 3 || a[0].boost > 0) ? 0 : 1) - ((b[1] < 3 || b[0].boost > 0) ? 0 : 1) || a[1] - b[1]);
+  first.forEach(([c, i]) => {
+    if (c._sx === undefined || !onScreen(c._sx, c._sy, 40)) return;
+    if (many && i > 4 && !(c.boost > 0)) { c._sx = undefined; return; }
+    const fs = clamp(12 * c._s * 1.1, 10, 17);
+    ctx.font = `700 ${fs}px "Segoe UI",system-ui,sans-serif`;
+    const bs = badges(c.v), bw = bs.length * (fs + 3);
+    const t = (i < 3 ? ["1st ", "2nd ", "3rd "][i] : "") + c.name, w = ctx.measureText(t).width + 12 + bw, y = c._sy - 6;
+    const box = [c._sx - w / 2, y - fs - 6, w, fs + 6];
+    if (taken.some(b => box[0] < b[0] + b[2] && b[0] < box[0] + box[2] && box[1] < b[1] + b[3] && b[1] < box[1] + box[3])) { c._sx = undefined; return; }
+    taken.push(box);
+    ctx.fillStyle = i === 0 ? "rgba(255,196,0,.92)" : "rgba(10,8,28,.72)"; rr(c._sx - w / 2, y - fs - 6, w, fs + 6, 7); ctx.fill();
+    let bx = c._sx - w / 2 + 5;
+    for (const [g, col] of bs) { ctx.fillStyle = col; rr(bx, y - fs - 3, fs, fs, 3); ctx.fill(); ctx.fillStyle = "#fff"; ctx.font = `900 ${fs * .72}px "Segoe UI Symbol","Segoe UI",sans-serif`; ctx.fillText(g, bx + fs / 2, y - 2 - fs * .14); bx += fs + 3; }
+    ctx.font = `700 ${fs}px "Segoe UI",system-ui,sans-serif`;
+    ctx.fillStyle = i === 0 ? "#1a1200" : c.boost > 0 ? "#ffc14d" : FLAIR.colours && c.v ? c.light : "#fff"; ctx.fillText(t, c._sx + bw / 2, y - 2);
+    c._sx = undefined;
+  });
+}
+function drawParts() {
+  for (const p of parts) {
+    const q = proj(p.x, p.y, p.z); if (!onScreen(q[0], q[1])) continue;
+    const k = clamp(p.life / p.max, 0, 1); ctx.globalAlpha = k; ctx.fillStyle = p.col;
+    if (p.star) { const r = p.size * q[2] * 2; ctx.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, rr2 = i % 2 ? r * .35 : r; ctx.lineTo(q[0] + Math.cos(a) * rr2, q[1] + Math.sin(a) * rr2); } ctx.closePath(); ctx.fill(); continue; }
+    if (p.coin) { ctx.beginPath(); ctx.ellipse(q[0], q[1], p.size * q[2] * Math.abs(Math.cos(p.life * 12)) + .5, p.size * q[2], 0, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = "#b57a00"; ctx.lineWidth = 1; ctx.stroke(); continue; }
+    const r = p.grow ? p.size * q[2] * (1 + (1 - k) * 2.2) : p.size * q[2] * (p.size > 4 ? k + .3 : 1);
+    ctx.beginPath(); ctx.arc(q[0], q[1], r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+function render() {
+  setProj();
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (shake > .1) { ctx.translate(rnd(-shake, shake), rnd(-shake, shake)); }
+  drawGround(); drawTrack();
+  // (scenery and cars together, the far ones first)
+  const list = [];
+  if (OPT.backdrop !== "clear") for (const d of DECOR) list.push([proj(d.x, d.y)[3], () => drawDecor(d)]);
+  if (OPT.visAround === "towers" || OPT.visAround === "both") { if (!TOWERS) makeTowers(); for (const t of TOWERS) list.push([proj(t.x, t.y)[3], () => drawTower(t)]); }
+  for (const c of cars) list.push([proj(c.x, c.y)[3], () => drawCar(c)]);
+  list.sort((a, b) => a[0] - b[0]);
+  for (const [, f] of list) { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); f(); }
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawParts();
+  drawLabels(order());
+  // (a soft vignette)
+  if (!OPT.vignette || OPT.backdrop === "clear") return;
+  const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .35, W / 2, H / 2, Math.max(W, H) * .75); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "rgba(0,0,0,.4)"); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+
+// ---------------- the overlay's text ----------------
+const fmt = s => (s >= 60 ? Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0") : Math.floor(s)) + "." + Math.floor(s * 10 % 10);
+function drawHud() {
+  const o = order(), lead = o[0];
+  $("rows").innerHTML = o.slice(0, 10).map((c, i) => {
+    const gap = c.done ? fmt(c.done) : i === 0 ? (state === "lobby" || state === "count" ? "" : "Lap " + clamp(c.lap + 1, 1, LAPS)) : "+" + ((prog(lead) - prog(c)) * 12 / 300).toFixed(1) + "s";
+    return `<div class="row${c.boost > 0 ? " boost" : ""}"><b>${i + 1}</b><i style="background:${c.color}"></i><span>${badges(c.v).map(([g, col, tip]) => `<b class="bd" title="${esc(tip)}" style="background:${col}">${g}</b>`).join("")}<span style="color:${FLAIR.colours && c.v ? c.light : "#fff"}">${esc(c.name)}</span></span><em>${gap}</em></div>`;
+  }).join("") + (o.length > 10 ? `<div class="more">+ ${o.length - 10} more racing</div>` : "");
+  $("board").style.display = cars.length ? "" : "none";
+  $("lap").textContent = state === "lobby" || state === "idle" ? "BUMPER RALLY" : state === "count" ? "GET READY" : state === "done" ? "FINISHED" : "LAP " + clamp((lead ? lead.lap : 0) + 1, 1, LAPS) + " / " + LAPS;
+  $("cam").textContent = { wide: "WIDE SHOT", leader: "LEADER CAM", battle: "BATTLE CAM", chase: "CHASE CAM", pack: "BOOST CAM", grid: "STARTING GRID", finish: "FINISH LINE" }[shot] || shot;
+  const lob = $("lobby"); lob.style.display = state === "lobby" || state === "idle" ? "" : "none";
+  if (state === "idle") {
+    const left = role === "follow" ? nextIn : autoAt ? autoAt - Date.now() : 0, secs = Math.max(0, Math.ceil(left / 1000));
+    lob.querySelector(".t").textContent = OFF ? "Bumper Rally is switched off" : "Bumper Rally";
+    lob.querySelector(".s").textContent = OFF ? "Switch it on in the app's Widgets list." : left > 0 ? "Next race in " + Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0") : PLAYER ? "No race on. Click Start a Race, or press S." : "The next race starts soon.";
+  } else {
+    lob.querySelector(".t").textContent = "Bumper Rally: type " + OPT.join;
+    lob.querySelector(".s").textContent = cars.length + (cars.length === 1 ? " racer" : " racers") + " joined" + (cars.length >= PLAYERS ? " (full)" : "") + " · starts in " + Math.max(0, Math.ceil(lobbyLen() - stT)) + "s";
+  }
+  const b = $("banner"); b.classList.toggle("on", !!boostWin);
+  if (boostWin) { b.querySelector(".bar i").style.width = (100 - boostWin.t / boostWin.len * 100) + "%"; b.querySelector(".sm").innerHTML = "Type <b>" + esc(OPT.boostCmd) + "</b> in chat now · " + Math.ceil(boostWin.len - boostWin.t) + "s left · " + boostWin.n + " boosted"; }
+  const bg = $("big"); bg.textContent = bigText; bg.style.opacity = performance.now() < bigUntil ? 1 : 0;
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[m]); }
+function drawChat() {
+  const now = performance.now();
+  chat = chat.filter(m => now - m.t < 6000);
+  $("chat").style.display = OPT.bubbles ? "" : "none";
+  $("chat").innerHTML = chat.map(m => `<div class="msg"><s style="background:${m.plat[1]}"></s>${badges(m.v).map(([g, col]) => `<b class="bd" style="background:${col}">${g}</b>`).join("")}<u style="color:${FLAIR.colours && m.v ? `hsl(${Math.round(hexHue(m.v.color))} 95% 76%)` : "#fff"}">${esc(m.name)}</u>: ${esc(m.text)}</div>`).join("");
+}
+function showPodium() {
+  const top = finished.slice(0, 3), pod = $("podium"), cols = ["#ffc400", "#cfd6e4", "#e09456"], hs = [130, 96, 72], ordr = [1, 0, 2];
+  pod.innerHTML = ordr.filter(i => top[i]).map(i => `<div class="pod"><div class="nm" style="color:${top[i].light}">${esc(top[i].name)}</div><div class="tm">${fmt(top[i].done)}</div><div class="blk" style="height:${hs[i]}px;background:${cols[i]};color:#1a1200">${i + 1}</div></div>`).join("");
+  pod.hidden = false;
+}
+
+// ---------------- its settings, as the app keeps them ----------------
+// (the same as docksets.rs's "rally" defaults)
+const DEFAULTS = { theme: "neon", veh: "auto", pics: "", sit: "stand", size: "m", hue: true, ring: true, vis: "both", colours: true, flair: true,
+  laps: "3", max: "24", lobby: "30", join: "!join", startCmd: "!race", auto: "0", boostOn: true, boostCmd: "!boost", boostLen: "10", boostWhen: "0.43",
+  bubbles: true, say: true, prize: "0",
+  visRoad: "plain", visAround: "none", visColour: "theme", visStrength: "normal", backdrop: "theme", bgc: "#07061a", hud: "m", board: "left", lapShow: true, camShow: true, camera: "director", between: "hide", vignette: true };
+let OPT = Object.assign({}, DEFAULTS), OFF = false;
+const cmdOf = s => String(s || "").trim().toLowerCase().split(/\s+/)[0] || "";
+const PICS = {};
+function picOf(url) { if (!PICS[url]) { const i = new Image(); i.src = url; PICS[url] = i; } return PICS[url]; }
+// (what they race in: the track's own (patties on the Grill, bumper cars elsewhere), bumper cars, a sample, or
+// your own pictures; how pictures sit, their size, Colour Per Racer and the ring)
+function applyVeh() {
+  const pics = String(OPT.pics || "").split("|").map(s => s.trim()).filter(u => /^\/overlay\/[A-Za-z0-9.]+$/.test(u) || /^https?:\/\//.test(u));
+  let want = OPT.veh === "auto" ? (TH.veh || "bumper") : OPT.veh;
+  if (want === "own" && !pics.length) want = "bumper";
+  const key = want + "|" + pics.join("|");
+  if (VEH.key !== key) {
+    VEH.key = key;
+    if (want === "bumper" || (!SAMPLES[want] && want !== "own")) { VEH.kind = "bumper"; VEH.name = "Bumper Car"; VEH.imgs = []; VEH.stages = VEH.thick = false; }
+    else if (want === "own") { VEH.kind = "image"; VEH.name = "own"; VEH.imgs = pics.map(picOf); VEH.stages = VEH.thick = false; }
+    else useSample(want);
+  }
+  VEH.mode = VEH.stages ? "flat" : OPT.sit === "flat" ? "flat" : "stand";
+  VEH.size = VEH.kind === "image" ? ({ s: .8, m: 1, l: 1.35 }[OPT.size] || 1) : 1;
+  VEH.hue = !!OPT.hue; VEH.ring = !!OPT.ring;
+}
+function apply(o) {
+  const was = Object.assign({}, OPT);
+  OPT = Object.assign({}, DEFAULTS, o || {});
+  for (const k of ["join", "boostCmd", "startCmd"]) OPT[k] = String(OPT[k] || DEFAULTS[k]).trim().split(/\s+/)[0] || DEFAULTS[k];
+  if (THEMES[OPT.theme] && THEMES[OPT.theme] !== TH) { TH = THEMES[OPT.theme]; makeDecor(); EMBERS = null; }
+  applyVeh();
+  VIS.mode = ["off", "walls", "kerbs", "both"].includes(OPT.vis) ? OPT.vis : "both";
+  FLAIR.on = !!OPT.flair;
+  document.documentElement.style.setProperty("--hud", { s: .8, l: 1.3 }[OPT.hud] || 1);
+  const bc = document.body.classList;
+  bc.toggle("bright", OPT.board === "right"); bc.toggle("noboard", OPT.board === "off"); bc.toggle("nolap", !OPT.lapShow); bc.toggle("nocam", !OPT.camShow);
+  if (was.visRoad !== OPT.visRoad) SPEC.hist = [];
+  idleLook();
+  LAPS = clamp(Math.round(+OPT.laps || 3), 1, 10);
+  PLAYERS = clamp(Math.round(+OPT.max || 24), 2, 60);
+  // (the preview starts again when what it shows from the start changes: how many race, their colours, the laps)
+  if (PREVIEW && (was.max !== OPT.max || was.colours !== OPT.colours || was.laps !== OPT.laps || was.lobby !== OPT.lobby)) { FLAIR.colours = !!OPT.colours; reset(); }
+  FLAIR.colours = !!OPT.colours;
+  if (was.auto !== OPT.auto) autoAt = 0;
+}
+let setN = -1;
+async function settingsPoll() {
+  try {
+    const j = await (await fetch("/dock/settings.json?page=rally" + (PREVIEW ? "&preview=1" : ""), { cache: "no-store" })).json();
+    if (j.n !== setN) { setN = j.n; apply(j.opt && typeof j.opt === "object" ? j.opt : {}); }
+  } catch (e) {}
+  setTimeout(settingsPoll, PREVIEW ? 300 : 1500);
+}
+
+// ---------------- telling OmniPulse: the lobby open, the boost window, the winner (never from the preview) ----------------
+// (the chatbot says them in chat if Say It in Chat is on, and runs A Chat Game Won's actions for the winner. Each
+// race's id goes with them, so two copies of this page open report a race once)
+function tell(ev, more) {
+  if (PREVIEW || role !== "host") return;
+  const body = Object.assign({ do: "rally", ev, id: raceId, say: !!OPT.say, prize: Math.max(0, Math.round(+OPT.prize || 0)) }, more || {});
+  fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => {});
+}
+
+// ---------------- chat: joins, boosts, and a moderator's start ----------------
+const GAVE = {};
+const MONEY = { bits: 1 / 100, kicks: 1 / 100, donation: 1, charity: 1, gift: 5 };
+function viewerOf(m) {
+  const bs = (m.badges || []).map(b => String(b).toLowerCase());
+  const has = (...k) => bs.some(b => k.some(x => b === x || b.startsWith(x + "/") || b.startsWith(x + "_")));
+  const login = String(m.login || m.user || "").toLowerCase();
+  let sub = 0;
+  if (has("subscriber", "founder")) { const l = (m.badgeList || []).find(b => /subscriber|founder/.test(String(b.type || ""))); sub = Math.max(1, +(l && l.count) || 1); }
+  let col = /^#[0-9a-f]{6}$/i.test(m.color || "") ? m.color : "";
+  if (!col) { let h = 0; for (const ch of login) h = (h * 31 + ch.charCodeAt(0)) >>> 0; col = CHATCOL[h % CHATCOL.length]; }
+  return { color: col, sub, mod: has("moderator", "broadcaster"), host: has("broadcaster"), vip: has("vip"), gave: GAVE[login] || 0 };
+}
+const platOf = p => PLAT.find(x => x[2] === p) || PLAT[0];
+function heard(m) {
+  if (m.notice || m.gone || OFF) return;
+  const w = cmdOf(m.text), login = String(m.login || m.user || "").toLowerCase();
+  if (!w || !login) return;
+  const key = (m.platform || "twitch") + ":" + login, name = String(m.user || login).slice(0, 24);
+  if (w === cmdOf(OPT.join) && state === "lobby") {
+    if (cars.some(c => c.key === key) || cars.length >= PLAYERS) return;
+    const v = viewerOf(m), pl = platOf(m.platform);
+    addCar(name, pl, v, key); say(name, pl, OPT.join, v);
+  } else if (OPT.boostOn && w === cmdOf(OPT.boostCmd) && boostWin) {
+    const c = cars.find(c => c.key === key); if (c) boostCar(c);
+  } else if (w === cmdOf(OPT.startCmd) && state === "idle") {
+    if (viewerOf(m).mod || m.self) openLobby();
+  }
+}
+let chatAfter = null;
+async function chatPoll() {
+  try {
+    const j = await (await fetch("/dock/chat.json?after=" + (chatAfter === null ? "999999999999" : chatAfter), { cache: "no-store" })).json();
+    const last = +j.last || 0;
+    // (the first look, or OmniPulse started again: from now on, not what was said before)
+    if (chatAfter === null || last < chatAfter) chatAfter = last;
+    else for (const m of j.items || []) { chatAfter = Math.max(chatAfter, +m.n || 0); if (role === "host") heard(m); }
+  } catch (e) {}
+  setTimeout(chatPoll, 400);
+}
+// (tips, bits, Kicks and gifted subs: a giver gets the $ badge and a coin trail; given in the last 8 hours counts)
+let actAfter = 0;
+async function activityPoll() {
+  try {
+    const j = await (await fetch("/dock/activity.json?after=" + actAfter, { cache: "no-store" })).json();
+    for (const e of j.items || []) {
+      actAfter = Math.max(actAfter, +e.n || 0);
+      const k = MONEY[e.type], who = String(e.user || "").toLowerCase();
+      if (!k || !who || (e.ts && Date.now() - e.ts > 8 * 3600e3)) continue;
+      const a = parseFloat(String((e.alert && e.alert.amount) || e.amount || "1").replace(/[^0-9.]/g, "")) || 1;
+      GAVE[who] = (GAVE[who] || 0) + a * k;
+      for (const c of cars) if (c.key.endsWith(":" + who) && c.v) c.v.gave = GAVE[who];
+    }
+    if ((+j.last || 0) < actAfter) actAfter = +j.last || 0;
+  } catch (e) {}
+  setTimeout(activityPoll, 3000);
+}
+
+// ---------------- one race everywhere: the copy that runs it, and the copies that show it ----------------
+// (with the source in two scenes, or the pop-out open as well, one copy (the first) runs the race: it reads chat,
+// starts races and tells OmniPulse, and sends what's happening about 15 times a second (/rally/live). The others
+// show that. If the one running it goes (its scene closed), another takes it on from where it was)
+const PLAYER = new URLSearchParams(location.search).get("player") === "1";
+const ME = Math.random().toString(36).slice(2, 10);
+let role = PREVIEW ? "preview" : "wait", pokes = null, autoAt = 0, lastSnap = null, nextIn = 0, camTo = null;
+const r2 = v => Math.round(v * 100) / 100, r4 = v => Math.round(v * 1e4) / 1e4;
+const CAR_KEYS = ["name", "key", "plat", "v", "color", "dark", "light", "x", "y", "vx", "vy", "h", "w", "idx", "lap", "lane", "laneT", "laneAt", "skill", "boost", "boosted", "done", "place", "stuck", "hit", "pic", "bob", "hue", "boostAt"];
+function snapshot() {
+  const now = performance.now();
+  return {
+    raceId, state, stT: r2(stT), raceT: r2(raceT), boostAt, boostWin: boostWin && { t: r2(boostWin.t), len: boostWin.len, n: boostWin.n }, boostUsed, finalLap,
+    finished: finished.map(c => c.key), winner: winner ? winner.key : "", podAt: r2(podAt), pod: !$("podium").hidden,
+    big: now < bigUntil ? [bigText, Math.round(bigUntil - now), $("big").className] : null, slow: Math.max(0, Math.round(slowUntil - now)),
+    cam: { x: r2(cam.x), y: r2(cam.y), z: r4(cam.z), yaw: r4(cam.yaw), tilt: r4(cam.tilt), ay: r4(cam.ay) }, shot,
+    chat: chat.map(m => ({ name: m.name, plat: m.plat, text: m.text, v: m.v, age: Math.round(now - m.t) })),
+    note: $("note").classList.contains("on") ? $("note").textContent : "", next: autoAt ? Math.max(0, autoAt - Date.now()) : 0,
+    cars: cars.map(c => { const o = {}; for (const k of CAR_KEYS) o[k] = typeof c[k] === "number" ? r2(c[k]) : c[k]; return o; }),
+  };
+}
+// (what the running copy sent, shown here; hydrate: this copy takes the race on from it)
+function applySnap(s, hydrate) {
+  const now = performance.now();
+  if (s.raceId !== raceId) { parts = []; $("podium").hidden = true; }
+  raceId = s.raceId; boostAt = s.boostAt; boostUsed = s.boostUsed; finalLap = s.finalLap; podAt = s.podAt;
+  state = s.state; idleLook();
+  stT = s.stT; raceT = s.raceT; boostWin = s.boostWin ? Object.assign({}, s.boostWin) : null;
+  const had = new Map(cars.map(c => [c.key, c]));
+  cars = s.cars.map(o => {
+    const old = had.get(o.key), c = old || {};
+    for (const k of CAR_KEYS) if (hydrate || !old || !["x", "y", "h"].includes(k)) c[k] = o[k];
+    c.tx = o.x; c.ty = o.y; c.th = o.h;
+    return c;
+  });
+  const by = new Map(cars.map(c => [c.key, c]));
+  finished = s.finished.map(k => by.get(k)).filter(Boolean);
+  winner = by.get(s.winner) || null;
+  if (s.big) { bigText = s.big[0]; bigUntil = now + s.big[1]; $("big").className = s.big[2]; }
+  slowUntil = now + s.slow;
+  if (s.pod && $("podium").hidden) showPodium(); else if (!s.pod) $("podium").hidden = true;
+  camTo = s.cam; shot = s.shot;
+  if (hydrate) Object.assign(cam, s.cam);
+  chat = s.chat.map(m => Object.assign({}, m, { t: now - m.age }));
+  const n = $("note"), was = n.classList.contains("on") ? n.textContent : "";
+  if ((s.note || "") !== was) { n.textContent = s.note || ""; n.classList.toggle("on", !!s.note); }
+  nextIn = s.next || 0;
+}
+// (a copy that shows the race: its racers moved on by their speed, and eased to where they were last said to be)
+function follow(dt) {
+  const k = Math.min(1, dt * 10);
+  for (const c of cars) {
+    if (c.tx === undefined) continue;
+    c.tx += c.vx * dt; c.ty += c.vy * dt;
+    c.x += (c.tx - c.x) * k; c.y += (c.ty - c.y) * k; c.h += wrapA(c.th - c.h) * k;
+    if (state !== "idle") fxCar(c, dt);
+  }
+  partsStep(dt);
+  if (boostWin) boostWin.t = Math.min(boostWin.len, boostWin.t + dt);
+  if (state !== "idle") stT += dt;
+  if (camTo) { cam.x += (camTo.x - cam.x) * k; cam.y += (camTo.y - cam.y) * k; cam.z *= Math.exp(Math.log(camTo.z / cam.z) * k); cam.yaw += wrapA(camTo.yaw - cam.yaw) * k; cam.tilt += (camTo.tilt - cam.tilt) * k; cam.ay += (camTo.ay - cam.ay) * k; }
+  else camStep(dt);
+}
+const pokesSeen = j => { pokes = { go: j.go, boost: j.boost, stop: j.stop }; };
+let frameAt = performance.now();
+const stalled = () => document.hidden || performance.now() - frameAt > 1200;
+async function syncLoop() {
+  let wait = 66;
+  try {
+    // (a copy the browser has stopped drawing, like a minimised window, can't run the race: it hands it on)
+    if (role === "host" && stalled()) role = "follow";
+    if (role === "host") {
+      const snap = snapshot();
+      const j = await (await fetch("/rally/live", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: ME, snap }) })).json();
+      if (!j.host) role = "follow"; else lastSnap = snap;
+    } else {
+      const j = await (await fetch("/rally/state.json?snap=1", { cache: "no-store" })).json();
+      pokesSeen(j);
+      const alive = j.host && j.host !== ME && j.age < 2500;
+      if (alive) { role = "follow"; if (j.snap) { lastSnap = j.snap; applySnap(j.snap, false); } }
+      else if (stalled()) wait = 500;
+      else {
+        // (no copy runs it, or the one that did has gone: this one takes it on, from where it was)
+        if (lastSnap && lastSnap.state !== "idle") applySnap(lastSnap, true);
+        role = "host"; wait = 0;
+      }
+    }
+  } catch (e) { wait = 500; }
+  setTimeout(syncLoop, wait);
+}
+
+// ---------------- starting a race: the app's Start a Race, Open the Boost Window Now, Stop the Race, Start One by Itself ----------------
+async function statePoll() {
+  try {
+    if (role === "host" || role === "preview") {
+      const j = await (await fetch("/rally/state.json", { cache: "no-store" })).json();
+      if (pokes) {
+        if (j.go !== pokes.go) { if (PREVIEW) reset("lobby"); else openLobby(); }
+        if (j.boost !== pokes.boost && state === "race") { boostUsed = false; boostWin = null; openBoost(); }
+        if (j.stop !== pokes.stop && state !== "idle") { if (PREVIEW) reset(); else { reset("idle"); note("The race was stopped."); } }
+      }
+      pokesSeen(j);
+    }
+  } catch (e) {}
+  // (by itself: every so many minutes, counted from the last race's end)
+  const every = (+OPT.auto || 0) * 60e3;
+  if (role === "host" && every > 0) {
+    if (state !== "idle") autoAt = 0;
+    else if (!autoAt) autoAt = Date.now() + every;
+    else if (Date.now() >= autoAt) { autoAt = 0; openLobby(); }
+  } else if (role === "host") autoAt = 0;
+  setTimeout(statePoll, 400);
+}
+// (between races: hidden, or (Show the Track, and always in the pop-out) the track, the camera drifting round it)
+const showIdle = () => PLAYER || OPT.between === "track";
+function idleLook() { document.body.classList.toggle("idle", state === "idle" && !showIdle()); }
+// (the pop-out's buttons: what they ask is done by the copy running the race)
+async function poke(what) { try { await fetch("/rally/poke", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ what }) }); } catch (e) {} }
+if (PLAYER) {
+  document.body.classList.add("player");
+  const bar = $("ctl");
+  const btn = (t, tip, f) => { const b = document.createElement("button"); b.textContent = t; b.title = tip; b.onclick = f; bar.append(b); return b; };
+  btn("Start a Race", "Opens the lobby (S)", () => poke("go"));
+  btn("Open the Boost Window", "During a race (B)", () => poke("boost"));
+  btn("Stop the Race", "Ends the race now, with no winner", () => poke("stop"));
+  const fs = btn("Full Screen", "Fills your screen (F). Esc to leave it", () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}));
+  document.addEventListener("fullscreenchange", () => { fs.textContent = document.fullscreenElement ? "Leave Full Screen" : "Full Screen"; });
+  const st = document.createElement("span"); st.id = "st"; bar.append(st);
+  setInterval(() => { st.textContent = (OFF ? "Switched off in the app" : state === "idle" ? "No race on" : state === "lobby" ? "Lobby open" : state === "done" ? "Finished" : "Racing") + " · " + cars.length + (cars.length === 1 ? " racer" : " racers") + (role === "follow" ? " · showing your stream's race" : ""); }, 500);
+  // (the buttons out of the way while the mouse is still)
+  let still = 0;
+  addEventListener("mousemove", () => { document.body.classList.remove("calm"); clearTimeout(still); still = setTimeout(() => document.body.classList.add("calm"), 2500); });
+  addEventListener("keydown", e => { const k = e.key.toLowerCase(); if (k === "s") poke("go"); else if (k === "b") poke("boost"); else if (k === "f") fs.click(); });
+}
+// (switched off in the app (its tile's switch): shows nothing, and starts nothing)
+async function lookPoll() {
+  try {
+    const s = await (await fetch("/now.json", { cache: "no-store" })).json();
+    OFF = !PREVIEW && !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes("rally"));
+    document.body.classList.toggle("off", OFF && !PLAYER);
+    if (OFF && state !== "idle") reset("idle");
+  } catch (e) {}
+  setTimeout(lookPoll, 2500);
+}
+// (the music: the latest frame's spectrum, 32 bands from its first row, and its kick)
+async function visPoll() {
+  let wait = 250;
+  try {
+    if (visAny() && (state !== "idle" || PREVIEW || showIdle())) {
+      const r = await (await fetch("/vis/frame.json", { cache: "no-store" })).json();
+      VIS.playing = !!r.playing && !!r.frame;
+      if (r.frame && r.frame.tex) {
+        const raw = atob(r.frame.tex), sp = new Array(32).fill(0);
+        for (let k = 0; k < 32; k++) { let m = 0; for (let x = k * 8; x < k * 8 + 8; x++) m = Math.max(m, raw.charCodeAt(x * 4) / 255); sp[k] = m; }
+        VIS.real = { sp, a: r.frame.a || [] };
+      }
+      wait = 40;
+    } else VIS.playing = false;
+  } catch (e) { VIS.playing = false; }
+  setTimeout(visPoll, wait);
+}
+
+makeDecor(); reset(); applyVeh();
+settingsPoll(); statePoll(); lookPoll(); visPoll();
+if (!PREVIEW) { chatPoll(); activityPoll(); syncLoop(); }
+
+// ---------------- the loop ----------------
+// (the race run by the time that's passed, in small steps, so it keeps its pace when frames come slowly)
+let last = performance.now(), hudAt = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  frameAt = performance.now();
+  const dt = Math.min(.5, (now - last) / 1000), fdt = Math.min(.05, dt); last = now;
+  visStep(fdt);
+  if (OPT.visRoad === "bars") specStep(dt);
+  if (state === "idle" && !showIdle()) return;
+  if (role === "follow") follow(fdt);
+  else {
+    if (state !== "idle") {
+      slow += ((now < slowUntil ? .3 : 1) - slow) * Math.min(1, fdt * 6);
+      const sd = dt * slow, n = clamp(Math.ceil(sd * 120), 1, 60);
+      for (let i = 0; i < n; i++) step(sd / n);
+    }
+    camStep(fdt);
+  }
+  shake *= Math.exp(-fdt * 8);
+  render();
+  if (now - hudAt > 100) { hudAt = now; drawHud(); drawChat(); }
+}
+requestAnimationFrame(frame);
+// (for checking without a screen: run the race on fast, no drawing)
+window.fast = secs => { for (let t = 0; t < secs; t += 1 / 60) { step(1 / 120); step(1 / 120); } };
+</script>
+</body></html>

@@ -3857,6 +3857,9 @@ function cgState() {
     on: cgLive(), brk: cg.on, now: Date.now(), next: cg.next, done: cg.done, pick: cg.pick,
     round: r ? { game: r.game, name: r.name, how: r.how, tiles: r.tiles, target: r.target || 0, text: r.text || "", hint: r.hint || "", best: r.best ? { user: r.best.user, off: r.best.off || 0, len: r.best.len || 0 } : null, secs: r.secs, endsAt: r.endsAt, n: r.n, view: r.view || null, foot: r.foot || "", rev: r.rev || 0 } : null,
     scores: Object.entries(cg.scores).sort((a, b) => b[1] - a[1]).slice(0, 5),
+    // (the full-screen page's own look: /games/full)
+    full: { bg: String(S().gamesFullBg || "glow"), title: String(S().gamesFullTitle ?? "Chat Games"), board: S().gamesFullBoard !== false, how: S().gamesFullHow !== false, idle: String(S().gamesFullIdle || "card"), idleText: String(S().gamesFullIdleText || "Back soon. Chat games start here on the next break."), size: String(S().gamesFullSize || "m"), top: S().gamesFullTop !== false },
+    cmd: String(S().gamesCommand || "!break"),
   };
 }
 
@@ -4377,6 +4380,8 @@ async function infoRead() {
   suitePush();
 }
 
+// (Bumper Rally's races already heard from: "<race id>:<what>")
+const rallySeen = [];
 async function dockDo(cmd) {
   // (the message acted on is Kick's: not `kick`, which is the Kick connection itself)
   const fromKick = cmd.platform === "kick";
@@ -4605,6 +4610,26 @@ async function dockDo(cmd) {
     case "say": {
       const text = String(cmd.text || "").trim().slice(0, 500);
       if (text) sayAsMe(text, cmd.platform === "kick" || cmd.platform === "twitch" || /^(twitch|kick):./.test(String(cmd.platform || "")) ? cmd.platform : "all");
+      return "";
+    }
+    // (Bumper Rally, the race game's page: its lobby open and boost window said in chat (with Say It in Chat on),
+    // and its winner given the points and A Chat Game Won's actions. Each once a race, however many copies of
+    // the page are open)
+    case "rally": {
+      const id = String(cmd.id || "") + ":" + String(cmd.ev || "");
+      if (!cmd.id || rallySeen.includes(id)) return "";
+      rallySeen.push(id); while (rallySeen.length > 60) rallySeen.shift();
+      if (cmd.ev === "won") {
+        const winner = String(cmd.user || "").slice(0, 40);
+        if (!winner) return "";
+        const prize = num(cmd.prize) > 0 && yes(S().pointsOn) && !channelMode() ? Math.min(1000000, Math.floor(num(cmd.prize))) : 0;
+        if (prize) addPoints(String(cmd.login || winner), prize);
+        if (cmd.say) reply(null, winner + " won Bumper Rally!" + (prize ? " (+" + prize + " " + pointsName() + ")" : ""), "all");
+        fire("gamewon", { user: winner, amount: String(prize), message: "Bumper Rally", rawInput: String(num(cmd.racers)) + " racers", platform: "all", replay: true });
+      } else if ((cmd.ev === "open" || cmd.ev === "boost") && cmd.say) {
+        const text = String(cmd.text || "").trim().slice(0, 300);
+        if (text) reply(null, text, "all");
+      }
       return "";
     }
     case "delete":
@@ -4845,6 +4870,18 @@ OmniPulse.register({
     return "Showing quote #" + got.q.n + " on stream.";
   },
   suiteShoutout() { return shoutout(); },
+  // (the games from a Stream Deck key: a Chat Games break started or stopped, a round played or ended, the
+  // wheel spun, a Name That Tune round)
+  gameDo(what) {
+    switch (String(what || "")) {
+      case "break": return cgBreak();
+      case "round": return suiteTest(cgKinds().length > 1 && funOn("gamesWheel") ? "gameswheel" : "games");
+      case "end": if (!cg.round) return "No round's on."; cgEnd(""); return "The round's over.";
+      case "spin": return suiteTest("wheel");
+      case "tune": return suiteTest("tune");
+    }
+    return "That isn't one of the games.";
+  },
   suiteTimer(what) { return timerDo(String(what || "").split(":")[0], num(String(what || "").split(":")[1])) || "Done."; },
   suiteRefresh() { suitePush(); return "ok"; },
   // (the Webcam Overlay and the HUD frames as they'd be with these settings over the saved ones: for their live

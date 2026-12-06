@@ -10,6 +10,35 @@ use serde_json::{json, Value};
 
 pub fn on(prefs: &Value) -> bool { prefs["hideOn"].as_bool() != Some(false) }
 
+/// Every song that couldn't be found to play: the long list (missingKeys), and the Missing Songs list's own
+/// (kept before the long one was), less those you've given a link to play from
+pub fn missing_keys(prefs: &Value) -> std::collections::HashSet<String> {
+    let links = prefs["songLinks"].as_object();
+    prefs["missingKeys"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from))
+        .chain(prefs["missingSongs"].as_array().into_iter().flatten().filter_map(|x| x["key"].as_str().map(String::from)))
+        .filter(|k| !links.is_some_and(|l| l.contains_key(k))).collect()
+}
+
+thread_local! {
+    // (the missing songs' keys, made once and made again when the lists change)
+    static MISSING: std::cell::RefCell<(String, std::collections::HashSet<String>)> = Default::default();
+}
+
+/// Hide Missing Songs (Settings > Library): a song that couldn't be found anywhere to play is left out of
+/// every list and of what the app picks for you (Rediscover, Discover, autoplay)
+pub fn missing(prefs: &Value, t: &Track) -> bool {
+    if prefs["libHideMissing"].as_bool() != Some(true) { return false; }
+    let keys = prefs["missingKeys"].as_array();
+    let songs = prefs["missingSongs"].as_array();
+    let fp = format!("{}|{}|{}|{}|{}", keys.map_or(0, |a| a.len()), keys.and_then(|a| a.last()).and_then(|x| x.as_str()).unwrap_or(""),
+        songs.map_or(0, |a| a.len()), songs.and_then(|a| a.first()).and_then(|x| x["key"].as_str()).unwrap_or(""), prefs["songLinks"].as_object().map_or(0, |o| o.len()));
+    MISSING.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.0 != fp { *m = (fp, missing_keys(prefs)); }
+        m.1.contains(&t.key)
+    })
+}
+
 /// An album's key, as the web app's albumKeyOf: its title without "(Deluxe Edition)"-style tags, and its
 /// first artist
 pub fn album_key(title: &str, artist: &str) -> String {
@@ -48,6 +77,7 @@ fn has(prefs: &Value, list: &str, key: &str) -> bool {
 
 /// Whether the app may pick this track for you
 pub fn rec_ok(prefs: &Value, t: &Track) -> bool {
+    if missing(prefs, t) { return false; }
     if !on(prefs) { return true; }
     if has(prefs, "hiddenRecs", &t.key) { return false; }
     let names = std::iter::once(crate::versions::guess_names(t).0).chain(t.artist.split([',', '&']).map(|s| s.trim().to_string()));

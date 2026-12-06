@@ -455,8 +455,8 @@
   body.nofade .cTile.cin, body.nofade .cTile.cout { animation-duration: 0.01s; animation-delay: 0s; }
   @keyframes aWipeIn { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
   @keyframes aWipeOut { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 0 100%); } }
-  /* Vinyl, with the record spinning: the alert's icon spins too */
-  body.vinyl:not(.nospin) #aIcon svg, body.vinyl:not(.nospin) #aIcon img { animation: spin 6s linear infinite; }
+  /* Vinyl, with the record spinning: the alert's own icon spins too; your picture, GIF or video only with Spin Alert Pictures Too on */
+  body.vinyl:not(.nospin) #aIcon > svg, body.vinyl.spinpic:not(.nospin) #aIcon > img, body.vinyl.spinpic:not(.nospin) #aIcon > video { animation: spin 6s linear infinite; }
 
   /* the designs, as for the card */
   body.bar #alert { gap: 0.6rem; padding: 0.4rem 0.6rem; }
@@ -635,7 +635,7 @@
     if (!THEMES.includes(th)) th = "colours";
     let en = ENTERS.includes(anim.enter) ? anim.enter : anim.fade === false ? "none" : "fade";
     const cls = d + " th-" + th + " en-" + en + (rounded ? "" : " sharp") + (align === "right" ? " right" : "") + (en === "none" ? " nofade" : "") +
-      (anim.scroll === false ? " noscroll" : "") + (anim.spin === false ? " nospin" : "");
+      (anim.scroll === false ? " noscroll" : "") + (anim.spin === false ? " nospin" : "") + (anim.spinpic === true ? " spinpic" : "");
     theme = th;
     enter = en;
     upNext = anim.upnext === "always" ? "always" : "soon";

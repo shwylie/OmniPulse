@@ -338,6 +338,8 @@ const FILTER_KEYS: [&str; 3] = ["all", "tracks", "mixes"];
 fn show_tracks(shared: &Shared, page: &str, title: &str, sub: String, mut tracks: Vec<Track>, chips: bool) {
     let mut app = shared.borrow_mut();
     track::apply_fixes(&app.web.prefs, &mut tracks);
+    // (Hide Missing Songs: out of every list)
+    { let prefs = &app.web.prefs; tracks.retain(|t| !hide::missing(prefs, t)); }
     let Some(ui) = app.ui.upgrade() else { return };
     if page == "search" && app.page != "search" { ui.set_shelves(ModelRc::default()); }
     app.page = page.to_string();
@@ -519,16 +521,10 @@ fn open_page_now(shared: &Shared, page: &str) {
         "library" => {
             track_view_show(shared, "library");
             let mut lib = shared.borrow().library.clone();
-            // (Hide Missing Songs: those that couldn't be found anywhere to play, left out)
-            let hide_missing = shared.borrow().web.prefs["libHideMissing"].as_bool() == Some(true);
-            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_lib_hide_missing(hide_missing); }
-            let mut gone = 0;
-            if hide_missing {
-                let missing = missing_keys(&shared.borrow().web.prefs);
-                let before = lib.len();
-                { let prefs = shared.borrow().web.prefs.clone(); lib.retain(|t| !missing.contains(t.key.as_str()) && !hide::no_version(&prefs, t)); }
-                gone = before - lib.len();
-            }
+            // (Hide Missing Songs, in Settings > Library: those that couldn't be found anywhere to play, left out)
+            let before = lib.len();
+            { let prefs = shared.borrow().web.prefs.clone(); if prefs["libHideMissing"].as_bool() == Some(true) { lib.retain(|t| !hide::missing(&prefs, t) && !hide::no_version(&prefs, t)); } }
+            let gone = before - lib.len();
             let sub = format!("Everything you've liked on each platform, plus your music files, in one list. {}.{}", plural(lib.len(), "track", "tracks"),
                 if gone > 0 { format!(" {} hidden because {} couldn't be found anywhere to play.", plural(gone, "missing song", "missing songs"), if gone == 1 { "it" } else { "they" }) } else { String::new() });
             show_tracks(shared, "library", "Library", sub, lib, true);
@@ -3653,15 +3649,6 @@ fn find_link(t: &Track) -> Option<String> {
         track::Src::SoundCloud(_) if !t.link.is_empty() => Some(t.link.clone()),
         _ => None,
     }
-}
-
-/// Every song that couldn't be found to play (for Library's Hide Missing Songs): the long list, and the
-/// Missing Songs list's own (kept before the long one was)
-fn missing_keys(prefs: &serde_json::Value) -> std::collections::HashSet<String> {
-    let links = prefs["songLinks"].as_object();
-    prefs["missingKeys"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from))
-        .chain(prefs["missingSongs"].as_array().into_iter().flatten().filter_map(|x| x["key"].as_str().map(String::from)))
-        .filter(|k| !links.is_some_and(|l| l.contains_key(k))).collect()
 }
 
 /// A song taken off the long list of missing ones (found, given a link, or forgotten: None, all of them)
@@ -7988,7 +7975,27 @@ fn remote_state(a: &App) -> serde_json::Value {
         "chatHighlights": omnipulse_core::docks::hl_count(),
         // (the chatbot's actions, by name: a Chatbot Action key's settings list them)
         "chatbotActions": a.web.prefs["pluginSettings"][BOT]["actions"].as_array().map(|l| l.iter().filter_map(|x| x["name"].as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default(),
+        // (the games' keys that light up: a Chat Games break running, a Bumper Rally race on)
+        "gamesBreak": integrations::SUITE.lock().ok().and_then(|s| s.as_ref().map(|s| s["games"]["brk"] == true)).unwrap_or(false),
+        "rallyRacing": omnipulse_core::widget::rally_racing(),
     })
+}
+
+/// Bumper Rally's pop-out: the race in a window of its own, with buttons to start a race, open the boost window,
+/// stop it, and fill the screen. It shows the same race as the stream (see rally.html)
+fn rally_popout(shared: &Shared) {
+    let prefs = shared.borrow().web.prefs.clone();
+    let port = prefs["widgetPort"].as_u64().unwrap_or(7878);
+    // (its server, if no widget's on yet)
+    if integrations::widget_start(&prefs).is_none() { let mut on = prefs.clone(); if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); } let _ = integrations::widget_start(&on); }
+    if let Err(e) = web_preview("rally-player", "Bumper Rally", &format!("http://127.0.0.1:{port}/rally?player=1"), 1280, 760) { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Couldn't open the race window: {e}").into()); } }
+}
+
+/// Whether a web view's page has something in full screen (the pop-out race's Full Screen)
+fn view_full(view: &wry::WebView) -> bool {
+    use wry::WebViewExtWindows;
+    let mut b = windows::core::BOOL(0);
+    unsafe { view.webview().ContainsFullScreenElement(&mut b).is_ok() && b.as_bool() }
 }
 
 /// A Stream Deck button (through core's remote server); answers with the state once it's settled
@@ -8046,6 +8053,24 @@ fn remote_action(shared: &Shared, id: u64, action: &str) {
                 None => note = Some("Turn the Stream Suite on first."),
             }
         }
+        // (the games' keys: Chat Games, Spin the Wheel and Name That Tune are the chatbot's; what it says back on the
+        // app's status line)
+        "games-break" | "games-round" | "games-end" | "wheel-spin" | "tune-start" => match plugrun::get(BOT) {
+            Some(p) => {
+                let what = match action { "games-break" => "break", "games-round" => "round", "games-end" => "end", "wheel-spin" => "spin", _ => "tune" };
+                let (rt, weak) = (shared.borrow().rt.clone(), shared.borrow().ui.clone());
+                rt.spawn(async move {
+                    let r = p.call("gameDo", vec![serde_json::json!(what)]).await;
+                    let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(match r { Ok(v) => v.as_str().map(String::from).unwrap_or_else(|| "Done.".into()), Err(e) => e }.into()));
+                });
+            }
+            None => note = Some("The chatbot isn't on. Turn it on in Settings > Plugins."),
+        },
+        // (Bumper Rally's: its page, wherever it's open, does them)
+        "rally-start" => omnipulse_core::widget::rally_poke("go"),
+        "rally-boost" => omnipulse_core::widget::rally_poke("boost"),
+        "rally-stop" => omnipulse_core::widget::rally_poke("stop"),
+        "rally-popout" => rally_popout(shared),
         // (a Chatbot Action key: that action run, as the Actions page's Run Now runs it)
         a if a.starts_with("chatbot:") => match plugrun::get(BOT) {
             Some(p) => {
@@ -8206,7 +8231,8 @@ fn song_request(shared: &Shared, reply: ReqReply, q: String, user: String, from_
 /// The servers the web app's settings have on: the widget, the Stream Deck's remote, chat requests
 // ---------- Settings: the switches beyond Look ----------
 // (section, label, note, key, on unless switched off)
-const SET_ROWS: [(&str, &str, &str, &str, bool); 30] = [
+const SET_ROWS: [(&str, &str, &str, &str, bool); 31] = [
+    ("Library", "Hide Missing Songs", "Leaves out songs that couldn't be found on any platform when you tried to play them: from your Library, Rediscover, every other list and autoplay. The list below has them, so you can give one a link.", "libHideMissing", false),
     ("Library", "Sets & Podcasts in the Queue", "Lists and autoplay include anything over 15 minutes. When this is off, they only play when you pick one.", "queueSets", false),
     ("Library", "Autoplay", "Plays similar tracks when the queue runs out.", "autoplay", true),
     ("Library", "Hidden & Not Recommended", "Right-click a track to stop it, its album or its artist from being recommended. When this is off, nothing is left out, but your lists are kept.", "hideOn", true),
@@ -9630,7 +9656,7 @@ fn bot_act(shared: &Shared, act: &str) {
     // (the Webcam Overlay or the HUD frames as they really are, moving: the real page, in a window of its own)
     if let Some(which) = act.strip_prefix("realprev:") {
         let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
-        let (path, title) = match which { "hud" => ("/hud?preview=1", "Game HUD Frames Preview"), "scene" => ("/scene?preview=1", "Scene Preview"), _ => ("/cam/main?preview=1", "Webcam Overlay Preview") };
+        let (path, title) = match which { "hud" => ("/hud?preview=1", "Game HUD Frames Preview"), "games" => ("/games/full?window=1", "Chat Games"), "scene" => ("/scene?preview=1", "Scene Preview"), _ => ("/cam/main?preview=1", "Webcam Overlay Preview") };
         if let Err(e) = web_preview(&format!("real-{which}"), title, &format!("http://127.0.0.1:{port}{path}"), 1120, 630) { say(&e); }
         return;
     }
@@ -9942,7 +9968,7 @@ fn panel_open(shared: &Shared, name: &str) {
         let output = panels::output_of(name).map(|(k, _)| k.to_string());
         let name = output.as_deref().unwrap_or(name);
         let cat = match name {
-            "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" => "Streaming",
+            "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" => "Streaming",
             n if n.starts_with("social:") => "Streaming",
             "youtube" => "Integrations",
             n if n.starts_with("alert:") => "Streaming",
@@ -9952,7 +9978,7 @@ fn panel_open(shared: &Shared, name: &str) {
             _ => "Library",
         };
         let mut path = vec![("Settings".to_string(), "root".to_string()), (cat.to_string(), format!("cat:{cat}"))];
-        let widgety = matches!(name, "widget" | "lyricsw" | "alerts" | "alertlist" | "requests" | "replies" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat") || name.starts_with("alert:") || name.starts_with("social:");
+        let widgety = matches!(name, "widget" | "lyricsw" | "alerts" | "alertlist" | "requests" | "replies" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally") || name.starts_with("alert:") || name.starts_with("social:");
         if widgety && plugin_on(&shared.borrow().web.prefs, botpage::BOT) {
             if let Some(m) = bot_manifest() { path.push((place_label(&m), format!("plugin:{}", botpage::BOT))); }
             let which = BOT_WIDGETS.with(|w| w.borrow().clone());
@@ -10127,7 +10153,7 @@ fn fonts_ready() {
 fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde_json::Value>) {
     // (a dock's page: its preview given the settings as they are now. They're left with it when the page is
     // closed: only a preview asks for them, and the next page opened gives its own)
-    if let Some(page) = docksets::page_of(name).filter(|_| docksets::is_dock(name)) {
+    if let Some(page) = docksets::page_of(name).filter(|_| docksets::live_preview(name)) {
         let all = docksets::saved(&shared.borrow().web.prefs, name, vals);
         omnipulse_core::docks::page_preview_set(Some((page.to_string(), all[page].clone())));
     }
@@ -10179,7 +10205,7 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
     if let Some(ui) = shared.borrow().ui.upgrade() {
         ui.set_pf_fields(ModelRc::from(Rc::new(VecModel::from(rows))));
         // (the Lyrics Widget's page: a preview of its look, as it's set)
-        ui.set_pf_preview(if name == "lyricsw" { "lyrics".into() } else if name == "socials" { "socials".into() } else if name == "multichat" { "multichat".into() } else if name == "alerts" || name.starts_with("alert:") { "alerts".into() } else if name == "widget" { "widget".into() } else if docksets::is_dock(name) { name.into() } else { "".into() });
+        ui.set_pf_preview(if name == "lyricsw" { "lyrics".into() } else if name == "socials" { "socials".into() } else if name == "multichat" { "multichat".into() } else if name == "rally" { "rally".into() } else if name == "alerts" || name.starts_with("alert:") { "alerts".into() } else if name == "widget" { "widget".into() } else if docksets::is_dock(name) { name.into() } else { "".into() });
         if name == "lyricsw" { ui.set_pf_lyrics(lyrics_look(vals)); }
         if name == "socials" { social_preview(&ui, &shared.borrow().web.prefs, vals); }
         if name == "multichat" { chat_preview(&ui, vals); }
@@ -10489,6 +10515,28 @@ fn panel_press(shared: &Shared, key: &str) {
         return;
     }
     if key == "alSlImport" { return sl_import_ask(shared); }
+    // (Bumper Rally: a race started, or its boost window opened, now; on stream and in the preview)
+    if key == "rallyGo" || key == "rallyBoost" || key == "rallyStop" {
+        omnipulse_core::widget::rally_poke(match key { "rallyGo" => "go", "rallyBoost" => "boost", _ => "stop" });
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(match key { "rallyGo" => "The lobby is open. Chat can join now.", "rallyBoost" => "Boost window opened, if a race is on.", _ => "The race is stopped, if one was on." }.into()); }
+        return;
+    }
+    if key == "rallyPop" { return rally_popout(shared); }
+    // (its racers: a picture of yours added, copied into the widgets' own folder; or all of them taken away)
+    if key == "rallyPic" || key == "rallyPicsClear" {
+        let mut vals = PF_EDIT.with(|e| e.borrow().as_ref().map(|x| x.1.clone())).unwrap_or_default();
+        let mut list: Vec<String> = vals.get("pics").and_then(|v| v.as_str()).unwrap_or("").split('|').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        if key == "rallyPicsClear" { list.clear(); } else {
+            let Some(p) = ask_path(rfd::FileDialog::new().set_title("A picture to race").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"]), Ask::Open, { let s = shared.clone(); move || panel_press(&s, "rallyPic") }) else { return };
+            match omnipulse_core::widget::overlay_media(&p.to_string_lossy(), false) {
+                Ok(url) => { if !list.contains(&url) { list.push(url); } }
+                Err(e) => { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(e.into()); } return; }
+            }
+        }
+        vals.insert("pics".into(), serde_json::json!(list.join("|")));
+        PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { *v = vals; });
+        return pf_paint(shared);
+    }
     if key == "ytHelpersSetup" { return helpers_act(shared, "setup"); }
     // (the Stream Deck plugin: given to Stream Deck to install, as it asks)
     if key == "sdInstall" {
@@ -11044,6 +11092,8 @@ fn live_path(ui: &AppWindow) -> Option<String> {
         "dockinfo" => "/dock/info?preview=1".to_string(),
         "dockstats" => "/dock/stats?preview=1".to_string(),
         "dockcombined" => "/dock/combined?preview=1".to_string(),
+        // (Bumper Rally: races of made-up viewers on a loop, as the page has it now, saved or not)
+        "rally" => "/rally?preview=1".to_string(),
         // (with no platforms added, the drawing's sample ones: the real one would be empty)
         "socials" if !ui.get_pf_social().sample => format!("/socials?{q}"),
         // (its look is in its address, as an OBS source's is: the page's settings put there)
@@ -11102,7 +11152,9 @@ fn live_widget(shared: &Shared) {
     // as they'll be there; its picture is shrunk to the spot, which has that shape)
     // (the Multichat Overlay's: at least 720 wide, the spot's shape, so a narrow window shows it shrunk as a
     // stream does, not its lines wrapped into a column and cut off at the top)
+    // (Bumper Rally's: the size its source has on stream, 1920 by 1080, so the race looks as it will there)
     let (vw, vh) = if ui.get_pf_preview() == "lyrics" { (1280.0, 400.0) }
+        else if ui.get_pf_preview() == "rally" { (1920.0, 1080.0) }
         else if ui.get_pf_preview() == "multichat" { let k = (720.0 / w as f64).max(1.0); (w as f64 * k, h as f64 * k) }
         else { (w as f64, h as f64) };
     let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(-vw - 400.0, 0.0).into(), size: wry::dpi::LogicalSize::new(vw, vh).into() };
@@ -12182,6 +12234,13 @@ fn set_toggle(shared: &Shared, key: &str) {
                 jam_paint(shared);
             }
             if key == "hideOn" { hide_applied(shared); }
+            // (Hide Missing Songs: the page open drawn again with them left out, or back in)
+            if key == "libHideMissing" {
+                hide_applied(shared);
+                let page = shared.borrow().page.clone();
+                if matches!(page.as_str(), "library" | "rediscover" | "favourites" | "sets") { open_page(shared, &page); }
+                else { let mut a = shared.borrow_mut(); let prefs = a.web.prefs.clone(); a.page_all.retain(|t| !hide::missing(&prefs, t)); apply_filter(&mut a); }
+            }
             // Chromecast off while casting: the cast ends, and the sound comes back here
             if key == "castOn" && !on && casting().is_some() {
                 omnipulse_core::cast::stop();
@@ -15381,6 +15440,8 @@ fn web_preview(key: &str, title: &str, url: &str, w: u32, h: u32) -> Result<(), 
             let rect = wry::Rect { position: wry::dpi::PhysicalPosition::new(0, 0).into(), size: wry::dpi::PhysicalSize::new(size.width, size.height).into() };
             if let Some(v) = view {
                 let _ = v.set_bounds(rect);
+                // (the pop-out race's Full Screen: its window fills the screen while the page asks for it)
+                if key2 == "rally-player" || key2 == "real-games" { let full = view_full(v); if full != win.window().is_fullscreen() { win.window().set_fullscreen(full); } }
                 // (Twitch's sign-in done: it lands on Twitch's front page. The window closes itself)
                 if key2 == "player-twitch" && v.url().is_ok_and(|u| twitch_front(&u)) {
                     let _ = p[at].1.hide();
@@ -17411,11 +17472,6 @@ fn main() -> Result<(), slint::PlatformError> {
         if page == "library" || page == "rediscover" { open_page(&s, &page); }
     });
     let s = shared.clone();
-    ui.on_lib_hide_missing_changed(move |on| {
-        pref_put(&s, "libHideMissing", serde_json::json!(on));
-        open_page(&s, "library");
-    });
-    let s = shared.clone();
     ui.on_sets_liked_changed(move |on| {
         if let Some(o) = s.borrow_mut().web.prefs.as_object_mut() { o.insert("setsLiked".into(), serde_json::json!(on)); }
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref("setsLiked", serde_json::json!(on)); }
@@ -19073,7 +19129,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 w if w.starts_with("flowpick:") => ui.invoke_flow_pick(w[9..].parse().unwrap_or(0)),
                 // (Library or Rediscover: List or Tiles)
                 w if w.starts_with("trackview:") => { ui.set_track_view(w[10..].into()); ui.invoke_track_view_set(w[10..].into()); }
-                // (Library: its first N songs marked missing, then Hide Missing Songs clicked)
+                // (Library: its first N songs marked missing, then Hide Missing Songs switched)
                 w if w.starts_with("libmissing:") => {
                     if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
                         let n: usize = w[11..].parse().unwrap_or(1);
@@ -19081,7 +19137,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         println!("selftest: library {} songs, {} marked missing", sh.borrow().library.len(), keys.len());
                         pref_put(&sh, "missingKeys", serde_json::json!(keys));
                     }
-                    ui.invoke_lib_hide_missing_changed(!ui.get_lib_hide_missing());
+                    ui.invoke_set_toggle("libHideMissing".into());
                 }
                 // (an action's random list: flowlist:<which>:<what>:<value>, "|" for a new line)
                 w if w.starts_with("flowlist:") => {

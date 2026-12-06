@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 /// A widget's look: what each of its outputs can have of its own (the rest, its address and port, are the first's)
 pub fn look_keys(kind: &str) -> Vec<&'static str> {
     match kind {
-        "widget" => vec!["widgetDesign", "widgetTheme", "widgetBg", "widgetAlign", "widgetRounded", "widgetText", "wEnter", "wFade", "wScroll", "wSpin", "wUpNext", "wRequester", "wColor", "widgetOwnCol", "widgetCol1", "widgetCol2"],
+        "widget" => vec!["widgetDesign", "widgetTheme", "widgetBg", "widgetAlign", "widgetRounded", "widgetText", "wEnter", "wFade", "wScroll", "wSpin", "wSpinPic", "wUpNext", "wRequester", "wColor", "widgetOwnCol", "widgetCol1", "widgetCol2"],
         "lyricsw" => keys("lyricsw").into_iter().map(|(k, _)| k).collect(),
         _ => Vec::new(),
     }
@@ -97,7 +97,7 @@ fn keys(name: &str) -> Vec<(&'static str, Value)> {
         "smart" => vec![("shareRatings", json!(true)), ("smartBlend", json!(true)), ("smartKeys", json!(true)), ("smartMax", json!(10)), ("smartTape", json!(false)), ("smartRoll", json!(false)), ("smartVoices", json!(true))],
         "requests" => vec![("reqBot", json!("streamerbot")), ("reqRadioEdit", json!(false)), ("reqNoAi", json!(false)), ("reqLimits", json!(true)), ("reqMax", json!(10)), ("reqPerUser", json!(2)), ("reqPort", json!(7879)), ("botRemote", json!(false))],
         "socials" => vec![("socialStyle", json!("card")), ("socialAlign", json!("left")), ("socialSecs", json!(8)), ("socialAll", json!(false)), ("socialRounded", json!(true)), ("socialColoured", json!(false)), ("socialMotion", json!("rise"))],
-        "widget" => vec![("widgetPort", json!(7878)), ("widgetDesign", json!("card")), ("widgetTheme", json!("colours")), ("widgetBg", json!("theme")), ("wEnter", json!("fade")), ("widgetAlign", json!("left")), ("widgetRounded", json!(true)), ("widgetText", json!(1)), ("wFade", json!(true)), ("wScroll", json!(true)), ("wSpin", json!(true)), ("wUpNext", json!("soon")), ("wRequester", json!(true)), ("wColor", json!(1.2)), ("alertInWidget", json!(false)), ("widgetOwnCol", json!(false)), ("widgetCol1", json!("#8e9bff")), ("widgetCol2", json!("#b48eff"))],
+        "widget" => vec![("widgetPort", json!(7878)), ("widgetDesign", json!("card")), ("widgetTheme", json!("colours")), ("widgetBg", json!("theme")), ("wEnter", json!("fade")), ("widgetAlign", json!("left")), ("widgetRounded", json!(true)), ("widgetText", json!(1)), ("wFade", json!(true)), ("wScroll", json!(true)), ("wSpin", json!(true)), ("wSpinPic", json!(false)), ("wUpNext", json!("soon")), ("wRequester", json!(true)), ("wColor", json!(1.2)), ("alertInWidget", json!(false)), ("widgetOwnCol", json!(false)), ("widgetCol1", json!("#8e9bff")), ("widgetCol2", json!("#b48eff"))],
         "report" => vec![("reportKind", json!("bug")), ("reportTitle", json!("")), ("reportText", json!("")), ("reportContact", json!("")), ("reportInfo", json!(true))],
         "alerts" => vec![("alertsOn", json!(false)), ("alertInWidget", json!(false)), ("alertGif", json!("")), ("alertTheme", json!("widget")), ("alertBot", json!("streamerbot")), ("sbHost", json!("127.0.0.1:8080")), ("sbOn", json!(true)), ("alertTrans", json!("seamless")), ("alertCSize", json!("medium")), ("alertCDir", json!("diag")), ("alertCAngle", json!(0)), ("alertAnim", json!("slide")), ("alertOwnCol", json!(false)), ("alertCol1", json!("#8e9bff")), ("alertCol2", json!("#b38cff")), ("alertDir", json!("115deg")), ("alertIcon", json!(1)), ("alertSecs", json!(5)), ("alertVol", json!(0.8)), ("botRemote", json!(false))],
         "remote" => vec![("remotePort", json!(7880))],
@@ -105,7 +105,7 @@ fn keys(name: &str) -> Vec<(&'static str, Value)> {
         "hidden" => vec![],
         "plugins" => vec![("plugSource", json!(""))],
         "playfrom" => vec![],
-        "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" => vec![],
+        "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" => vec![],
         _ => vec![("recentWindow", json!("week"))],
     }
 }
@@ -424,6 +424,7 @@ pub fn about(name: &str) -> Option<&'static str> {
         "lyricsw" => "Shows the playing song's lyrics on stream, karaoke style. The line being sung lights up, with the next lines below it.",
         "socials" => "Your handles on other platforms, shown on stream one at a time or all together.",
         "multichat" => "Your Twitch and Kick chat together on your stream.",
+        "rally" => "A race chat plays: viewers type a command to join, then race as bumper cars (or your own pictures) round a track that moves to your music.",
         "alerts" => "Follows, subs, bits, raids and more, shown on stream as they happen.",
         "dockchat" => "Twitch and Kick chat beside your stream, with delete, time-out and ban on every message, and a box to chat back. The Moderation Dock's settings are here too.",
         "dockfeed" => "Follows, subs, bits, raids, rewards and the rest as they happen. Click one to replay its alert.",
@@ -631,7 +632,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 sel("wEnter", "New Song", "How the next song's name comes in.", &[(json!("fade"), "Fade"), (json!("slide"), "Slide In"), (json!("pop"), "Pop"), (json!("flicker"), "Flicker"), (json!("none"), "None")]),
                 tog("wScroll", "Scroll Long Text", "Long names slide along so you can read all of them."),
             ]);
-            if s("widgetDesign", "card") == "vinyl" { f.push(tog("wSpin", "Spin the Record", "")); }
+            if s("widgetDesign", "card") == "vinyl" { f.push(tog("wSpin", "Spin the Record", "")); f.push(tog("wSpinPic", "Spin Alert Pictures Too", "Turn this on and an alert's picture, GIF or video spins with the record. Off, it stays still.")); }
             if s("widgetDesign", "card") == "nownext" { f.push(sel("wUpNext", "The Next Song", "Near the End opens it out about 30 seconds before this song ends, to say what's coming.", &[(json!("soon"), "Near the End"), (json!("always"), "Always")])); }
             f.extend([
                 note("What It Shows"),

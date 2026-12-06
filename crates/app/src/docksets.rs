@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 /// A panel's page: dockchat, dockfeed, dockviewers, dockinfo, dockstats, multichat
 pub fn page_of(panel: &str) -> Option<&'static str> {
-    Some(match panel { "dockchat" => "chat", "dockfeed" => "activity", "dockviewers" => "viewers", "dockinfo" => "info", "dockstats" => "stats", "dockcombined" => "combined", "multichat" => "multichat", _ => return None })
+    Some(match panel { "dockchat" => "chat", "dockfeed" => "activity", "dockviewers" => "viewers", "dockinfo" => "info", "dockstats" => "stats", "dockcombined" => "combined", "multichat" => "multichat", "rally" => "rally", _ => return None })
 }
 
 /// The Combined Dock's docks, in the order their tabs are in: (its key, its name)
@@ -24,8 +24,11 @@ pub fn combined_preset(two: bool) -> Vec<(&'static str, &'static str)> {
 }
 
 pub fn title(panel: &str) -> &'static str {
-    match panel { "dockchat" => "Chat Dock", "dockfeed" => "Activity Feed", "dockviewers" => "Viewer List", "dockinfo" => "Stream Info", "dockstats" => "Session Stats", "dockcombined" => "Combined Dock", _ => "Multichat Overlay" }
+    match panel { "dockchat" => "Chat Dock", "dockfeed" => "Activity Feed", "dockviewers" => "Viewer List", "dockinfo" => "Stream Info", "dockstats" => "Session Stats", "dockcombined" => "Combined Dock", "rally" => "Bumper Rally", _ => "Multichat Overlay" }
 }
+
+/// Whether a panel's preview is its real page, given the settings as they're changed (a dock's, Bumper Rally's)
+pub fn live_preview(panel: &str) -> bool { is_dock(panel) || panel == "rally" }
 
 /// Whether a panel is a dock with a preview of the real thing on its page
 pub fn is_dock(panel: &str) -> bool { matches!(panel, "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined") }
@@ -44,6 +47,11 @@ fn defaults(page: &str) -> Map<String, Value> {
         // "off" nowhere; and what's changed in the dock itself: the parts' sizes, the folded, the tabs in front)
         "combined" => json!({ "chat": "1a", "activity": "2a", "info": "2c", "viewers": "1c", "stats": "2c", "mod": "1c", "counts": true, "size": {}, "folded": [], "front": [], "follow": true, "look": "app", "accent": "app", "font": "app" }),
         "activity" => json!({ "hidden": ["firstwords"], "newest": true, "space": "tight", "platform": true, "msg": true, "cmds": false, "size": "13", "from": "all", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
+        // (Bumper Rally, the race game: as rally.html's DEFAULTS)
+        "rally" => json!({ "theme": "neon", "veh": "auto", "pics": "", "sit": "stand", "size": "m", "hue": true, "ring": true, "vis": "both", "colours": true, "flair": true,
+            "laps": "3", "max": "24", "lobby": "30", "join": "!join", "startCmd": "!race", "auto": "0", "boostOn": true, "boostCmd": "!boost", "boostLen": "10", "boostWhen": "0.43",
+            "bubbles": true, "say": true, "prize": "0",
+            "visRoad": "plain", "visAround": "none", "visColour": "theme", "visStrength": "normal", "backdrop": "theme", "bgc": "#07061a", "hud": "m", "board": "left", "lapShow": true, "camShow": true, "camera": "director", "between": "hide", "vignette": true }),
         _ => json!({ "from": "all", "cmds": false, "bot": true, "badges": true, "marks": true, "style": "plain", "size": 20, "bg": "0", "shadow": true, "dir": "bottom", "align": "left", "flow": "stack", "out": "fade", "speed": "normal", "rcol": "sunset", "ricon": "chat", "rdots": true, "rglow": false, "rshine": false, "fade": 0, "max": 30, "bttv": true, "ffz": true, "stv": true, "name": "beside", "anim": "rise", "events": false, "pronouns": false, "first": true }),
     };
     let mut m = v.as_object().cloned().unwrap_or_default();
@@ -114,7 +122,8 @@ pub fn saved(prefs: &Value, panel: &str, vals: &Map<String, Value>) -> Value {
 pub fn from_page(prefs: &Value, page: &str, opt: &Value) -> Value {
     let mut all = prefs["dockSet"].as_object().cloned().unwrap_or_default();
     let base = page.trim_end_matches(|c: char| c.is_ascii_digit());
-    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") && page != "combined" { return Value::Object(all); }
+    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") && page != "combined" && page != "rally" { return Value::Object(all); }
+    let base = if page == "rally" { page } else { base };
     let base = if page == "combined" { page } else { base };
     let mut m = defaults(base);
     if let Some(o) = prefs["dockSet"][page].as_object() { for (k, v) in o { if m.contains_key(k) { m.insert(k.clone(), v.clone()); } } }
@@ -148,6 +157,84 @@ fn note(t: &str) -> Value { json!({ "key": "", "label": t, "note": "", "type": "
 fn info(label: &str, value: &str, n: &str) -> Value { json!({ "key": "", "label": label, "note": n, "type": "info", "value": value, "copy": value }) }
 fn sel(key: &str, label: &str, n: &str, opts: &[(Value, &str)]) -> Value {
     json!({ "key": key, "label": label, "note": n, "type": "select", "options": opts.iter().map(|o| o.0.clone()).collect::<Vec<_>>(), "labels": opts.iter().map(|o| o.1).collect::<Vec<_>>() })
+}
+
+/// Bumper Rally's page: where it goes, starting a race, the track, what they race in, the viewers, the race,
+/// the boost window and the winner
+fn rally_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
+    let s = |k: &str| vals.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let pics = s("pics").split('|').filter(|p| !p.trim().is_empty()).count();
+    let veh = s("veh");
+    let theme = s("theme");
+    // (pictures race: a sample, your own, or the Grill's patties)
+    let pictures = matches!(veh.as_str(), "duck" | "potato" | "patty" | "own") || (veh == "auto" && theme == "grill");
+    let patties = veh == "patty" || (veh == "auto" && theme == "grill");
+    let mut f = vec![
+        note("In Your Streaming Software"),
+        info("Address", &format!("{base}/rally"), "Add it as a Browser source, 1920 wide and 1080 high. It shows nothing between races, so you can leave it in your scene."),
+        note("Starting a Race"),
+        press("rallyGo", "Start a Race", "Start a Race", "Opens the lobby now. Chat types the join command to race. The preview starts one too."),
+        press("rallyPop", "Pop-Out Race Window", "Pop Out", "The race in a window of its own, with buttons to start a race, open the boost window and stop the race. Click Full Screen in it to fill your screen. It shows the same race as your stream."),
+        press("rallyStop", "Stop the Race", "Stop", "Ends the race now, with no winner."),
+        typed("startCmd", "Start Command", "You and your moderators can type this in chat to start a race, like !race."),
+        sel("auto", "Start One by Itself", "A new race this long after the last one ends.", &[(json!("0"), "Off"), (json!("10"), "Every 10 Minutes"), (json!("15"), "Every 15 Minutes"), (json!("20"), "Every 20 Minutes"), (json!("30"), "Every 30 Minutes"), (json!("60"), "Every Hour")]),
+        note("The Track"),
+        sel("theme", "Theme", "", &[(json!("neon"), "Neon Night"), (json!("funfair"), "Funfair"), (json!("desert"), "Desert Dusk"), (json!("snow"), "Snow Cup"), (json!("grill"), "Grill")]),
+        note("Visualiser"),
+        sel("vis", "Lights", "The track moves to the song OmniPulse is playing. On the Walls: the barriers rise with the music. On the Kerbs: the kerb lights chase the beat.", &[(json!("off"), "Off"), (json!("walls"), "On the Walls"), (json!("kerbs"), "On the Kerbs"), (json!("both"), "Walls and Kerbs")]),
+        sel("visRoad", "The Road", "Lit Road: light washes along the road with the music. Spectrum Road: the track itself is the visualiser, the music flowing round it from the start line. Wave Road: the track's edges ripple with it.", &[(json!("plain"), "Plain"), (json!("lit"), "Lit Road"), (json!("bars"), "Spectrum Road"), (json!("wave"), "Wave Road")]),
+        sel("visAround", "Around the Track", "Equaliser Towers stand in a ring round the track. Rings spread across the ground on each beat.", &[(json!("none"), "Nothing"), (json!("towers"), "Equaliser Towers"), (json!("rings"), "Rings on the Beat"), (json!("both"), "Towers and Rings")]),
+        sel("visColour", "Colours", "For the road, the towers and the rings.", &[(json!("theme"), "The Track's Own"), (json!("rainbow"), "Rainbow")]),
+        sel("visStrength", "Strength", "How much it moves.", &[(json!("subtle"), "Subtle"), (json!("normal"), "Normal"), (json!("wild"), "Wild")]),
+        note("What They Race In"),
+        sel("veh", "Racers", "The Track's Own is bumper cars, and patties on the Grill. Your Own Pictures lets you race your brand: ducks, potatoes, anything.", &[(json!("auto"), "The Track's Own"), (json!("bumper"), "Bumper Cars"), (json!("duck"), "Ducks"), (json!("potato"), "Potatoes"), (json!("patty"), "Patties"), (json!("own"), "Your Own Pictures")]),
+    ];
+    if veh == "own" {
+        let have = match pics { 0 => "You haven't added one yet.".to_string(), 1 => "You have 1.".to_string(), n => format!("You have {n}.") };
+        f.push(press("rallyPic", "Add a Picture", "Add a Picture", &format!("PNG, JPG, GIF or WebP. A see-through background looks best. Add as many as you like: each racer gets one of them. {have}")));
+        if pics > 0 { f.push(press("rallyPicsClear", "Your Pictures", "Remove All", "Takes all your pictures away.")); }
+    }
+    if patties { f.push(note("Patties lie flat on the grill and cook as they race, from raw to well done.")); }
+    if pictures {
+        if !patties { f.push(sel("sit", "How It Sits", "Standing Up works with any picture. Lying Flat is for pictures drawn from above: they turn with the road.", &[(json!("stand"), "Standing Up"), (json!("flat"), "Lying Flat")])); }
+        f.push(sel("size", "Size", "", &[(json!("s"), "Small"), (json!("m"), "Medium"), (json!("l"), "Large")]));
+        f.push(tog("hue", "Colour Per Racer", "One picture is enough: each racer's copy is turned to their own colour. Whites, greys and blacks stay as they are."));
+        f.push(tog("ring", "Colour Ring", "A ring in each racer's colour under them, so racers with the same picture can be told apart."));
+    }
+    f.extend([
+        note("On Your Screen"),
+        sel("backdrop", "Backdrop", "See-Through shows the track alone, over your stream.", &[(json!("theme"), "The Track's Own Ground"), (json!("colour"), "A Colour"), (json!("clear"), "See-Through")]),
+    ]);
+    if s("backdrop") == "colour" { f.push(color("bgc", "Backdrop Colour", "")); }
+    f.extend([
+        sel("between", "Between Races", "Hidden leaves nothing on your stream between races. The Track shows it, with the time to the next race if Start One by Itself is on.", &[(json!("hide"), "Hidden"), (json!("track"), "The Track")]),
+        sel("camera", "Camera", "The Director cuts between the leader, the closest battles, the pack and wide shots.", &[(json!("director"), "The Director"), (json!("wide"), "Wide Only"), (json!("leader"), "Follow the Leader")]),
+        sel("hud", "Text Size", "The standings, lap count, banners and chat bubbles.", &[(json!("s"), "Small"), (json!("m"), "Normal"), (json!("l"), "Large")]),
+        sel("board", "Standings", "", &[(json!("left"), "On the Left"), (json!("right"), "On the Right"), (json!("off"), "Hidden")]),
+        tog("lapShow", "Lap Count", "The lap count at the top."),
+        tog("camShow", "Camera Name", "The shot's name in the corner, like LEADER CAM."),
+        tog("vignette", "Darker Edges", "A soft shadow round the edges of the screen."),
+        note("Viewers"),
+        tog("colours", "Chat Colours", "Each racer is in their chat colour. Off, each gets a colour of its own."),
+        tog("flair", "Badges and Trails", "Moderator, VIP, subscriber and giver badges by their names. Subscribers leave sparkles. Viewers who gave a tip, bits or Kicks this stream leave coins."),
+        tog("bubbles", "Chat on Screen", "Joins and boosts show as chat bubbles in the corner."),
+        note("The Race"),
+        sel("laps", "Laps", "", &[(json!("1"), "1 Lap"), (json!("2"), "2 Laps"), (json!("3"), "3 Laps"), (json!("4"), "4 Laps"), (json!("5"), "5 Laps")]),
+        sel("max", "Most Racers", "Once it's full, more joins are left out.", &[(json!("8"), "8"), (json!("16"), "16"), (json!("24"), "24"), (json!("32"), "32"), (json!("48"), "48")]),
+        sel("lobby", "Lobby", "How long chat has to join before the countdown.", &[(json!("15"), "15 Seconds"), (json!("30"), "30 Seconds"), (json!("45"), "45 Seconds"), (json!("60"), "1 Minute"), (json!("90"), "1.5 Minutes"), (json!("120"), "2 Minutes")]),
+        typed("join", "Join Command", "What chat types to race, like !join."),
+        note("Boost Window"),
+        tog("boostOn", "Boost Window", "Once a race, for a short time, racers who type the boost command get a burst of speed, once each. Outside the window it does nothing."),
+        typed("boostCmd", "Boost Command", "Like !boost."),
+        sel("boostLen", "How Long It's Open", "", &[(json!("5"), "5 Seconds"), (json!("10"), "10 Seconds"), (json!("15"), "15 Seconds"), (json!("20"), "20 Seconds")]),
+        sel("boostWhen", "When It Opens", "", &[(json!("0.2"), "Early in the Race"), (json!("0.43"), "Around the Middle"), (json!("0.7"), "Near the End"), (json!("random"), "A Random Time")]),
+        press("rallyBoost", "Open It Now", "Open It Now", "During a race, opens the boost window now, even if it's already been open."),
+        note("When Someone Wins"),
+        tog("say", "Say It in Chat", "The bot says when the lobby opens, when the boost window opens and who won. The chatbot needs to be on."),
+        sel("prize", "Points for the Winner", "Your chat's points, if you've turned them on in the chatbot.", &[(json!("0"), "None"), (json!("10"), "10"), (json!("25"), "25"), (json!("50"), "50"), (json!("100"), "100"), (json!("250"), "250")]),
+        info("Your Own Actions", "A Chat Game Won", "To do more for the winner (an alert, a sound, a shoutout), add an action in the chatbot with this trigger. Its message is Bumper Rally."),
+    ]);
+    f
 }
 
 /// A dock's design, the Chat Dock's five and Cards: how it's drawn, in the colours chosen
@@ -341,6 +428,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             let _ = vals;
             f
         }
+        "rally" => rally_fields(vals, &base),
         _ => {
             let plain = vals.get("style").and_then(|v| v.as_str()).unwrap_or("plain") == "plain";
             let mut f = vec![
@@ -499,6 +587,22 @@ mod tests {
         let c = &all["chat"];
         assert_eq!((c["size"].as_str(), c["prio"].as_str(), c["fold"].as_bool()), (Some("17"), Some("ann, bob"), Some(false)));
         assert_eq!((c["hlSound"].as_bool(), c["hlDevice"].as_str(), c["hlKey"].as_str()), (Some(true), Some("Headphones"), Some("Ctrl+Alt+D")));
+    }
+
+    #[test]
+    fn bumper_rallys_settings_are_its_pages_own() {
+        // (the same keys as rally.html's DEFAULTS, so what's set in the app is what the race reads)
+        let page = include_str!("../../core/widget/rally.html");
+        let line = page.lines().skip_while(|l| !l.starts_with("const DEFAULTS")).take(4).collect::<String>();
+        let rx = regex::Regex::new(r#"(\w+): "#).unwrap();
+        let keys: Vec<String> = rx.captures_iter(&line).map(|c| c[1].to_string()).collect();
+        let d = defaults("rally");
+        assert!(keys.len() > 20, "{line}");
+        for k in &keys { assert!(d.contains_key(k), "{k} missing"); }
+        assert_eq!(keys.len(), d.len());
+        let all = from_page(&json!({}), "rally", &json!({ "theme": "grill", "nonsense": 1 }));
+        assert_eq!(all["rally"]["theme"], json!("grill"));
+        assert!(all["rally"].get("nonsense").is_none());
     }
 
     #[test]
