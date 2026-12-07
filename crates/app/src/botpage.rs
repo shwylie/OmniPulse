@@ -154,6 +154,15 @@ mod live_tests {
         assert_eq!(actions[1]["trigger"]["command"], "!spin");
         // (each of the five has a template of its own to be made from)
         for (kind, name, _) in PGAMES { let mut a = Vec::new(); pgame_switch(&mut a, kind, true); assert_eq!(a.len(), 1, "{name}"); assert_eq!(pgames_on(&a), vec![*name]); }
+        // (set up before it's ever switched on: its action made, still off; on later, that same one)
+        let mut a = Vec::new();
+        pgame_set(&mut a, "duel", "command", "!fight");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0]["on"], false);
+        assert!(pgames_on(&a).is_empty());
+        pgame_switch(&mut a, "duel", true);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0]["trigger"]["command"], "!fight");
     }
     #[test]
     fn quick_answers_start_with_two_and_are_added_changed_and_taken_away() {
@@ -229,7 +238,7 @@ pub const GAME_RULES: [(&str, &str, &str); 15] = [
     ("pinball", "Chat Pinball", "Every message flips a flipper, left or right. Type !nudge to shake the table, but not too often. Everyone who plays shares the score."),
     ("rally", "Bumper Rally", "Type the join command on screen to race. When the boost window opens, type the boost command. First over the line wins."),
     ("plunge", "Plunge It!", "Chat is the plunger. Every 5 seconds it plunges, as hard as chat is busy. The screen says how hard the next plunge should be: GENTLE (only a few messages), STEADY (chat like normal) or HARD (spam it). Too hard when it wants gentle and it splashes. Three splashes floods it. Clear the clog in time and everyone who plunged wins."),
-    ("pancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides, and it goes back on top. Luck decides each pull: a clean one hardly moves the stack, a wobbly one slides it a lot. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins."),
+    ("pancake", "Pancake Tower", "Type join to play. Players take turns: a pancake swings over the stack on a pan, and you type drop to let it go. The pan swings wider the taller the stack gets, and luck decides how each one lands. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Whoever tumbles the tower gets nothing, and everyone else shares the winnings."),
 ];
 
 /// A game's own page (Suite > Games > its name): its switch, and everything that's its alone. What's shared by
@@ -243,22 +252,22 @@ fn game_sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         let actions = pgames_actions();
         let at = pgame_at(&actions, kind);
         let live = at.is_some_and(|i| actions[i]["on"].as_bool() != Some(false));
-        v.push(f("toggle", &format!("pg_{kind}"), name, &format!("{note} Switched on, it makes its own action, with its command."), if live { "true" } else { "false" }, ""));
+        v.push(f("toggle", &format!("pg_{kind}"), name, &format!("{note} It runs as an action of its own, with its command. You can set it up before you switch it on."), if live { "true" } else { "false" }, ""));
         if !on(cur, "pointsOn", false) { v.push(f("status", "", "It needs Points and Ranks switched on (Suite > Points and Ranks).", "", "warn", "")); }
-        if let (Some(i), true) = (at, live) {
-            v.push(f("text", &format!("pgc_{kind}"), "Command", "", actions[i]["trigger"]["command"].as_str().unwrap_or(""), ""));
-            let step = actions[i]["steps"].as_array().and_then(|st| st.iter().find(|x| x["type"] == *kind)).cloned().unwrap_or(Value::Null);
-            for fl in crate::flows::kind_of(crate::flows::STEPS, kind).map(|k| k.fields).unwrap_or(&[]).iter().filter(|fl| fl.kind == "number") {
-                let val = match &step[fl.key] {
-                    Value::Number(x) => num_text(x),
-                    Value::String(x) => x.clone(),
-                    _ => String::new(),
-                };
-                v.push(f("number", &format!("pgf_{kind}_{}", fl.key), fl.label, fl.note, &val, fl.default));
-            }
-        } else {
-            v.push(f("note", "", "Switch it on to set its command and amounts.", "", "", ""));
+        // (set whether it's on or off: with no action yet, its template's own, and a change makes the action,
+        // switched off)
+        let action = at.map(|i| actions[i].clone()).or_else(|| pgame_template(kind)).unwrap_or(Value::Null);
+        v.push(f("text", &format!("pgc_{kind}"), "Command", "", action["trigger"]["command"].as_str().unwrap_or(""), ""));
+        let step = action["steps"].as_array().and_then(|st| st.iter().find(|x| x["type"] == *kind)).cloned().unwrap_or(Value::Null);
+        for fl in crate::flows::kind_of(crate::flows::STEPS, kind).map(|k| k.fields).unwrap_or(&[]).iter().filter(|fl| fl.kind == "number") {
+            let val = match &step[fl.key] {
+                Value::Number(x) => num_text(x),
+                Value::String(x) => x.clone(),
+                _ => String::new(),
+            };
+            v.push(f("number", &format!("pgf_{kind}_{}", fl.key), fl.label, fl.note, &val, fl.default));
         }
+        let _ = live;
         v.push(f("link", "", "Open Actions", "Its messages, cooldown and who can use it are in its action.", "", "actions"));
         return (name.into(), v);
     }
@@ -317,9 +326,8 @@ fn game_sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         v.push(f("chips", "gamesPlungeClog", "The Clog", "What's stuck. Each one is harder than the last. The Ancient Evil fights back.", match s(cur, "gamesPlungeClog") { "hair" => "hair", "toy" => "toy", "evil" => "evil", _ => "random" }, "random=Any|hair=The Hairball|toy=The Mystery Toy|evil=The Ancient Evil"));
         }
         "pancake" => {
-            v.push(f("toggle", "gamesPancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Viewers are picked in turn to pull one out and put it on top, and the stack leans more each time. Whoever topples it loses. A game takes up to 7 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try"));
+            v.push(f("toggle", "gamesPancake", "Pancake Tower", "Viewers type join to play, then take turns dropping pancakes onto the stack. Whoever tumbles it gets nothing, and everyone else shares the winnings. A game takes up to 6 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try"));
             game_words(&mut v, cur, "pancake", "Pancake Tower");
-        v.push(f("chips", "gamesPancakeHeight", "How Many Pancakes", "A taller stack has more weight to lean.", match s(cur, "gamesPancakeHeight") { "12" => "12", "20" => "20", _ => "16" }, "12=12 Pancakes|16=16 Pancakes|20=20 Pancakes"));
         v.push(f("toggle", "gamesPancakeSyrup", "Syrup From Subs", "A sub pours syrup over the top of the stack. Gifted subs pour once each. Sticky pancakes slide less and can hang further over an edge, so the stack stands longer.", if on(cur, "gamesPancakeSyrup", true) { "true" } else { "false" }, ""));
         }
         _ => {}
@@ -392,7 +400,11 @@ pub fn title_case(label: &str) -> String {
     let words: Vec<&str> = label.split(' ').collect();
     let last = words.len().saturating_sub(1);
     let mut after_colon = false;
+    // (words in curly quotes are someone's own, like a scene's words: left as they were typed)
+    let mut quoted = false;
     words.iter().enumerate().map(|(i, w)| {
+        if w.starts_with('\u{201c}') { quoted = true; }
+        if quoted { if w.ends_with('\u{201d}') { quoted = false; } return w.to_string(); }
         let start = i == 0 || i == last || after_colon;
         after_colon = w.ends_with(':');
         let bare = w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
@@ -402,6 +414,44 @@ pub fn title_case(label: &str) -> String {
         for c in w.chars() { if !done && c.is_alphabetic() { out.extend(c.to_uppercase()); done = true; } else { out.push(c); } }
         out
     }).collect::<Vec<_>>().join(" ")
+}
+
+/// Every page of the Suite, for Settings' search
+pub const SHEETS: [&str; 42] = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "hud", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+
+/// A long page's tabs: each tab's name and the heading it starts at (its label's start, as written). A widget's
+/// page with a Look section has two: its settings, then its look (with its timing and motion)
+fn tab_breaks(id: &str, lines: &[Field]) -> Vec<(&'static str, &'static str)> {
+    match id {
+        "games" => vec![("On Stream", "Chat Games on Stream"), ("Screens", "Full Screen"), ("The Games", "The Games"), ("Rounds and Prizes", "Rounds and Prizes"), ("Points Games", "Games on Points")],
+        "hype" => vec![("Settings", "In Your Streaming Software"), ("Special Trains and Chat", "Special Trains"), ("Look and Motion", "Look, for every widget")],
+        "lights" => vec![("Philips Hue", "Philips Hue"), ("Govee", "Govee"), ("Nanoleaf", "Nanoleaf"), ("Smart Life", "Smart Life"), ("Home Assistant", "Home Assistant"), ("Try Them", "Try Them")],
+        "panels" => vec![("Your Panels", "1. Your panels"), ("How They Look", "2. How they look"), ("Templates", "3. Templates")],
+        "emoterain" => vec![("What Rains", "In Your Streaming Software"), ("How It Rains", "How it rains"), ("Bursts", "What pours a burst")],
+        _ if lines.iter().any(|x| x.kind == "head" && x.label.starts_with("Look, for every widget")) => {
+            let motion = lines.iter().any(|x| x.kind == "head" && x.label.starts_with("Timing and Motion"));
+            let first = lines.iter().find(|x| x.kind == "head").map(|x| x.label.as_str()).unwrap_or("");
+            if first.starts_with("Look, for every widget") { return Vec::new(); }
+            vec![("Settings", if first.starts_with("In Your Streaming Software") { "In Your Streaming Software" } else { "" }), (if motion { "Look and Motion" } else { "Look" }, "Look, for every widget")]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A page's tabs, where each starts in its lines: (name, its first line). Only tabs whose heading is there now; none
+/// for a page that isn't long ("" as a tab's heading: the first heading there is)
+pub fn tabs_of(id: &str, lines: &[Field]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for (name, head) in tab_breaks(id, lines) {
+        let at = lines.iter().position(|x| x.kind == "head" && if head.is_empty() { true } else { x.label.starts_with(head) });
+        if let Some(at) = at { if out.last().is_none_or(|l| l.1 < at) { out.push((name.to_string(), at)); } }
+    }
+    out
+}
+
+/// The tabs' row, with the open one
+pub fn tab_row(tabs: &[(String, usize)], open: usize) -> Field {
+    f("tabs", "sheetTab", "", "", &open.to_string(), &tabs.iter().enumerate().map(|(i, t)| format!("{i}={}", t.0)).collect::<Vec<_>>().join("|"))
 }
 
 /// Its choice, on each widget's sheet (one setting, shared)
@@ -639,7 +689,7 @@ pub fn cam_arrange_px(cw: f32, ch: f32, cam: (f32, f32, f32, f32), parts: &[(Str
             groups[ib].1.append(&mut items);
         }
     }
-    let mut out = vec![CamPart { id: "cam".into(), name: "Your camera".into(), label: "Your camera".into(), x: bx, y: by, w: bw, h: bh, place: String::new() }];
+    let mut out = vec![CamPart { id: "cam".into(), name: "Your Camera".into(), label: "Your Camera".into(), x: bx, y: by, w: bw, h: bh, place: String::new() }];
     let mut place_of = vec![String::new(); sized.len()];
     let mut boxes = vec![(0f32, 0f32, 0f32, 0f32); sized.len()];
     for (side, items) in &groups {
@@ -826,15 +876,15 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         if !gif.is_empty() {
             more.push(f("text", gif, "A GIF with it", "A GIF's address (from GIPHY or Tenor: right-click the GIF, Copy Image Address), shown with this widget. Leave it empty for none.", s(cur, gif), "https://…/your.gif"));
             if !s(cur, gif).trim().is_empty() {
-                more.push(f("chips", "gifPlace", "Where it goes", "", if s(cur, "gifPlace").is_empty() { "top" } else { s(cur, "gifPlace") }, "top=On Top|left=Left|right=Right|corner=In the Corner"));
-                more.push(f("chips", "gifSize", "GIF size", "", if s(cur, "gifSize").is_empty() { "medium" } else { s(cur, "gifSize") }, "small=Small|medium=Medium|large=Large"));
+                more.push(f("chips", "gifPlace", "Where It Goes", "", if s(cur, "gifPlace").is_empty() { "top" } else { s(cur, "gifPlace") }, "top=On Top|left=Left|right=Right|corner=In the Corner"));
+                more.push(f("chips", "gifSize", "GIF Size", "", if s(cur, "gifSize").is_empty() { "medium" } else { s(cur, "gifSize") }, "small=Small|medium=Medium|large=Large"));
             }
         }
         v.splice(at + 1..at + 1, more);
     }
     // (a widget's page, the same order on each: In OBS (its address, and its Try buttons) at the top, under
     // its preview; then its own settings; then the look every widget shares; then its Timing and Motion)
-    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "answers" | "games" | "quotes") {
+    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "answers" | "quotes") {
         let obs = |x: &Field| x.kind == "addr" || (x.kind == "link" && x.label.starts_with("Try"));
         let (mut top, rest): (Vec<Field>, Vec<Field>) = std::mem::take(&mut v).into_iter().partition(|x| obs(x));
         // (its address first, then its Try buttons)
@@ -864,8 +914,8 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     if !motion.is_empty() {
         let (a, sp) = (format!("{motion}Anim"), format!("{motion}Speed"));
         v.push(f("head", "", "Timing and Motion", "", "", ""));
-        v.push(f("chips", &a, "How it comes in and goes out", "As the Suite's is the Suite's Widget Animation, for every widget.", s(cur, &a), "=As the Suite's|rise=Rise|slide=Slide|flip=Flip|pop=Pop|none=Still"));
-        v.push(f("chips", &sp, "How fast", "", if s(cur, &sp).is_empty() { "normal" } else { s(cur, &sp) }, "slow=Slow|normal=Normal|fast=Fast"));
+        v.push(f("chips", &a, "How It Comes In and Goes Out", "As the Suite's is the Suite's Widget Animation, for every widget.", s(cur, &a), "=As the Suite's|rise=Rise|slide=Slide|flip=Flip|pop=Pop|none=Still"));
+        v.push(f("chips", &sp, "How Fast", "", if s(cur, &sp).is_empty() { "normal" } else { s(cur, &sp) }, "slow=Slow|normal=Normal|fast=Fast"));
     }
     // (actions side by side: two or more in a row (not web links), one card of buttons, "act=Label|..."; their
     // notes, if any, as its note)
@@ -1168,7 +1218,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let app = if s(cur, "streamApp").is_empty() { if on(cur, "meldOn", false) { "meld" } else if on(cur, "slobsOn", false) { "slobs" } else { "obs" } } else { s(cur, "streamApp") };
             let mut v = vec![
                 f("note", "", "The app you stream with. Your actions can switch its scenes, show or hide sources, and more, and its scene changes can start actions. You can connect more than one.", "", "", ""),
-                f("chips", "streamApp", "Your app", "", app, "obs=OBS|meld=Meld Studio|slobs=Streamlabs Desktop"),
+                f("chips", "streamApp", "Your App", "", app, "obs=OBS|meld=Meld Studio|slobs=Streamlabs Desktop"),
             ];
             v.extend(sheet_of(app, cur).1);
             v
@@ -1177,11 +1227,15 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         "scene" => ("Scene Creator (WIP)".into(), {
             let items = crate::scene::items(s(cur, "sceneItems"));
             let sel = n(cur, "sceneSel").parse::<f64>().unwrap_or(-1.0) as i64;
-            let name_of = |it: &Value| it["name"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or("Picture").replace(['|', '='], " ");
+            let name_of = |it: &Value| {
+                let n = it["name"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or("Picture").replace(['|', '='], " ");
+                if it["kind"] == "text" && it["text"].as_str().is_some_and(|t| !t.trim().is_empty()) { format!("\u{201c}{n}\u{201d}") } else { n }
+            };
             let mut v = vec![
                 f("note", "", "Put a whole scene together here from your own pictures and OmniPulse's widgets, then add it to your streaming software as one Browser source, in place of a source for each. It's new and still being built (WIP).", "", "", ""),
                 f("sceneedit", "", "", "", "", ""),
-                f("link", "", "Add a Picture", "A PNG, JPG, GIF or WebP from your PC: a background, a frame, your logo. See-through parts stay see-through.", "", "scene:addimg"),
+                f("link", "", "Add a Picture", "A picture is a PNG, JPG, GIF or WebP from your PC: a background, a frame, your logo. See-through parts stay see-through.", "", "scene:addimg"),
+                f("link", "", "Add Your Own Words", "Words are a line on your scene, like a title or \"Be right back\". Pick them to change what they say and how they look.", "", "scene:addtext"),
                 f("chips", "sceneAdd", "Add a Widget", "Click one and it lands in the middle of your scene, at the size it's made for. Each widget keeps the settings on its own page. One that only shows when something happens, like an alert, is an empty box until then.", "", &crate::scene::WIDGETS.iter().map(|w| format!("{}={}", w.0, w.2)).collect::<Vec<_>>().join("|")),
             ];
             if !items.is_empty() {
@@ -1194,6 +1248,14 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("head", "", &format!("Picked: {}", name_of(it)), "", "", ""));
                 // (where it is, said under the buttons: in the row's value too, so the row's drawn again when it moves)
                 let place = format!("It's {w} × {h} now, {x} from the left and {y} from the top. The scene is 1920 × 1080.");
+                if it["kind"] == "text" {
+                    v.push(f("text", "sceneTxt", "Words", "", it["text"].as_str().unwrap_or(""), crate::scene::WORDS));
+                    v.push(f("text", "sceneTxtCol", "Colour", "As hex, like #ffffff for white.", it["color"].as_str().unwrap_or("#ffffff"), "#ffffff"));
+                    v.push(f("chips", "sceneTxtLook", "Look", "", it["look"].as_str().unwrap_or("bold"), "plain=Plain|bold=Bold|shadow=Bold With a Shadow|outline=Outlined"));
+                }
+                let op = it["op"].as_f64().unwrap_or(100.0);
+                let op = [100.0, 75.0, 50.0, 25.0].into_iter().min_by(|a: &f64, b: &f64| (a - op).abs().total_cmp(&(b - op).abs())).unwrap_or(100.0);
+                v.push(f("chips", "sceneOp", "See-Through", "How much of what's under it shows through it.", &op.to_string(), "100=Not at All|75=A Little|50=Half|25=Mostly"));
                 v.push(f("buttons", "", "", &place, &place, "scene:fill=Fill the Scene|scene:inside=Fit Inside|scene:real=Real Size|scene:centre=Centre It"));
                 v.push(f("buttons", "", "", "The ones higher up cover the ones under them.", "", "scene:front=Bring to Front|scene:up=Up One|scene:down=Down One|scene:back=Send to Back"));
                 v.push(f("buttons", "", "", "", "", "scene:del=Take It Away|scene:none=Done With It"));
@@ -1242,7 +1304,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("chips", "hudF_shape", "Shape", "Traced follows the part's own outline in your screenshot, like a slanted ability slot. The others are drawn in its box.", &g("shape", "rect"), &crate::hud::SHAPES.iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join("|")));
                 v.push(f("text", "hudF_label", "Label", "Words above it, like MAP. Leave it empty for none.", &g("label", ""), "MAP"));
                 v.push(f("chips", "hudF_labelStyle", "Label Style", "", &g("labelStyle", "plain"), "plain=Plain|glow=Glowing|tag=Tag|pill=Pill|cut=Cut Corner"));
-                v.push(f("chips", "hudF_pad", "Room round it", "", &fr["pad"].as_f64().unwrap_or(6.0).to_string(), "0=None|6=A Little|14=More|24=Lots"));
+                v.push(f("chips", "hudF_pad", "Room Round It", "", &fr["pad"].as_f64().unwrap_or(6.0).to_string(), "0=None|6=A Little|14=More|24=Lots"));
                 v.push(f("head", "", &format!("Frame {}: Where It Is", sel + 1), "", "", ""));
                 v.push(f("buttons", "", "", "Move it a pixel at a time. On the screenshot, the arrow keys do the same (with Shift, 10 at a time).", "", "hudn:left=← Left|hudn:right=→ Right|hudn:up=↑ Up|hudn:down=↓ Down"));
                 v.push(f("buttons", "", "", "Make it bigger or smaller, from its middle.", "", "hudn:wider=Wider|hudn:narrower=Narrower|hudn:taller=Taller|hudn:shorter=Shorter"));
@@ -1272,9 +1334,9 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("chips", "sponsorStyle", "Style", "", &or("sponsorStyle", "card"), "card=Card|pill=Pill|glass=Glass|neon=Neon|comic=Comic|minimal=Minimal"),
                 f("toggle", "sponsorColoured", "In your colours", "The card in the Suite's colours (Widgets' Colours).", if on(cur, "sponsorColoured", false) { "true" } else { "false" }, ""),
                 f("chips", "sponsorAlign", "Alignment", "", &or("sponsorAlign", "left"), "left=Left|centre=Centre|right=Right"),
-                f("chips", "sponsorMotion", "How each comes in", "", &or("sponsorMotion", "rise"), "rise=Rise|slide=Slide|flip=Flip|pop=Pop|type=Typewriter|none=None"),
+                f("chips", "sponsorMotion", "How Each Comes In", "", &or("sponsorMotion", "rise"), "rise=Rise|slide=Slide|flip=Flip|pop=Pop|type=Typewriter|none=None"),
                 f("toggle", "sponsorAll", "All together", "Side by side, not one at a time.", if on(cur, "sponsorAll", false) { "true" } else { "false" }, ""),
-                f("chips", "sponsorSecs", "Each one for", "", &or("sponsorSecs", "10"), "5=5 s|10=10 s|15=15 s|30=30 s|60=1 min"),
+                f("chips", "sponsorSecs", "Each One Shows For", "", &or("sponsorSecs", "10"), "5=5 s|10=10 s|15=15 s|30=30 s|60=1 min"),
                 addr("/sponsors", "About 920 × 180."),
             ]
         }),
@@ -1301,7 +1363,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.extend([
                 f("toggle", "panelExtended", "Always put the words under the title", "Each panel shows its title with all its words under it, as tall as they need (up to Twitch's 600). When this is off, a few words show beside the title instead, and a panel with more words, or a list, grows to fit them anyway.", if on(cur, "panelExtended", false) { "true" } else { "false" }, ""),
                 f("toggle", "panelPowered", "Add a Powered by OmniPulse panel", "One more at the end, in the same look, with OmniPulse's logo, so viewers can find the app your stream runs on.", if on(cur, "panelPowered", true) { "true" } else { "false" }, ""),
-                f("chips", "panelLogoColours", "Logo colours", "", if s(cur, "panelLogoColours").is_empty() { "theme" } else { s(cur, "panelLogoColours") }, "theme=Your Colours|omnipulse=OmniPulse's Own|plain=Plain"),
+                f("chips", "panelLogoColours", "Logo Colours", "", if s(cur, "panelLogoColours").is_empty() { "theme" } else { s(cur, "panelLogoColours") }, "theme=Your Colours|omnipulse=OmniPulse's Own|plain=Plain"),
                 f("head", "", "2. How they look", "", "", ""),
                 f("chips", "panelTheme", "Theme", "", &or("panelTheme", "dark"), "dark=Dark|glass=Glass|neon=Neon|comic=Comic|pastel=Pastel|y2k=Y2K|pixel=Pixel|gradient=Gradient|minimal=Minimal|synthwave=Synthwave|paper=Paper Note|bauhaus=Bauhaus|holo=Holo Foil|terminal=Terminal|watercolour=Watercolour|cyber=Cyber|galaxy=Galaxy|ticket=Ticket"),
                 f("chips", "panelColors", "Colours", "The theme's two colours. Same as Your Widgets uses the Suite widgets' colours.", if s(cur, "panelColors").is_empty() { "suite" } else { s(cur, "panelColors") }, "suite=Same as Your Widgets|accent=OmniPulse's Look|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"),
@@ -1324,8 +1386,8 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("link", "", "Save as a template", "A template with the same name is replaced.", "", "tpl:save"),
             ]);
             if !tpls.is_empty() {
-                v.push(f("chips", "panelTplLoad", "Load a template", "Brings back the look and the panels you saved.", "", &chips));
-                v.push(f("chips", "panelTplDel", "Delete a template", "", "", &chips));
+                v.push(f("chips", "panelTplLoad", "Load a Template", "Brings back the look and the panels you saved.", "", &chips));
+                v.push(f("chips", "panelTplDel", "Delete a Template", "", "", &chips));
             }
             v
         }),
@@ -1453,7 +1515,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("text", "songCommands", "Now playing", "Says what's playing.", s(cur, "songCommands"), "!song"),
                 f("text", "wrongCommands", "Wrong song", "Takes back the viewer's last request. For a moderator, the last one anyone made.", s(cur, "wrongCommands"), "!wrongsong"),
                 f("head", "", "Who and how often", "", "", ""),
-                f("who", "srWho", "Who can request", "", if s(cur, "srWho").is_empty() { "everyone" } else { s(cur, "srWho") }, ""),
+                f("who", "srWho", "Who Can Request", "", if s(cur, "srWho").is_empty() { "everyone" } else { s(cur, "srWho") }, ""),
                 f("number", "srCooldown", "Wait between requests", "Seconds before the same viewer can request again. 0 for no wait.", &n(cur, "srCooldown"), "0"),
             ];
             if on(cur, "pointsOn", false) { v.push(f("number", "srCost", "Points per request", "Taken when the song is added. 0 for free.", &n(cur, "srCost"), "0")); }
@@ -1513,7 +1575,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("chips", "goalShape", "Shape", "", shape, "jar=Jar|potion=Potion|heart=Heart|cup=Cup|star=Star|ghost=Ghost|bubble=Bubble"));
             }
             if style == "jar" {
-                v.push(f("chips", "goalDrops", "What drops in", "", if s(cur, "goalDrops").is_empty() { "mixed" } else { s(cur, "goalDrops") }, "mixed=A mix|heart=Hearts|star=Stars|candy=Sweets|gem=Gems|coin=Coins"));
+                v.push(f("chips", "goalDrops", "What Drops In", "", if s(cur, "goalDrops").is_empty() { "mixed" } else { s(cur, "goalDrops") }, "mixed=A Mix|heart=Hearts|star=Stars|candy=Sweets|gem=Gems|coin=Coins"));
             }
             if style == "liquid" {
                 v.push(f("text", "goalImage", "Your own shape", "A picture's address (a PNG with a see-through background). The liquid fills its outline. Leave it empty for the shape above.", s(cur, "goalImage"), "https://…/shape.png"));
@@ -1521,7 +1583,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(f("toggle", "goalPercent", "Show a percentage", "In place of the count, like 7 / 10.", if on(cur, "goalPercent", false) { "true" } else { "false" }, ""));
             v.push(theme_field(cur));
             v.push(f("head", "", "Starting again", "", "", ""));
-            v.push(f("reset", "goalReset", "Start again", "", if s(cur, "goalReset").is_empty() { "stream" } else { s(cur, "goalReset") }, ""));
+            v.push(f("reset", "goalReset", "Start Again", "", if s(cur, "goalReset").is_empty() { "stream" } else { s(cur, "goalReset") }, ""));
             v.push(f("link", "", "Start again now", "Puts every goal back to 0.", "", "call:suiteTest:goalsreset"));
             v
         }),
@@ -1532,7 +1594,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 theme_field(cur),
                 addr("/timer", "About 720 × 280. Moderators can control it with the chat command: start, pause, add 5, remove 5, reset."),
                 f("toggle", "timerStopwatch", "Count up", "A stopwatch. When this is off, it counts down.", if on(cur, "timerStopwatch", false) { "true" } else { "false" }, ""),
-                f("number", "timerStart", "Starting time (minutes)", "Where the countdown starts, and goes back to on reset.", &n(cur, "timerStart"), "60"),
+                f("number", "timerStart", "Starting Time (Minutes)", "Where the countdown starts, and goes back to on reset.", &n(cur, "timerStart"), "60"),
                 f("text", "timerLabel", "Title", "Shown above the timer. Leave it empty for none.", s(cur, "timerLabel"), "Subathon"),
                 f("text", "timerCommand", "Chat command", "", s(cur, "timerCommand"), "!timer"),
                 f("link", "", "Start or resume", "", "", "call:suiteTimer:start"),
@@ -1594,7 +1656,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 },
                 f("toggle", "abPack", "Common spam too", "Phrases viewer-bot and follower sellers use, like buy followers and best viewers on.", if on(cur, "abPack", true) { "true" } else { "false" }, ""),
                 f("toggle", "abLoose", "Match loosely", "Capitals, spaces, dots and symbols don't count, nor numbers for letters, so stream . ai and STR3AM.ai are both caught.", if on(cur, "abLoose", true) { "true" } else { "false" }, ""),
-                f("chips", "abDo", "What happens", "", what, "ban=Ban|timeout=Time Out|delete=Delete the Message"),
+                f("chips", "abDo", "What Happens", "", what, "ban=Ban|timeout=Time Out|delete=Delete the Message"),
             ];
             if what == "timeout" { v.push(f("number", "abSecs", "Time-out length (seconds)", "600 is 10 minutes.", &n(cur, "abSecs"), "600")); }
             if what != "delete" { v.push(f("text", "abReason", "Reason", "Shown to them, and in your ban list. A term with a reason of its own (its cog) uses that one.", s(cur, "abReason"), "Spam (auto-ban)")); }
@@ -1621,17 +1683,17 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("suiteprev", &hype_try_key(train && on(cur, "hypeSpecial", true)), mode, "", "hype", &theme_of(cur)),
                 theme_field(cur),
                 f("link", "", "Try it", if train { "Starts a test train." } else { "Adds a level's worth of hype." }, "", "call:suiteTest:hype"),
-                f("chips", "hypeMode", "It works as", if train { "A hype train for every platform at once: subs, gifts, bits, Kicks, donations and Super Chats from Twitch, Kick and YouTube all keep it going. Twitch's own hype train starts it too." } else { "A meter that's always there: chat, follows, subs, bits, donations and raids fill it, and it cools slowly while things are quiet." }, mode, "train=A Hype Train|meter=An Always-On Meter"),
+                f("chips", "hypeMode", "How It Works", if train { "A hype train for every platform at once: subs, gifts, bits, Kicks, donations and Super Chats from Twitch, Kick and YouTube all keep it going. Twitch's own hype train starts it too." } else { "A meter that's always there: chat, follows, subs, bits, donations and raids fill it, and it cools slowly while things are quiet." }, mode, "train=A Hype Train|meter=An Always-On Meter"),
             ];
             if train {
-                v.push(f("chips", "hypeShow", "On stream", "", if s(cur, "hypeShow").is_empty() { "train" } else { s(cur, "hypeShow") }, "train=Only During a Train|always=All the Time"));
-                v.push(f("chips", "hypeStart", "A train starts with", "", if s(cur, "hypeStart").is_empty() { "any" } else { s(cur, "hypeStart") }, "any=Enough on Any Platform|twitch=Twitch's Own Only"));
+                v.push(f("chips", "hypeShow", "On Stream", "", if s(cur, "hypeShow").is_empty() { "train" } else { s(cur, "hypeShow") }, "train=Only During a Train|always=All the Time"));
+                v.push(f("chips", "hypeStart", "A Train Starts With", "", if s(cur, "hypeStart").is_empty() { "any" } else { s(cur, "hypeStart") }, "any=Enough on Any Platform|twitch=Twitch's Own Only"));
                 if s(cur, "hypeStart") != "twitch" { v.push(f("number", "hypeStartPts", "Points to start one", "Within 5 minutes. A sub is 25, 100 bits or Kicks 10, each 1 donated 10.", &n(cur, "hypeStartPts"), "50")); }
                 v.push(f("number", "hypeSecs", "How long it waits", "Seconds without anything coming in before it ends. Twitch's waits 5 minutes (300).", &n(cur, "hypeSecs"), "300"));
                 v.push(f("number", "hypeLevel", "Points per level", "", &n(cur, "hypeLevel"), "100"));
             } else {
                 v.push(f("number", "hypeLevel", "Points per level", "A follow is 10, a sub 25, 100 bits 10, a raid 1 per viewer.", &n(cur, "hypeLevel"), "100"));
-                v.push(f("number", "hypeChatPts", "Per chatter", "For each viewer who chats, at most once every 10 seconds.", &n(cur, "hypeChatPts"), "2"));
+                v.push(f("number", "hypeChatPts", "Per Chatter", "For each viewer who chats, at most once every 10 seconds.", &n(cur, "hypeChatPts"), "2"));
                 v.push(f("number", "hypeCool", "Cooling", "How fast it empties while quiet, in percent of a level every 5 seconds.", &n(cur, "hypeCool"), "2"));
             }
             v.push(f("toggle", "hypeRace", "Platforms race", if train { "With hype from more than one of Twitch, Kick and YouTube, each gets a lane and its own train, racing the others." } else { "With hype from more than one of Twitch, Kick and YouTube, they fight over the meter: two pull it like a tug of war, three take squares from each other." }, if on(cur, "hypeRace", true) { "true" } else { "false" }, ""));
@@ -1650,7 +1712,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 if train { v.push(f("text", "hypeStartMessage", "When it starts", "", s(cur, "hypeStartMessage"), "🚂 A hype train's started! Subs, bits, Kicks and donations on any platform keep it going.")); }
                 if train && on(cur, "hypeSpecial", true) { v.push(f("text", "hypeSpecialMessage", "When a special one starts", "{kind} is its name, like Golden Kappa.", s(cur, "hypeSpecialMessage"), "✨ A {kind} Train's started! Keep it going.")); }
                 v.push(f("text", "hypeMessage", "Each level", "{level} is the level reached.", s(cur, "hypeMessage"), "Hype level {level}! 🔥"));
-                if train { v.push(f("text", "hypeEndMessage", "When it ends", "{level} is the level it got to, {top} who gave the most.", s(cur, "hypeEndMessage"), "The hype train ended at level {level}. Thank you!{top}")); }
+                if train { v.push(f("text", "hypeEndMessage", "When It Ends", "{level} is the level it got to, {top} who gave the most.", s(cur, "hypeEndMessage"), "The hype train ended at level {level}. Thank you!{top}")); }
             }
             v.push(f("note", "", "Actions can run on these: Fun > A Hype Level Reached, A Hype Train Starting and A Hype Train Ending. In A Hype Train Starting, %message% is a special train's name.", "", "", ""));
             v.push(addr("/hype", "About 1040 × 260."));
@@ -1690,7 +1752,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("toggle", "gamesWheel", "Spin a Wheel for the Next Game", "Before each shuffled round, a wheel of your games spins and lands on the next one.", yes("gamesWheel"), "call:suiteTest:gameswheel=Try"),
             ];
             v.push(f("head", "", "The Games", "", "", ""));
-            v.push(f("note", "", "Switch on the ones you want. Click a game for its own page: its title, its rules and anything of its own. Try plays one round: type in your own chat to play it.", "", "", ""));
+            v.push(f("note", "", "Switch on the ones you want. Click a game's gear for its settings: its title, its rules and anything of its own. You can change them whether it's on or off. Try plays one round: type in your own chat to play it.", "", "", ""));
             v.push(f("togglepage", "gamesUnscramble", "Unscramble", "A word with its letters mixed up. Halfway through, its first letter is given.", yes("gamesUnscramble"), "call:suiteTest:gamesunscramble=Try|sheet:game:unscramble=Settings"));
             v.push(f("togglepage", "gamesLetters", "Longest Word", "Nine letters. The longest real word made from them wins. Words are checked with a free online dictionary: only the word is sent, never who typed it.", yes("gamesLetters"), "call:suiteTest:gamesletters=Try|sheet:game:letters=Settings"));
             v.push(f("togglepage", "gamesMissing", "Missing Letters", "A hidden word. Chat finds it a letter at a time, with six misses to spare.", yes("gamesMissing"), "call:suiteTest:gamesmissing=Try|sheet:game:missing=Settings"));
@@ -1705,7 +1767,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(f("togglepage", "gamesPinball", "Chat Pinball", "Every message flips a flipper, and everyone who plays shares the score. A game takes a few minutes. In a break its balls launch by themselves, so you can step away.", if on(cur, "gamesPinball", false) { "true" } else { "false" }, "call:suiteTest:gamespinball=Try|dockset:pinball=Settings"));
             v.push(f("togglepage", "gamesRally", "Bumper Rally", "Chat joins a bumper-car race, then boosts when the window opens. A race takes a few minutes.", if on(cur, "gamesRally", false) { "true" } else { "false" }, "call:suiteTest:gamesrally=Try|dockset:rally=Settings"));
             v.push(f("togglepage", "gamesPlunge", "Plunge It!", "Chat is the plunger: every 5 seconds it plunges, as hard as chat is busy. The screen asks for gentle, steady or hard. Clear the clog before it floods. A game takes up to 3 minutes.", if on(cur, "gamesPlunge", false) { "true" } else { "false" }, "call:suiteTest:gamesplunge=Try|sheet:game:plunge=Settings"));
-            v.push(f("togglepage", "gamesPancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Viewers are picked in turn to pull one out and put it on top, and the stack leans more each time. Whoever topples it loses. A game takes up to 7 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try|sheet:game:pancake=Settings"));
+            v.push(f("togglepage", "gamesPancake", "Pancake Tower", "Viewers type join to play, then take turns dropping pancakes onto the stack. Whoever tumbles it gets nothing, and everyone else shares the winnings. A game takes up to 6 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try|sheet:game:pancake=Settings"));
             v.extend([
                 f("head", "", "Rounds and Prizes", "", "", ""),
                 f("number", "gamesSecs", "A round lasts", "Seconds.", &n(cur, "gamesSecs"), "45"),
@@ -1810,7 +1872,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             theme_field(cur),
             f("link", "", "Try it", "A free spin, to see it on the preview and on your stream.", "", "call:suiteTest:wheel"),
             f("chips", "wheelColors", "Colours", "", if s(cur, "wheelColors").is_empty() { "theme" } else { s(cur, "wheelColors") }, "theme=Your Colours|alternate=Two Colours|rainbow=Rainbow|pastel=Pastel"),
-            f("chips", "wheelSecs", "How long it spins", "", if s(cur, "wheelSecs").is_empty() { "6" } else { s(cur, "wheelSecs") }, "3=3 s|6=6 s|9=9 s|12=12 s"),
+            f("chips", "wheelSecs", "How Long It Spins", "", if s(cur, "wheelSecs").is_empty() { "6" } else { s(cur, "wheelSecs") }, "3=3 s|6=6 s|9=9 s|12=12 s"),
             f("toggle", "wheelHide", "Only show it while it spins", "Hidden the rest of the time, and for a few seconds after it lands.", if on(cur, "wheelHide", false) { "true" } else { "false" }, ""),
             f("head", "", "Prizes", "", "", ""),
             f("list", "wheelPrizes", "Prizes", "2 to 16. Add x2 or x3 to the end of one to make it twice or three times as likely, like Nothing! x3.", s(cur, "wheelPrizes"), "A shoutout | 100 points | Pick the next song | Nothing! | Hydrate"),
@@ -1849,12 +1911,12 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                     v.push(f("text", "visC1", "First colour", "As hex, like #8e9bff.", s(cur, "visC1"), "#8e9bff"));
                     v.push(f("text", "visC2", "Second colour", "", s(cur, "visC2"), "#ff7ac8"));
                 }
-                v.push(f("chips", "visTrail", "Motion blur", "Leaves a fading trail behind what moves.", if s(cur, "visTrail").is_empty() { "off" } else { s(cur, "visTrail") }, "off=Off|short=Short|long=Long"));
+                v.push(f("chips", "visTrail", "Motion Blur", "Leaves a fading trail behind what moves.", if s(cur, "visTrail").is_empty() { "off" } else { s(cur, "visTrail") }, "off=Off|short=Short|long=Long"));
             }
             v.extend([
-                f("chips", "visScene", "Or a GPU scene (WIP)", "Fuller pictures, drawn on your graphics card.", &scene, "smoke=Smoke|swarm=Swarm|ink=Ink"),
+                f("chips", "visScene", "Or a GPU Scene (WIP)", "Fuller pictures, drawn on your graphics card.", &scene, "smoke=Smoke|swarm=Swarm|ink=Ink"),
                 f("chips", "visScale", "Detail", "Lower draws it smaller and stretches it to fit, for less work on your graphics card.", &scale, "0.5=Low|0.75=Medium|1=Full"),
-                f("chips", "visFps", "Frame rate", "", &fps, "30=30 a second|60=60 a second"),
+                f("chips", "visFps", "Frame Rate", "", &fps, "30=30 a Second|60=60 a Second"),
                 f("toggle", "visOffset", "Keep in time with OmniPulse Offset", "Holds it back by the Offset's delay, so it lands with what viewers hear. This only applies while OmniPulse Offset is on.", if on(cur, "visOffset", true) { "true" } else { "false" }, ""),
                 f("note", "", "It rests while nothing's playing, and the app only reads the music while your streaming software has it open.", "", "", ""),
             ]);
@@ -1916,8 +1978,8 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             if src != "mine" { v.push(f("toggle", "rainChat", "Each emote said rains", "One for each emote in a chat message. When this is off, only bursts rain.", if on(cur, "rainChat", true) { "true" } else { "false" }, "")); }
             v.extend([
                 f("head", "", "How it rains", "", "", ""),
-                f("chips", "rainDir", "Which way", "Fountain throws them up from the spot and lets them fall. Burst throws them out all round it. Float drifts them up like bubbles.", &dir, "down=Down|up=Up|left=To the Left|right=To the Right|fountain=Fountain|burst=Burst|float=Float"),
-                f("chips", "rainFrom", "From where", "A spot, such as where your camera is, or all over.", &from, "all=All Over|bl=Bottom Left|br=Bottom Right|tl=Top Left|tr=Top Right|b=Bottom Middle|c=Middle|custom=Your Own Spot"),
+                f("chips", "rainDir", "Which Way", "Fountain throws them up from the spot and lets them fall. Burst throws them out all round it. Float drifts them up like bubbles.", &dir, "down=Down|up=Up|left=To the Left|right=To the Right|fountain=Fountain|burst=Burst|float=Float"),
+                f("chips", "rainFrom", "From Where", "A spot, such as where your camera is, or all over.", &from, "all=All Over|bl=Bottom Left|br=Bottom Right|tl=Top Left|tr=Top Right|b=Bottom Middle|c=Middle|custom=Your Own Spot"),
             ]);
             if from == "custom" {
                 v.push(f("number", "rainX", "Across (%)", "0 is the left edge, 100 the right.", &n(cur, "rainX"), "85"));
@@ -1926,7 +1988,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.extend([
                 f("chips", "rainSize", "Size", "", &or("rainSize", "medium"), "small=Small|medium=Medium|large=Large"),
                 f("chips", "rainSpeed", "Speed", "", &or("rainSpeed", "normal"), "slow=Slow|normal=Normal|fast=Fast"),
-                f("chips", "rainAmount", "A burst's emotes", "", &or("rainAmount", "30"), "15=15|30=30|60=60|100=100"),
+                f("chips", "rainAmount", "Emotes per Burst", "", &or("rainAmount", "30"), "15=15|30=30|60=60|100=100"),
                 f("toggle", "rainSpin", "They spin", "", if on(cur, "rainSpin", true) { "true" } else { "false" }, ""),
                 f("head", "", "What pours a burst", "", "", ""),
                 f("toggle", "rainOnSub", "A sub or gift", "", if on(cur, "rainOnSub", true) { "true" } else { "false" }, ""),
@@ -1948,7 +2010,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let channel = s(cur, "pointsCurrency") == "channel";
             let mut v = vec![
                 f("toggle", "pointsOn", "Points and ranks", "A currency viewers spend on song requests, the wheel and your actions, and ranks for your regulars.", if on(cur, "pointsOn", false) { "true" } else { "false" }, ""),
-                f("chips", "pointsCurrency", "What viewers spend", if channel { "Twitch and Kick don't let any app see or take channel points, so paid things become rewards viewers redeem. If one can't be done, their points are given back." } else { "The chatbot's own points: viewers earn them by chatting." }, if channel { "channel" } else { "app" }, "app=The Chatbot's Points|channel=Channel Points"),
+                f("chips", "pointsCurrency", "What Viewers Spend", if channel { "Twitch and Kick don't let any app see or take channel points, so paid things become rewards viewers redeem. If one can't be done, their points are given back." } else { "The chatbot's own points: viewers earn them by chatting." }, if channel { "channel" } else { "app" }, "app=The Chatbot's Points|channel=Channel Points"),
             ];
             if channel {
                 v.push(f("note", "", "Request a Song and Spin the Wheel become channel points rewards, at the prices set on their pages (Song Requests, and the wheel's). Click below to make them, and again after changing a price. Games that bet points (gamble, duels, heists) are off.", "", "", ""));
@@ -1956,14 +2018,14 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             } else {
                 v.extend([
                     f("text", "pointsName", "Name", "What points are called in chat.", s(cur, "pointsName"), "points"),
-                    f("number", "pointsAmount", "Points each time", "Given to each viewer who chatted since the last time.", &n(cur, "pointsAmount"), "10"),
+                    f("number", "pointsAmount", "Points Each Time", "Given to each viewer who chatted since the last time.", &n(cur, "pointsAmount"), "10"),
                     f("number", "pointsEvery", "How often (minutes)", "", &n(cur, "pointsEvery"), "10"),
                     f("toggle", "pointsOffline", "Also while you're offline", "When this is off, viewers only earn points while you're live.", if on(cur, "pointsOffline", false) { "true" } else { "false" }, ""),
                 ]);
             }
             let by = s(cur, "pointsRankBy");
             let by = if by.is_empty() { if channel { "spent" } else { "points" } } else { by };
-            v.push(f("chips", "pointsRankBy", "Ranks count", "Channel points spent counts what viewers spend on any of your rewards from now on.", by, "points=The Chatbot's Points|spent=Channel Points Spent|both=Both, Added Up"));
+            v.push(f("chips", "pointsRankBy", "Ranks Count", "Channel points spent counts what viewers spend on any of your rewards from now on.", by, "points=The Chatbot's Points|spent=Channel Points Spent|both=Both, Added Up"));
             v.push(f("text", "pointsRanks", "Ranks", "Each rank is a number and a name, separated by commas.", s(cur, "pointsRanks"), "0 Newcomer, 100 Regular, 500 Veteran"));
             v
         }),
@@ -2200,22 +2262,30 @@ pub fn pgames_on(actions: &[Value]) -> Vec<&'static str> {
 pub fn pgame_switch(actions: &mut Vec<Value>, kind: &str, on: bool) {
     match pgame_at(actions, kind) {
         Some(i) => actions[i]["on"] = json!(on),
-        None if on => {
-            let Some((_, mut a)) = crate::flows::templates().into_iter().find(|t| t.1["steps"].as_array().is_some_and(|st| st.len() == 1 && st[0]["type"] == kind)) else { return };
-            let want = a["name"].as_str().unwrap_or("Game").to_string();
-            let taken = |n: &str| actions.iter().any(|x| x["name"].as_str().is_some_and(|y| y.eq_ignore_ascii_case(n)));
-            let name = if !taken(&want) { want.clone() } else { (2..).map(|k| format!("{want} {k}")).find(|n| !taken(n)).unwrap_or(want) };
-            a["name"] = json!(name);
-            a["on"] = json!(true);
-            a["group"] = json!("Games");
-            actions.push(a);
-        }
+        None if on => { pgame_make(actions, kind, true); }
         None => {}
     }
 }
+/// A points game's action as Actions' template has it
+fn pgame_template(kind: &str) -> Option<Value> {
+    crate::flows::templates().into_iter().find(|t| t.1["steps"].as_array().is_some_and(|st| st.len() == 1 && st[0]["type"] == kind)).map(|t| t.1)
+}
+/// A points game's action made from its template, in a Games group, its name free; where it is in the list
+fn pgame_make(actions: &mut Vec<Value>, kind: &str, on: bool) -> Option<usize> {
+    let mut a = pgame_template(kind)?;
+    let want = a["name"].as_str().unwrap_or("Game").to_string();
+    let taken = |n: &str| actions.iter().any(|x| x["name"].as_str().is_some_and(|y| y.eq_ignore_ascii_case(n)));
+    let name = if !taken(&want) { want.clone() } else { (2..).map(|k| format!("{want} {k}")).find(|n| !taken(n)).unwrap_or(want) };
+    a["name"] = json!(name);
+    a["on"] = json!(on);
+    a["group"] = json!("Games");
+    actions.push(a);
+    Some(actions.len() - 1)
+}
 /// A points game's command, or one of its numbers, as typed on the Games page: into its action
-pub fn pgame_set(actions: &mut [Value], kind: &str, field: &str, text: &str) {
-    let Some(i) = pgame_at(actions, kind) else { return };
+pub fn pgame_set(actions: &mut Vec<Value>, kind: &str, field: &str, text: &str) {
+    // (changed while it's off and never made: made now, still off)
+    let Some(i) = pgame_at(actions, kind).or_else(|| pgame_make(actions, kind, false)) else { return };
     if field == "command" {
         let c = text.trim();
         if !c.is_empty() { actions[i]["trigger"]["command"] = json!(c); }
@@ -2444,6 +2514,7 @@ mod tests {
         assert_eq!(title_case("Wait between requests"), "Wait Between Requests");
         assert_eq!(title_case("Points for every 100 bits"), "Points for Every 100 Bits");
         assert_eq!(title_case("Start or resume"), "Start or Resume");
+        assert_eq!(title_case("Picked: \u{201c}be right back, grabbing\u{2026}\u{201d} now"), "Picked: \u{201c}be right back, grabbing\u{2026}\u{201d} Now");
         assert_eq!(title_case("Who it's for"), "Who It's For");
         assert_eq!(title_case("A GIF with it"), "A GIF With It");
         assert_eq!(title_case("Shown for (seconds)"), "Shown for (Seconds)");
@@ -2514,5 +2585,26 @@ mod tests {
         assert_eq!((light("twitch"), light("kick"), light("software"), light("youtube"), light("tiktok"), light("tips")), ("ok", "off", "warn", "off", "off", "off"));
         assert_eq!(t[0].3, "Me");
         assert!(method("link:kick:bot") == Some("signInKickBotCopy") && method("out:twitch:channel") == Some("signOutChannel"));
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    /// Every long page splits into tabs of about a screen each, and a short page has none
+    #[test]
+    fn long_pages_split_at_their_headings() {
+        let cur = serde_json::Map::new();
+        for (id, n) in [("games", 5), ("hype", 3), ("lights", 6), ("panels", 3), ("emoterain", 3), ("goals", 2), ("wheel", 2), ("tune", 2), ("credits", 2), ("quotes", 2), ("timer", 2), ("latest", 2)] {
+            let lines = super::sheet(id, &cur).1;
+            let tabs = super::tabs_of(id, &lines);
+            assert_eq!(tabs.len(), n, "{id}: {:?}", tabs.iter().map(|t| &t.0).collect::<Vec<_>>());
+            assert!(tabs.windows(2).all(|w| w[0].1 < w[1].1), "{id}");
+            assert_eq!(lines[tabs[0].1].kind, "head", "{id}");
+        }
+        for id in ["twitch", "kick", "moderation", "hud", "cam", "scene"] {
+            assert!(super::tabs_of(id, &super::sheet(id, &cur).1).is_empty(), "{id}");
+        }
+        let row = super::tab_row(&[("A".into(), 1), ("B".into(), 4)], 1);
+        assert_eq!((row.kind, row.value.as_str(), row.extra.as_str()), ("tabs", "1", "0=A|1=B"));
     }
 }

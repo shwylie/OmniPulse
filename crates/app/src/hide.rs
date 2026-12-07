@@ -168,7 +168,7 @@ pub fn fields(prefs: &Value) -> Vec<Value> {
     let nv = sorted("noVersion");
     // (playlists you hid from the sidebar: their names as they were then)
     let pl_names = prefs["hiddenByYouNames"].as_object().cloned().unwrap_or_default();
-    let pls: Vec<(String, String)> = prefs["hiddenByYou"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|id| (id.to_string(), pl_names.get(id).and_then(|n| n.as_str()).unwrap_or("A playlist that isn't loaded right now").to_string())).collect();
+    let pls: Vec<(String, String)> = prefs["hiddenByYou"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(|id| (id.to_string(), pl_names.get(id).and_then(|n| n.as_str()).map(|n| if n.trim().is_empty() { "A playlist with no name" } else { n }).unwrap_or("A playlist that isn't loaded right now").to_string())).collect();
     let mut f = Vec::new();
     let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut parts = Vec::new();

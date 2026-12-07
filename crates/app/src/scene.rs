@@ -1,8 +1,10 @@
 //! The Scene Creator (WIP): a whole scene put together in the app from your own pictures and OmniPulse's
 //! widgets, and shown by one page (/scene), so it's one Browser source in your streaming software.
 //!
-//! A scene is 1920 × 1080. Each thing in it is `{ kind: "img" | "widget", id, src, name, x, y, w, h, nw, nh }`:
-//! where it is and how big, in the scene's pixels, and its own size (a picture's pixels, a widget's source size).
+//! A scene is 1920 × 1080. Each thing in it is `{ kind: "img" | "widget" | "text", id, src, name, x, y, w, h, nw, nh, op }`:
+//! where it is and how big, in the scene's pixels, its own size (a picture's pixels, a widget's source size, the
+//! words' shape), and how much of it shows (op, 10 to 100; 100 when it isn't set). Words have text, color and look
+//! (plain, bold, shadow, outline).
 //! The list's order is the order they're drawn in: the last is on top. Everything keeps its shape.
 use serde_json::{json, Value};
 
@@ -93,6 +95,62 @@ pub fn add_widget(items: &mut Vec<Value>, id: &str, size: Option<(f64, f64)>) ->
     items.push(v);
     Some(items.len() - 1)
 }
+
+/// The words a new text thing starts with
+pub const WORDS: &str = "Your words here";
+
+/// About how big some words are at a font size: (width, height) in the scene's pixels. The page measures the real
+/// words and fits them to the box, so this only gives the box its shape
+pub fn words_size(text: &str, fs: f64) -> (f64, f64) {
+    let longest = text.chars().count().max(1) as f64;
+    ((longest * 0.56 * fs + 0.5 * fs).round(), (1.3 * fs).round())
+}
+
+/// Your own words added, white and bold: where they are in the list
+pub fn add_words(items: &mut Vec<Value>) -> usize {
+    let (nw, nh) = words_size(WORDS, 96.0);
+    let (x, y, w, h) = place(items, nw, nh);
+    let mut v = json!({ "kind": "text", "src": "", "name": WORDS, "text": WORDS, "color": "#ffffff", "look": "bold", "nw": nw, "nh": nh });
+    put(&mut v, x, y, w, h);
+    items.push(v);
+    items.len() - 1
+}
+
+/// The words changed: the box takes the new words' shape at the same size of letters, round the same middle. Words
+/// that'd be wider than the scene are made smaller to fit it, and the box is kept inside the scene's edges
+pub fn set_words(v: &mut Value, text: &str) {
+    let text: String = text.chars().filter(|c| !c.is_control()).take(120).collect();
+    let (x, y, w, h) = rect(v);
+    let (nw, _) = own(v);
+    let (nw2, nh2) = words_size(&text, 96.0);
+    let k = (w / nw).min(W * 0.96 / nw2);
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (w2, h2) = (nw2 * k, nh2 * k);
+    let x = (cx - w2 / 2.0).clamp(0.0, (W - w2).max(0.0));
+    let y = (cy - h2 / 2.0).clamp(-h2 / 2.0, H - h2 / 2.0);
+    v["text"] = json!(text);
+    v["name"] = json!(if text.trim().is_empty() { "Your Words".to_string() } else { short(text.trim(), 26) });
+    v["nw"] = json!(nw2);
+    v["nh"] = json!(nh2);
+    put(v, x, y, w2, h2);
+}
+
+/// Words kept short for a name: cut after a whole word, with … after them
+fn short(text: &str, most: usize) -> String {
+    if text.chars().count() <= most { return text.to_string(); }
+    let cut: String = text.chars().take(most).collect();
+    let cut = match cut.rfind(' ') { Some(i) if i > most / 2 => cut[..i].to_string(), _ => cut };
+    format!("{}\u{2026}", cut.trim_end_matches([' ', ',', '.', ':', ';']))
+}
+
+/// A colour as typed (#rgb or #rrggbb, with or without its #): kept only when it's one
+pub fn colour(s: &str) -> Option<String> {
+    let h = s.trim().trim_start_matches('#');
+    (matches!(h.len(), 3 | 6) && h.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("#{}", h.to_ascii_lowercase()))
+}
+
+/// How much of a thing shows: 100 all of it, down to 10
+pub fn set_see(v: &mut Value, op: f64) { v["op"] = json!(op.clamp(10.0, 100.0).round()); }
 
 /// The things under a point (as fractions of the scene), the one on top first
 fn under_point(items: &[Value], fx: f64, fy: f64) -> Vec<usize> {
@@ -238,5 +296,33 @@ mod tests {
         assert_eq!(it.iter().map(|v| v["name"].as_str().unwrap_or("")).collect::<Vec<_>>(), ["Square", "Timer", "Goals"]);
         assert!(!has_raid(&it));
         assert_eq!(config(&it)["items"].as_array().map(|a| a.len()), Some(3));
+    }
+
+    #[test]
+    fn words_keep_their_letter_size_when_changed_and_colours_are_checked() {
+        let mut it = Vec::new();
+        assert_eq!(add_words(&mut it), 0);
+        assert_eq!((it[0]["kind"].as_str(), it[0]["text"].as_str()), (Some("text"), Some(WORDS)));
+        set_box(&mut it[0], 0.3, 0.3, 0.2);
+        let (x, y, w, h) = rect(&it[0]);
+        set_words(&mut it[0], "Be right back, grabbing a drink");
+        let (x2, y2, w2, h2) = rect(&it[0]);
+        // (the same size of letters, round the same middle)
+        assert!(w2 > w * 1.5 && (h2 - h).abs() <= 1.0, "{w} {h} {w2} {h2}");
+        assert!(((x2 + w2 / 2.0) - (x + w / 2.0)).abs() <= 1.0 && ((y2 + h2 / 2.0) - (y + h / 2.0)).abs() <= 1.0);
+        // (too wide for the scene: smaller, and inside it)
+        set_box(&mut it[0], 0.3, 0.5, 0.6);
+        set_words(&mut it[0], "Be right back, I'm grabbing a drink and some snacks");
+        let (x3, _, w3, _) = rect(&it[0]);
+        assert!(x3 >= 0.0 && x3 + w3 <= 1920.0 + 1.0, "{x3} {w3}");
+        assert_eq!(it[0]["name"], "Be right back, I'm\u{2026}");
+        set_words(&mut it[0], "");
+        assert_eq!(it[0]["name"], "Your Words");
+        assert_eq!(colour("FFF"), Some("#fff".into()));
+        assert_eq!(colour(" #8E9bff "), Some("#8e9bff".into()));
+        assert_eq!(colour("red"), None);
+        assert_eq!(colour("#12345"), None);
+        set_see(&mut it[0], 5.0);
+        assert_eq!(it[0]["op"], 10.0);
     }
 }

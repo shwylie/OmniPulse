@@ -851,7 +851,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 stepper("lyricsLines", "Lines Shown", "The one being sung and the next ones.", counts(1, 9)),
                 tog("lyricsBefore", "Show the Line Before", "The line just sung, above the one being sung."),
                 note("Scrolling"),
-                sel("lyricsScroll", "Scrolling", "How the lines move on as each one's sung.", &[(json!("smooth"), "Smooth (slides up)"), (json!("jump"), "Jump (straight to the next line)")]),
+                sel("lyricsScroll", "Scrolling", "How the lines move on as each one's sung.", &[(json!("smooth"), "Smooth (Slides Up)"), (json!("jump"), "Jump (Straight to the Next Line)")]),
                 stepper("lyricsScrollMs", "Scroll Speed", "How long each slide takes.", (100..=1500).step_by(100).map(|x| (json!(x), format!("{:.1} s", x as f64 / 1000.0))).collect()),
                 sel("lyricsScrollPlace", "Sung Line Sits At", "", &[(json!("top"), "At the top, with the next lines below"), (json!("middle"), "In the middle, with sung lines above")]),
                 tog("lyricsFadeEdges", "Fade the Edges", "Lines dissolve in at the bottom and out at the top, instead of being cut off."),
@@ -916,7 +916,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             button("out2Restart", "Not Being Heard?", "Restart OmniPulse Offset", "Starts OmniPulse Offset again, fresh, without stopping your music."),
         ],
         _ => vec![
-            sel("recentWindow", "Time Frame", "What counts as heard lately.", &[(json!("day"), "Past day"), (json!("week"), "Past week"), (json!("month"), "Past month")]),
+            sel("recentWindow", "Time Frame", "What counts as heard lately.", &[(json!("day"), "Past Day"), (json!("week"), "Past Week"), (json!("month"), "Past Month")]),
         ],
     }
 }
@@ -1089,5 +1089,69 @@ mod tests {
         assert_eq!(addrs.len(), 12);
         assert!(addrs.contains(&"http://127.0.0.1:7878/alerts"));
         assert!(addrs.contains(&"http://127.0.0.1:7878/alert?type=raid&user=NAME&amount=VIEWERS"));
+    }
+}
+
+/// A long page's tabs: each tab's name and the heading it starts at ("^": the page's first setting, under its
+/// notes at the top). What's above the first tab's heading shows over the tabs, on every tab
+fn tab_breaks(name: &str) -> &'static [(&'static str, &'static str)] {
+    match name {
+        "dockchat" => &[("What It Shows", "What It Shows"), ("Highlights", "Highlighted Messages"), ("Look", "Look"), ("Moderating", "Moderating"), ("Chatting Back", "Chatting Back")],
+        "rally" => &[("Setting Up", "In Chat Games"), ("The Track", "The Track"), ("The Race", "Viewers")],
+        "pinball" => &[("Setting Up", "In Chat Games"), ("The Game", "The Game"), ("Subs and Endings", "Subs, Gifts and Bits")],
+        "dockfeed" => &[("What It Shows", "What It Shows"), ("Look", "How It Looks"), ("Events", "Events: Community"), ("Stream and Music", "Events: Stream")],
+        "lyricsw" => &[("Look", "In Your Streaming Software"), ("Colours", "Colours"), ("Lines and Timing", "Lines")],
+        "multichat" => &[("How It Looks", "In Your Streaming Software"), ("What It Shows", "What It Shows")],
+        "widget" => &[("Layout", "In Your Streaming Software"), ("Theme", "Theme"), ("What It Shows", "What It Shows")],
+        "alerts" => &[("Your Alerts", "^"), ("Design", "How They Look"), ("Motion and Sound", "How They Come In"), ("Where They Come From", "Where They Come From")],
+        "dockviewers" => &[("Who It Lists", "Who It Lists"), ("Look", "Look")],
+        _ => &[],
+    }
+}
+
+/// A heading on a page: a short note
+fn is_head(f: &Value) -> bool { f["type"] == "note" && f["label"].as_str().is_some_and(|l| l.chars().count() <= 32) }
+
+/// A page's tabs, where each starts in its fields: (name, its first field). Only those whose heading is there now
+pub fn tabs_of(name: &str, fields: &[Value]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for (tab, head) in tab_breaks(name) {
+        let at = if *head == "^" { fields.iter().position(|f| f["type"] != "note") } else { fields.iter().position(|f| is_head(f) && f["label"].as_str() == Some(head)) };
+        if let Some(at) = at {
+            if out.last().is_none_or(|l| l.1 < at) { out.push((tab.to_string(), at)); }
+        }
+    }
+    if out.len() < 2 { out.clear(); }
+    out
+}
+
+/// The page as one tab shows it: what's above the tabs, the tabs' row, then that tab's own fields
+pub fn in_tab(fields: Vec<Value>, tabs: &[(String, usize)], open: usize) -> Vec<Value> {
+    if tabs.len() < 2 { return fields; }
+    let open = open.min(tabs.len() - 1);
+    let end = tabs.get(open + 1).map(|t| t.1).unwrap_or(fields.len());
+    let mut out: Vec<Value> = fields[..tabs[0].1].to_vec();
+    out.push(json!({ "type": "tabs", "key": "", "label": "", "labels": tabs.iter().map(|t| t.0.clone()).collect::<Vec<_>>(), "value": tabs[open].0 }));
+    out.extend(fields[tabs[open].1..end].iter().cloned());
+    out
+}
+
+#[cfg(test)]
+mod tab_tests {
+    /// The long pages split at their headings, and none of their tabs is empty
+    #[test]
+    fn long_pages_split_into_tabs() {
+        for (name, n) in [("dockchat", 5), ("rally", 3), ("pinball", 3), ("dockfeed", 4), ("lyricsw", 3), ("multichat", 2), ("widget", 3), ("alerts", 4), ("dockviewers", 2)] {
+            let vals = super::values(name, &serde_json::json!({}));
+            let f = super::fields(name, &vals, &serde_json::json!({}), "x");
+            let tabs = super::tabs_of(name, &f);
+            assert_eq!(tabs.len(), n, "{name}");
+            for k in 0..n {
+                let shown = super::in_tab(f.clone(), &tabs, k);
+                assert_eq!(shown.iter().filter(|x| x["type"] == "tabs").count(), 1, "{name}");
+                assert!(shown.len() > tabs[0].1 + 2, "{name} tab {k} is empty");
+            }
+        }
+        assert!(super::tabs_of("discord", &super::fields("discord", &serde_json::Map::new(), &serde_json::json!({}), "x")).is_empty());
     }
 }

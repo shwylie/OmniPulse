@@ -268,7 +268,42 @@ export global RainPics {
 
 /// The Scene Creator's scene: each thing in it, where it is and how big (as fractions of the scene), its picture
 /// if it's one of yours, and the picked one's box
-export struct SceneRect { x: float, y: float, w: float, h: float, name: string, pic: image, has-pic: bool, picked: bool, widget: bool }
+export struct SceneRect { x: float, y: float, w: float, h: float, name: string, pic: image, has-pic: bool, picked: bool, widget: bool, op: float }
+/// How tall the open page is, all of it, and how much of it shows: for the self-test's measures
+export global PageSize {
+    in-out property <length> h;
+    in-out property <length> seen;
+    // (one more: the page goes back to its top, as when another tab's opened)
+    in-out property <int> top;
+}
+
+/// A long page's tabs: one for each part of it, the open one lit and underlined
+component SheetTabs inherits Rectangle {
+    in property <[string]> names;
+    in property <[string]> ids;
+    in property <string> value;
+    callback picked(string);
+    height: tl.preferred-height;
+    // (the line under them all)
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.text.with-alpha(0.12); }
+    tl := HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        for n[i] in root.names: tab := Rectangle {
+            property <bool> on: root.ids[i] == root.value;
+            horizontal-stretch: 0;
+            min-width: 0px;
+            preferred-width: tt.preferred-width + 28px;
+            height: 40px;
+            border-radius: 8px;
+            background: tta.has-hover && !self.on ? Theme.text.with-alpha(0.06) : transparent;
+            tt := Text { text: n; color: tab.on ? Theme.text : Theme.muted; font-size: 14px; font-weight: tab.on ? 800 : 600; horizontal-alignment: center; vertical-alignment: center; overflow: elide; width: parent.width - 16px; }
+            if tab.on: Rectangle { y: tab.height - 3px; height: 3px; x: 10px; width: parent.width - 20px; border-radius: 2px; background: Theme.accent; }
+            tta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(root.ids[i]); } }
+        }
+    }
+}
+
 export global SceneLook {
     in-out property <[SceneRect]> items;
     in-out property <bool> has-sel;
@@ -355,7 +390,7 @@ export struct BotTile { id: string, name: string, state: string, line1: string, 
 export struct BotFeat { id: string, name: string, note: string, on: bool, open: bool, changed: bool }
 export struct BotStep { id: string, title: string, note: string, state: string, optional: bool }
 export struct BotLine { who: string, heard: string, did: string, platform: string }
-export struct BotField { key: string, kind: string, label: string, note: string, value: string, extra: string, changed: bool, sub: bool, n: int, opts: [string], opt-ids: [string], c1: color, c2: color, cols: [color], flags: [bool], words: styled-text, pic: image }
+export struct BotField { key: string, kind: string, label: string, note: string, value: string, extra: string, changed: bool, sub: bool, n: int, longest: int, opts: [string], opt-ids: [string], c1: color, c2: color, cols: [color], flags: [bool], words: styled-text, pic: image }
 // (an artist you follow: whether on SoundCloud and on Spotify, for its menu)
 export struct Item { name: string, sub: string, art: image, plat: string, on-sc: bool, on-sp: bool, on-yt: bool, row: Row }
 /// A page being loaded: each platform it asks, and whether it's answered yet
@@ -2872,26 +2907,36 @@ component SuiteHero inherits Rectangle {
                 } }
             }
             Text { text: root.blurb; color: root.ink2; font-size: 12px; overflow: elide; }
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                // (Mod View's platforms, each in its colour: lit and "Signed In" while you are)
-                if root.flip: Rectangle {
-                    height: 22px; width: ptw.preferred-width + 30px; border-radius: 11px;
-                    background: root.tw ? root.c-tw.with-alpha(0.22) : transparent; border-width: 1px; border-color: root.tw ? root.c-tw : Theme.muted.with-alpha(0.5);
-                    Rectangle { x: 8px; y: 7px; width: 8px; height: 8px; border-radius: 4px; background: root.tw ? root.c-tw : Theme.muted; }
-                    ptw := Text { x: 21px; height: parent.height; vertical-alignment: center; text: root.tw ? "Twitch: Signed In" : "Twitch"; color: root.tw ? Theme.text : Theme.muted; font-size: 11px; font-weight: 700; }
-                }
-                if root.flip: Rectangle {
-                    height: 22px; width: pkk.preferred-width + 30px; border-radius: 11px;
-                    background: root.kk ? root.c-kk.with-alpha(0.18) : transparent; border-width: 1px; border-color: root.kk ? root.c-kk : Theme.muted.with-alpha(0.5);
-                    Rectangle { x: 8px; y: 7px; width: 8px; height: 8px; border-radius: 4px; background: root.kk ? root.c-kk : Theme.muted; }
-                    pkk := Text { x: 21px; height: parent.height; vertical-alignment: center; text: root.kk ? "Kick: Signed In" : "Kick"; color: root.kk ? Theme.text : Theme.muted; font-size: 11px; font-weight: 700; }
-                }
-                for t in root.tags: Rectangle {
-                    height: 22px; width: tt.preferred-width + 18px; border-radius: 11px;
-                    background: #00000030; border-width: 1px; border-color: root.ink.with-alpha(0.2);
-                    tt := Text { x: 9px; height: parent.height; vertical-alignment: center; text: t; color: root.ink; font-size: 11px; font-weight: 600; }
+            // (the tags in a narrow window: as many as fit, the rest cut off at the card's edge, never making the page wider)
+            Rectangle {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                height: 22px;
+                clip: true;
+                HorizontalLayout {
+                    x: 0px;
+                    width: max(parent.width, self.preferred-width);
+                    spacing: 6px;
+                    alignment: start;
+                    // (Mod View's platforms, each in its colour: lit and "Signed In" while you are)
+                    if root.flip: Rectangle {
+                        height: 22px; width: ptw.preferred-width + 30px; border-radius: 11px;
+                        background: root.tw ? root.c-tw.with-alpha(0.22) : transparent; border-width: 1px; border-color: root.tw ? root.c-tw : Theme.muted.with-alpha(0.5);
+                        Rectangle { x: 8px; y: 7px; width: 8px; height: 8px; border-radius: 4px; background: root.tw ? root.c-tw : Theme.muted; }
+                        ptw := Text { x: 21px; height: parent.height; vertical-alignment: center; text: root.tw ? "Twitch: Signed In" : "Twitch"; color: root.tw ? Theme.text : Theme.muted; font-size: 11px; font-weight: 700; }
+                    }
+                    if root.flip: Rectangle {
+                        height: 22px; width: pkk.preferred-width + 30px; border-radius: 11px;
+                        background: root.kk ? root.c-kk.with-alpha(0.18) : transparent; border-width: 1px; border-color: root.kk ? root.c-kk : Theme.muted.with-alpha(0.5);
+                        Rectangle { x: 8px; y: 7px; width: 8px; height: 8px; border-radius: 4px; background: root.kk ? root.c-kk : Theme.muted; }
+                        pkk := Text { x: 21px; height: parent.height; vertical-alignment: center; text: root.kk ? "Kick: Signed In" : "Kick"; color: root.kk ? Theme.text : Theme.muted; font-size: 11px; font-weight: 700; }
+                    }
+                    for t in root.tags: Rectangle {
+                        height: 22px; width: tt.preferred-width + 18px; border-radius: 11px;
+                        background: #00000030; border-width: 1px; border-color: root.ink.with-alpha(0.2);
+                        tt := Text { x: 9px; height: parent.height; vertical-alignment: center; text: t; color: root.ink; font-size: 11px; font-weight: 600; }
+                    }
                 }
             }
         }
@@ -4397,7 +4442,7 @@ component SceneEditor inherits Rectangle {
         x: 0;
         y: 0;
         width: root.width;
-        text: SceneLook.items.length == 0 ? "Your scene is empty. Add a picture or a widget below, and it shows here."
+        text: SceneLook.items.length == 0 ? "Your scene is empty. Add a picture, a widget or your own words below, and it shows here."
             : SceneLook.has-sel ? "Drag it to move it, or its white corner to make it bigger or smaller. Arrow keys nudge it (Shift for 10). The Delete key takes it away. Esc puts it down."
             : "Click a picture or a widget to pick it, then drag it where you'd like it. Where two overlap, click again for the one under it.";
         color: Theme.accent.mix(Theme.text, 0.5);
@@ -4425,6 +4470,7 @@ component SceneEditor inherits Rectangle {
             width: self.drag ? root.gw : parent.width * it.w;
             height: self.drag ? root.gh : parent.height * it.h;
             background: it.has-pic ? transparent : Theme.accent.with-alpha(root.live ? 0.35 : 0.16);
+            opacity: it.op;
             if it.has-pic: Image { width: parent.width; height: parent.height; source: it.pic; image-fit: fill; opacity: root.live ? 0.7 : 1; }
             if !it.has-pic: Text { width: parent.width; height: parent.height; text: it.name; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
         }
@@ -6219,12 +6265,97 @@ component PaletteGrid inherits Rectangle {
     }
 }
 
+/// Choices as buttons, as many to a row as fit the width (by the longest one's words): a narrow window, more rows.
+/// Its own width doesn't count towards the page's, so the page doesn't widen to fit it
+component ChipFlow inherits Rectangle {
+    in property <[string]> labels;
+    in property <[string]> ids;
+    in property <string> value;
+    in property <int> longest;
+    // optional: a tip for each choice, shown when you point at it
+    in property <[string]> tips;
+    callback picked(string);
+    property <int> per: max(1, min(8, floor((self.width + 6px) / (root.longest * 7.6px + 40px))));
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    height: cfl.preferred-height;
+    cfl := VerticalLayout {
+        x: 0px;
+        width: root.width;
+        spacing: 6px;
+        for r in ceil(root.labels.length / root.per): HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for k in min(root.per, root.labels.length - r * root.per): Rectangle {
+                width: cfc.width;
+                height: cfc.height;
+                cfc := Chip { label: root.labels[r * root.per + k]; on: root.value == root.ids[r * root.per + k]; clicked => { root.picked(root.ids[r * root.per + k]); } }
+                if root.tips.length > 0: Rectangle {
+                    cft := TouchArea { clicked => { root.picked(root.ids[r * root.per + k]); } }
+                    TipSpot { tip: root.tips[r * root.per + k]; hover: cft.has-hover; }
+                }
+            }
+        }
+    }
+}
+
+/// What an empty list says: what goes in it, how to fill it, and up to two buttons to start
+component EmptyHint inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    in property <string> a;
+    in property <string> b;
+    callback a-clicked();
+    callback b-clicked();
+    padding-top: 28px;
+    padding-bottom: 12px;
+    spacing: 8px;
+    alignment: start;
+    Text { text: root.title; color: Theme.text; font-size: 18px; font-weight: 800; font-family: Theme.head-font; horizontal-alignment: center; wrap: word-wrap; }
+    Text { text: root.text; color: Theme.muted; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+    if root.a != "": HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-top: 6px;
+        Pill { label: root.a; on: true; clicked => { root.a-clicked(); } }
+        if root.b != "": Pill { label: root.b; clicked => { root.b-clicked(); } }
+    }
+}
+
+/// One colour of a pair: its name, its swatch (click it for Windows' colour picker) and its code to type
+component HexPick inherits VerticalLayout {
+    in property <string> label;
+    in property <color> shown;
+    in property <string> value;
+    in property <string> hint;
+    callback set(string);
+    spacing: 4px;
+    Text { text: root.label; color: Theme.muted; font-size: 11px; font-weight: 600; }
+    HorizontalLayout {
+        spacing: 6px;
+        ColourPick { shown: root.shown; picked(h) => { root.set(h); } }
+        Rectangle {
+            width: 96px;
+            height: 36px;
+            clip: true;
+            border-radius: 9px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: hx.has-focus ? Theme.accent : Theme.line;
+            hx := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.value; accepted => { root.set(self.text); } }
+            if hx.text == "": Text { x: 10px; text: root.hint; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; }
+        }
+    }
+}
+
 component BotFieldRow inherits VerticalLayout {
     in property <BotField> f;
     callback set(string, string);
     callback act(string);
     spacing: 4px;
     if root.f.kind == "head": VerticalLayout { padding-top: 6px; ArtHead { text: root.f.label; } }
+    if root.f.kind == "tabs": SheetTabs { names: root.f.opts; ids: root.f.opt-ids; value: root.f.value; picked(i) => { root.set(root.f.key, i); } }
     if root.f.kind == "note": Text { text: root.f.label; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
     // (a QR code for a phone to scan: dark on white whatever the theme, as scanners want it)
     if root.f.kind == "qr": HorizontalLayout {
@@ -6336,7 +6467,8 @@ component BotFieldRow inherits VerticalLayout {
         if root.f.extra != "": IconButton { d: Icons.open; size: 30px; tint: Theme.accent; tip: root.f.note != "" ? root.f.note : "Open it in your browser"; clicked => { root.act("url:" + root.f.extra); } }
     }
     // (textenter: kept only as Enter is pressed (a font's name, not each letter of it on its way), with Use beside it)
-    if root.f.kind == "text" || root.f.kind == "password" || root.f.kind == "number" || root.f.kind == "textenter": VerticalLayout {
+    // (in a box as tall as its words wrap to, so a narrow window doesn't cut them off)
+    if root.f.kind == "text" || root.f.kind == "password" || root.f.kind == "number" || root.f.kind == "textenter": Rectangle { height: txl.preferred-height; txl := VerticalLayout {
         spacing: 4px;
         Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
@@ -6366,9 +6498,9 @@ component BotFieldRow inherits VerticalLayout {
         }
         if root.f.kind == "textenter": VerticalLayout { alignment: center; Pill { label: "Use It"; clicked => { inp.touched = true; root.set(root.f.key, inp.text); } } }
         }
-    }
+    } }
     // (actions side by side: a button each, done here, now)
-    if root.f.kind == "buttons": VerticalLayout {
+    if root.f.kind == "buttons": Rectangle { height: bul.preferred-height; bul := VerticalLayout {
         spacing: 8px;
         HorizontalLayout {
             spacing: 8px;
@@ -6376,37 +6508,45 @@ component BotFieldRow inherits VerticalLayout {
             for c[i] in root.f.opts: Pill { label: c; clicked => { root.act(root.f.opt-ids[i]); } }
         }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-    }
+    } }
     // (a goal, on one row: shown or not, what it counts, its name and its target)
-    if root.f.kind == "goalrow": HorizontalLayout {
-        spacing: 10px;
-        VerticalLayout { alignment: center; CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key + "On", self.checked ? "true" : "false"); } } }
-        Text { text: root.f.label; width: 84px; color: root.f.value == "true" ? Theme.text : Theme.muted; font-weight: 700; font-size: 13px; vertical-alignment: center; }
-        Rectangle {
-            horizontal-stretch: 1;
-            clip: true;
-            height: 36px;
-            border-radius: 9px;
-            background: Theme.bg;
-            border-width: 1px;
-            border-color: gname.has-focus ? Theme.accent : Theme.line;
-            gname := TextInput { x: 12px; width: parent.width - 24px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.extra; edited => { root.set(root.f.key + "Label", self.text); } }
-            if gname.text == "": Text { x: 12px; text: "Name, like " + root.f.label + " goal"; color: Theme.muted.with-alpha(0.6); font-size: 13px; vertical-alignment: center; }
+    if root.f.kind == "goalrow": VerticalLayout {
+        spacing: 8px;
+        // (shown or not, what it counts, and its own address; its name and target on the line under)
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout { alignment: center; CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key + "On", self.checked ? "true" : "false"); } } }
+            Text { horizontal-stretch: 1; text: root.f.label; color: root.f.value == "true" ? Theme.text : Theme.muted; font-weight: 700; font-size: 13px; vertical-alignment: center; }
+            // (this goal alone, as a Browser source of its own: its address copied)
+            VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 32px; tip: "Copy the address for just this goal"; clicked => { root.act("goaladdr:" + root.f.key); } } }
         }
-        Text { text: "Target"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
-        Rectangle {
-            width: 96px;
-            clip: true;
-            height: 36px;
-            border-radius: 9px;
-            background: Theme.bg;
-            border-width: 1px;
-            border-color: gtar.has-focus ? Theme.accent : Theme.line;
-            gtar := TextInput { x: 12px; width: parent.width - 24px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; input-type: InputType.decimal; text: root.f.note; edited => { root.set(root.f.key + "Target", self.text); } }
-            if gtar.text == "": Text { x: 12px; text: root.f.n; color: Theme.muted.with-alpha(0.6); font-size: 13px; vertical-alignment: center; }
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 60px;
+                clip: true;
+                height: 36px;
+                border-radius: 9px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: gname.has-focus ? Theme.accent : Theme.line;
+                gname := TextInput { x: 12px; width: parent.width - 24px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.extra; edited => { root.set(root.f.key + "Label", self.text); } }
+                if gname.text == "": Text { x: 12px; width: parent.width - 24px; text: "Name, like " + root.f.label + " goal"; color: Theme.muted.with-alpha(0.6); font-size: 13px; vertical-alignment: center; overflow: elide; }
+            }
+            Text { text: "Target"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+            Rectangle {
+                width: 84px;
+                clip: true;
+                height: 36px;
+                border-radius: 9px;
+                background: Theme.bg;
+                border-width: 1px;
+                border-color: gtar.has-focus ? Theme.accent : Theme.line;
+                gtar := TextInput { x: 12px; width: parent.width - 24px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; input-type: InputType.decimal; text: root.f.note; edited => { root.set(root.f.key + "Target", self.text); } }
+                if gtar.text == "": Text { x: 12px; text: root.f.n; color: Theme.muted.with-alpha(0.6); font-size: 13px; vertical-alignment: center; }
+            }
         }
-        // (this goal alone, as a Browser source of its own: its address copied)
-        VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 32px; tip: "Copy the address for just this goal"; clicked => { root.act("goaladdr:" + root.f.key); } } }
     }
     // (a list, a row each: typed into, taken out, one more added; kept as "a | b | c")
     if root.f.kind == "list" || root.f.kind == "piclist": VerticalLayout {
@@ -6444,10 +6584,10 @@ component BotFieldRow inherits VerticalLayout {
             alignment: start;
             // (under the boxes when there are some; at the start, under its words, when there are none)
             padding-left: root.f.opts.length > 0 ? 30px : 0px;
-            Chip { label: "+ Add one"; on: false; clicked => { root.act("list:" + root.f.key + ":add"); } }
+            Chip { label: "+ Add One"; on: false; clicked => { root.act("list:" + root.f.key + ":add"); } }
         }
     }
-    if root.f.kind == "addr": VerticalLayout {
+    if root.f.kind == "addr": Rectangle { height: adl.preferred-height; adl := VerticalLayout {
         spacing: 4px;
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
         HorizontalLayout {
@@ -6463,11 +6603,11 @@ component BotFieldRow inherits VerticalLayout {
             }
             VerticalLayout { alignment: center; IconButton { d: Icons.copy; size: 32px; tip: "Copy it"; clicked => { root.act("copy:" + root.f.value); } } }
         }
-    }
-    if root.f.kind == "reset": HorizontalLayout {
-        spacing: 12px;
-        VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
-        for c in [{ id: "stream", n: "Each Stream" }, { id: "daily", n: "Each Day" }, { id: "weekly", n: "Each Week" }, { id: "monthly", n: "Each Month" }, { id: "never", n: "Never" }]: VerticalLayout { alignment: center; Chip { label: c.n; on: root.f.value == c.id; clicked => { root.set(root.f.key, c.id); } } }
+    } }
+    if root.f.kind == "reset": VerticalLayout {
+        spacing: 6px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        ChipFlow { labels: ["Each Stream", "Each Day", "Each Week", "Each Month", "Never"]; ids: ["stream", "daily", "weekly", "monthly", "never"]; value: root.f.value; longest: 11; picked(i) => { root.set(root.f.key, i); } }
     }
     // (Auto-Ban's terms: one typed and Enter pressed adds it; each on a row of its own, with its × to take it off
     // the list and a cog for a ban reason of its own)
@@ -6747,29 +6887,33 @@ component BotFieldRow inherits VerticalLayout {
         }
     }
     // (a row of choices, as many as it has)
-    if root.f.kind == "chips": VerticalLayout {
+    if root.f.kind == "chips": Rectangle { height: cpl.preferred-height; cpl := VerticalLayout {
         spacing: 6px;
         Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
         // (a choice of animation (its key ends "Anim" or "anim", or it's how parts come in): each with its own playing
         // small on its button; a long row of choices: over as many rows as it takes)
-        if root.f.key == "hudF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter": VerticalLayout {
-            spacing: 6px;
-            for r in ceil(root.f.opts.length / 3): HorizontalLayout {
+        if root.f.key == "hudF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter": anw := Rectangle {
+            property <int> per: max(1, min(3, floor((self.width + 6px) / (root.f.longest * 7.6px + 80px))));
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            height: anl.preferred-height;
+            anl := VerticalLayout {
+                x: 0px;
+                width: anw.width;
                 spacing: 6px;
-                alignment: start;
-                for k in min(3, root.f.opts.length - r * 3): AnimChip { label: root.f.opts[r * 3 + k]; kind: root.f.opt-ids[r * 3 + k]; on: root.f.value == root.f.opt-ids[r * 3 + k]; clicked => { root.set(root.f.key, root.f.opt-ids[r * 3 + k]); } }
+                for r in ceil(root.f.opts.length / anw.per): HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for k in min(anw.per, root.f.opts.length - r * anw.per): AnimChip { label: root.f.opts[r * anw.per + k]; kind: root.f.opt-ids[r * anw.per + k]; on: root.f.value == root.f.opt-ids[r * anw.per + k]; clicked => { root.set(root.f.key, root.f.opt-ids[r * anw.per + k]); } }
+                }
             }
         }
-        if !(root.f.key == "hudF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter"): VerticalLayout {
-            spacing: 6px;
-            for r in ceil(root.f.opts.length / 8): HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                for k in min(8, root.f.opts.length - r * 8): Chip { label: root.f.opts[r * 8 + k]; on: root.f.value == root.f.opt-ids[r * 8 + k]; clicked => { root.set(root.f.key, root.f.opt-ids[r * 8 + k]); } }
-            }
-        }
-    }
+        // (as many to a row as fit the width, by the longest one's words; a narrow window, more rows. Its own
+        // width doesn't count towards the page's, so the page doesn't widen to fit it)
+        if !(root.f.key == "hudF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter"): ChipFlow { labels: root.f.opts; ids: root.f.opt-ids; value: root.f.value; longest: root.f.longest; picked(i) => { root.set(root.f.key, i); } }
+    } }
     // (choices too many for a row: a dropdown of them)
     if root.f.kind == "choose": VerticalLayout {
         spacing: 6px;
@@ -6814,7 +6958,7 @@ component BotFieldRow inherits VerticalLayout {
         }
     }
     // (your own two colours, together: how they blend, each one's swatch and code, and swapped with a click)
-    if root.f.kind == "colourpair": VerticalLayout {
+    if root.f.kind == "colourpair": Rectangle { height: cpv.preferred-height; cpv := VerticalLayout {
         spacing: 8px;
         Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
@@ -6825,50 +6969,34 @@ component BotFieldRow inherits VerticalLayout {
             clip: true;
             Rectangle { width: parent.width; height: parent.height; background: @linear-gradient(90deg, root.f.c1 0%, root.f.c2 100%); }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            alignment: start;
-            VerticalLayout {
-                spacing: 4px;
-                Text { text: "Main Colour"; color: Theme.muted; font-size: 11px; font-weight: 600; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    cpa := ColourPick { shown: root.f.c1; picked(h) => { root.set(root.f.key, h); } }
-                    Rectangle {
-                        width: 96px;
-                        height: 36px;
-                        clip: true;
-                        border-radius: 9px;
-                        background: Theme.bg;
-                        border-width: 1px;
-                        border-color: hxa.has-focus ? Theme.accent : Theme.line;
-                        hxa := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.value; accepted => { root.set(root.f.key, self.text); } }
-                        if hxa.text == "": Text { x: 10px; text: "#8e9bff"; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; }
-                    }
-                }
+        // (the two side by side, Swap between them; in a narrow column, the second under the first. Its own width
+        // doesn't count towards the page's)
+        cpw := Rectangle {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            height: cpw.width >= 400px ? 58px : 124px;
+            if cpw.width >= 400px: HorizontalLayout {
+                x: 0px; width: cpw.width;
+                spacing: 8px;
+                alignment: start;
+                HexPick { label: "Main Colour"; shown: root.f.c1; value: root.f.value; hint: "#8e9bff"; set(h) => { root.set(root.f.key, h); } }
+                VerticalLayout { alignment: end; Pill { label: "\u{21c4} Swap"; tip: "Swap the two colours"; clicked => { root.act("colourswap:" + root.f.key + ":" + root.f.opt-ids[0]); } } }
+                HexPick { label: "Second Colour"; shown: root.f.c2; value: root.f.opts[0]; hint: "#ff7ac8"; set(h) => { root.set(root.f.opt-ids[0], h); } }
             }
-            VerticalLayout { alignment: end; Pill { label: "\u{21c4} Swap"; tip: "Swap the two colours"; clicked => { root.act("colourswap:" + root.f.key + ":" + root.f.opt-ids[0]); } } }
-            VerticalLayout {
-                spacing: 4px;
-                Text { text: "Second Colour"; color: Theme.muted; font-size: 11px; font-weight: 600; }
+            if cpw.width < 400px: VerticalLayout {
+                x: 0px; width: cpw.width;
+                spacing: 8px;
                 HorizontalLayout {
-                    spacing: 6px;
-                    cpb := ColourPick { shown: root.f.c2; picked(h) => { root.set(root.f.opt-ids[0], h); } }
-                    Rectangle {
-                        width: 96px;
-                        height: 36px;
-                        clip: true;
-                        border-radius: 9px;
-                        background: Theme.bg;
-                        border-width: 1px;
-                        border-color: hxb.has-focus ? Theme.accent : Theme.line;
-                        hxb := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.f.opts[0]; accepted => { root.set(root.f.opt-ids[0], self.text); } }
-                        if hxb.text == "": Text { x: 10px; text: "#ff7ac8"; color: Theme.muted.with-alpha(0.6); font-size: 12px; vertical-alignment: center; }
-                    }
+                    spacing: 8px;
+                    alignment: start;
+                    HexPick { label: "Main Colour"; shown: root.f.c1; value: root.f.value; hint: "#8e9bff"; set(h) => { root.set(root.f.key, h); } }
+                    VerticalLayout { alignment: end; Pill { label: "\u{21c4} Swap"; tip: "Swap the two colours"; clicked => { root.act("colourswap:" + root.f.key + ":" + root.f.opt-ids[0]); } } }
                 }
+                HorizontalLayout { alignment: start; HexPick { label: "Second Colour"; shown: root.f.c2; value: root.f.opts[0]; hint: "#ff7ac8"; set(h) => { root.set(root.f.opt-ids[0], h); } } }
             }
         }
-    }
+    } }
     if root.f.kind == "hudedit": HudEditor { act(a) => { root.act(a); } }
     if root.f.kind == "sceneedit": SceneEditor { act(a) => { root.act(a); } }
     // (a widget's real page as its preview: the Visualiser's, as it's saved, moving to what's playing)
@@ -6915,10 +7043,10 @@ component BotFieldRow inherits VerticalLayout {
         VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
         for c in [{ id: "bars", n: "Bars" }, { id: "rings", n: "Rings" }]: VerticalLayout { alignment: center; Chip { label: c.n; on: root.f.value == c.id; clicked => { root.set(root.f.key, c.id); } } }
     }
-    if root.f.kind == "who": HorizontalLayout {
-        spacing: 12px;
-        VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
-        for c in [{ id: "everyone", n: "Everyone" }, { id: "subscribers", n: "Subscribers" }, { id: "vips", n: "VIPs" }, { id: "mods", n: "Moderators" }]: VerticalLayout { alignment: center; Chip { label: c.n; on: root.f.value == c.id; clicked => { root.set(root.f.key, c.id); } } }
+    if root.f.kind == "who": VerticalLayout {
+        spacing: 6px;
+        Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+        ChipFlow { labels: ["Everyone", "Subscribers", "VIPs", "Moderators"]; ids: ["everyone", "subscribers", "vips", "mods"]; value: root.f.value; longest: 11; picked(i) => { root.set(root.f.key, i); } }
     }
     // (a part that opens: its mark, its name, whether it's set up, and an arrow; clicked, open or shut)
     if root.f.kind == "fold": Rectangle {
@@ -6942,17 +7070,21 @@ component BotFieldRow inherits VerticalLayout {
             VerticalLayout { alignment: center; Chevron { open: root.f.extra == "open"; tint: fdta.has-hover ? Theme.text : Theme.muted; } }
         }
     }
-    if root.f.kind == "link": HorizontalLayout {
-        spacing: 12px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
-            if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+    // (in a box as tall as its words wrap to, so a narrow window doesn't cut them off)
+    if root.f.kind == "link": Rectangle {
+        height: lkl.preferred-height;
+        lkl := HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; wrap: word-wrap; }
+                if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            }
+            // (a web page: opened in your browser; anything else is done here, now)
+            VerticalLayout { alignment: center; IconButton { d: root.f.n == 1 ? Icons.open : Icons.play; size: 34px; tint: Theme.accent; tip: root.f.n == 1 ? "Open it in your browser" : "Do it now"; clicked => { root.act(root.f.extra); } } }
         }
-        // (a web page: opened in your browser; anything else is done here, now)
-        VerticalLayout { alignment: center; IconButton { d: root.f.n == 1 ? Icons.open : Icons.play; size: 34px; tint: Theme.accent; tip: root.f.n == 1 ? "Open it in your browser" : "Do it now"; clicked => { root.act(root.f.extra); } } }
     }
     // (Co-Stream: a guest's channel added by its name, with no sign-in: where they stream, the name, Add)
     if root.f.kind == "guestadd": ga := VerticalLayout {
@@ -7032,23 +7164,22 @@ component BotFieldRow inherits VerticalLayout {
             CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key, self.checked ? "true" : "false"); } }
         }
     }
-    // (a game, or anything with a page of its own: click it to open its page; its switch and Try beside it)
+    // (a game, or anything with a page of its own: Try, its gear for its settings (on or off), and its switch)
     if root.f.kind == "togglepage": Rectangle {
         height: tpl.preferred-height;
         if root.f.changed: Pulse { x: -8px; width: parent.width + 16px; height: parent.height + 8px; y: -4px; r: 10px; }
-        tpta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(root.f.opt-ids[root.f.opt-ids.length - 1]); } }
         tpl := HorizontalLayout {
             spacing: 12px;
             VerticalLayout {
                 horizontal-stretch: 1;
                 alignment: center;
                 spacing: 2px;
-                Text { text: root.f.label; color: tpta.has-hover ? Theme.accent : Theme.text; font-weight: 700; font-size: 13px; }
+                Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; wrap: word-wrap; }
                 if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             }
             if root.f.opts.length > 1: VerticalLayout { alignment: center; Pill { label: root.f.opts[0]; clicked => { root.act(root.f.opt-ids[0]); } } }
+            VerticalLayout { alignment: center; IconButton { d: Icons.gear; size: 32px; tip: root.f.label + ": its settings"; clicked => { root.act(root.f.opt-ids[root.f.opt-ids.length - 1]); } } }
             CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key, self.checked ? "true" : "false"); } }
-            VerticalLayout { alignment: center; Chevron { open: false; tint: tpta.has-hover ? Theme.text : Theme.muted; } }
         }
     }
     // an account: who's signed in (or nobody), and its sign-in opened here or copied for another browser
@@ -7741,6 +7872,11 @@ component BotPage inherits Rectangle {
             spacing: 18px;
             // (the settings: the width that's left, whatever their words' length)
             ScrollView {
+                init => { PageSize.h = self.content-height; PageSize.seen = self.visible-height; }
+                property <int> to-top: PageSize.top;
+                changed to-top => { self.content-y = 0; }
+                changed content-height => { PageSize.h = self.content-height; PageSize.seen = self.visible-height; }
+                changed visible-height => { PageSize.seen = self.visible-height; }
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 min-width: 0px;
@@ -7755,13 +7891,14 @@ component BotPage inherits Rectangle {
                     alignment: start;
                     for f in root.sheet-fields: VerticalLayout {
                         // (a heading and a note as they are; the preview's on the right; everything else in a card of its own)
-                        if f.kind == "head" || f.kind == "note": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
-                        if f.kind != "head" && f.kind != "note" && f.kind != "suiteprev" && f.kind != "gameprev": Rectangle {
+                        if f.kind == "head" || f.kind == "note" || f.kind == "tabs": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
+                        if f.kind != "head" && f.kind != "note" && f.kind != "tabs" && f.kind != "suiteprev" && f.kind != "gameprev": Rectangle {
                             background: Theme.panel;
                             border-radius: 12px;
                             border-width: 1px;
                             border-color: Theme.line;
                             // (as tall as what's in it, its words wrapped at the column's width)
+                            height: sfp.preferred-height;
                             sfp := VerticalLayout { padding: 14px; BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } } }
                         }
                     }
@@ -7813,6 +7950,11 @@ component BotPage inherits Rectangle {
         // (see-through, as the split pages: the page's gradient behind its cards; the page under it is hidden
         // while a sheet's open)
         ScrollView {
+            init => { PageSize.h = self.content-height; PageSize.seen = self.visible-height; }
+                property <int> to-top: PageSize.top;
+                changed to-top => { self.content-y = 0; }
+            changed content-height => { PageSize.h = self.content-height; PageSize.seen = self.visible-height; }
+            changed visible-height => { PageSize.seen = self.visible-height; }
             horizontal-scrollbar-policy: always-off;
             VerticalLayout {
                 padding-right: 12px;
@@ -7823,8 +7965,8 @@ component BotPage inherits Rectangle {
                     // (a setting inside an opened switch: set in under it)
                     padding-left: f.sub ? 28px : 0px;
                     // (a heading, a note and a preview as they are; everything else in a card of its own)
-                    if f.kind == "head" || f.kind == "note" || f.kind == "suiteprev": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
-                    if f.kind != "head" && f.kind != "note" && f.kind != "suiteprev": Rectangle {
+                    if f.kind == "head" || f.kind == "note" || f.kind == "tabs" || f.kind == "suiteprev": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
+                    if f.kind != "head" && f.kind != "note" && f.kind != "tabs" && f.kind != "suiteprev": Rectangle {
                         background: f.sub ? Theme.panel.mix(Theme.bg, 0.6) : Theme.panel;
                         border-radius: 12px;
                         border-width: 1px;
@@ -8443,6 +8585,9 @@ export component AppWindow inherits Window {
     in property <AlertTile> pf-alert-edit;
     // (where a settings page's last field ends: its scrolling stops there)
     in-out property <length> pf-last-bottom;
+    // (how tall a Settings category's page is, all of it, and how much of it shows: for the self-test's measures)
+    in-out property <length> set-page-h;
+    in-out property <length> set-page-seen;
     callback pf-save();
     in property <[SetRow]> set-rows-library;
     // (Missing Songs: the ones not found, then the ones given somewhere to play from (`on`); all of them shown or the first few)
@@ -9507,7 +9652,7 @@ export component AppWindow inherits Window {
                         for c[i] in root.chips: Chip { label: c; on: root.chip-on == i; clicked => { root.chip(i); } }
                         // (Search: leave out what you've liked)
                         if root.page == "search": Rectangle { width: 8px; }
-                        if root.page == "search": Chip { label: "Hide likes"; on: root.hide-likes; clicked => { root.hide-likes = !root.hide-likes; root.hide-likes-changed(root.hide-likes); } }
+                        if root.page == "search": Chip { label: "Hide Likes"; on: root.hide-likes; clicked => { root.hide-likes = !root.hide-likes; root.hide-likes-changed(root.hide-likes); } }
                     }
                     // play the page, shuffle it; Favourites only on the right
                     if root.page-kind == "tracks": HorizontalLayout {
@@ -9557,7 +9702,7 @@ export component AppWindow inherits Window {
                         if root.page == "playlist" && root.pl-collab != "": Rectangle { width: rp0.width; rp0 := Pill { label: root.pl-collab; y: 7px; clicked => { root.page-pl("collab"); } } }
                         if root.page == "playlist" && root.pl-own: Rectangle { width: rp1.width; rp1 := Pill { label: "Export"; tip: "Sends the SoundCloud songs to a SoundCloud playlist and the Spotify songs to a Spotify playlist. Doing it again updates them."; y: 7px; clicked => { root.page-pl("export"); } } }
                         if root.page == "playlist" && root.pl-merged: Rectangle { width: rp2.width; rp2 := Pill { label: "Unmerge"; tip: "Take out what each playlist combined into this one brought"; y: 7px; clicked => { root.page-pl("unmerge"); } } }
-                        if root.page == "playlist" && root.pl-own: Rectangle { width: rp3.width; rp3 := Pill { label: "Delete playlist"; y: 7px; clicked => { root.page-pl("delete"); } } }
+                        if root.page == "playlist" && root.pl-own: Rectangle { width: rp3.width; rp3 := Pill { label: "Delete Playlist"; y: 7px; clicked => { root.page-pl("delete"); } } }
                         Rectangle { horizontal-stretch: 1; }
                         // (Library and Rediscover: a list, or tiles)
                         if (root.page == "library" || root.page == "rediscover") && root.page-kind == "tracks": Rectangle {
@@ -9603,8 +9748,8 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.page == "sets": Rectangle { width: rp4.width; rp4 := Pill { label: "Liked only"; d: Icons.library; on: root.sets-liked; y: 7px; clicked => { root.sets-liked = !root.sets-liked; root.sets-liked-changed(root.sets-liked); } } }
-                        if root.page == "artist" && root.follow-more != "": Rectangle { width: rp5.width; rp5 := PlatPill { to: root.follow-more; label: "Also follow"; tip: root.follow-more == "spotify" ? "Also follow them on Spotify" : "Also follow them on SoundCloud"; y: 7px; clicked => { root.follow-more-click(); } } }
+                        if root.page == "sets": Rectangle { width: rp4.width; rp4 := Pill { label: "Liked Only"; d: Icons.library; on: root.sets-liked; y: 7px; clicked => { root.sets-liked = !root.sets-liked; root.sets-liked-changed(root.sets-liked); } } }
+                        if root.page == "artist" && root.follow-more != "": Rectangle { width: rp5.width; rp5 := PlatPill { to: root.follow-more; label: "Also Follow"; tip: root.follow-more == "spotify" ? "Also follow them on Spotify" : "Also follow them on SoundCloud"; y: 7px; clicked => { root.follow-more-click(); } } }
                         // (right-click: each platform on its own, as the web app's)
                         if root.page == "artist" && root.follow-label != "": Rectangle {
                             width: fpill.width;
@@ -9626,7 +9771,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle { width: rp6.width; rp6 := Pill { label: "Favourites only"; d: Icons.star; on: root.fav-only; y: 7px; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } } }
+                        Rectangle { width: rp6.width; rp6 := Pill { label: "Favourites Only"; d: Icons.star; on: root.fav-only; y: 7px; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } } }
                     }
                     // the list's column heads
                     if root.page-kind == "tracks" && !root.track-tiles: VerticalLayout {
@@ -9670,6 +9815,21 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    // (nothing in it: what goes here and how to fill it)
+                    if root.page-kind == "tracks" && root.rows.length == 0 && !(root.load-steps.length > 0 && root.load-page == root.page) && root.page != "search": EmptyHint {
+                        property <bool> filtered: root.search-text != "" || root.fav-only;
+                        title: self.filtered ? "Nothing Matches" : root.page == "library" ? "Your Library Is Empty" : root.page == "favourites" ? "No Favourites Yet" : root.page == "sets" ? "No Sets or Podcasts Yet" : root.page == "rediscover" ? "Nothing to Rediscover Yet" : root.page == "playlist" ? "This Playlist Is Empty" : "Nothing Here Yet";
+                        text: self.filtered ? "Nothing on this page matches. Clear the search box, or turn off Favourites Only." :
+                            root.page == "library" ? "Sign in to SoundCloud, Spotify or YouTube Music, or add a folder of music files. What you like there shows up here." :
+                            root.page == "favourites" ? "Click the star on any song to add it here." :
+                            root.page == "sets" ? "Liked sets, mixes and podcasts over 15 minutes show up here." :
+                            root.page == "rediscover" ? "Liked songs you haven't played in a while show up here. Like some songs with the heart to start." :
+                            root.page == "playlist" ? "Right-click any song and choose Add to Playlist." : "Songs show up here once there are some.";
+                        a: self.filtered ? "" : root.page == "library" ? "Sign In" : root.page == "favourites" || root.page == "rediscover" || root.page == "sets" ? "Go to Your Library" : "";
+                        b: !self.filtered && root.page == "library" ? "Add a Folder" : "";
+                        a-clicked => { if (root.page == "library") { root.nav("settings"); root.set-cat = "Integrations"; } else { root.nav("library"); } }
+                        b-clicked => { root.nav("settings"); root.set-cat = "Library"; }
+                    }
                     if root.page-kind == "tracks" && !root.track-tiles: track-list := ListView {
                         vertical-stretch: 1;
                         property <int> first: max(0, floor(-self.content-y / Theme.row-h));
@@ -9708,6 +9868,12 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         alignment: start;
                         for b[k] in root.artists-batch: PlatPill { from: root.artists-batch-to[k] == "spotify" ? "soundcloud" : "spotify"; to: root.artists-batch-to[k]; label: b; tip: root.artists-batch-tip[k]; clicked => { root.artists-batch-go(k); } }
+                    }
+                    if root.page-kind == "artists" && root.artists.length == 0 && !(root.load-steps.length > 0 && root.load-page == root.page): EmptyHint {
+                        title: root.search-text != "" ? "Nothing Matches" : "No Artists Yet";
+                        text: root.search-text != "" ? "No one you follow matches. Clear the search box to see everyone." : "Sign in to SoundCloud or Spotify, and the artists you follow there show up here.";
+                        a: root.search-text != "" ? "" : "Sign In";
+                        a-clicked => { root.nav("settings"); root.set-cat = "Integrations"; }
                     }
                     if root.page-kind == "artists": grid := ScrollView {
                         vertical-stretch: 1;
@@ -9803,7 +9969,7 @@ export component AppWindow inherits Window {
                                 spacing: 6px;
                                 HorizontalLayout {
                                     Text { text: "Tracks"; color: Theme.text; font-size: 20px; font-weight: 800; horizontal-stretch: 1; vertical-alignment: center; }
-                                    if root.rows.length > 8: Pill { label: "Show all"; clicked => { root.page-kind = "tracks"; } }
+                                    if root.rows.length > 8: Pill { label: "Show All"; clicked => { root.page-kind = "tracks"; } }
                                 }
                                 for r[i] in root.rows: VerticalLayout {
                                     if i < 8: TrackRow { item: r; index: i; compact: root.narrow || root.queue-open; lists: root.own-lists; removable: false; show-genres: true; genre(g) => { root.genre-search(g); } play => { root.play-row(i); keys.focus(); } act(a) => { root.row-action(i, a); } pick(m) => { root.row-pick(i, m); keys.focus(); } }
@@ -9859,7 +10025,7 @@ export component AppWindow inherits Window {
                                         Text { text: "Add some music to your likes or favourites with the heart or the star on any song. Discover and Rediscover will be built around it."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                     }
                                     VerticalLayout { alignment: center; Pill { label: "Pick Genres"; clicked => { root.taste-pick(); } } }
-                                    VerticalLayout { alignment: center; Pill { label: "Find music"; clicked => { ti.focus(); } } }
+                                    VerticalLayout { alignment: center; Pill { label: "Find Music"; clicked => { ti.focus(); } } }
                                 }
                             }
                             for sh[s] in root.shelves: ShelfView { shelf: sh; lists: root.own-lists; tile-clicked(k) => { root.tile(s, k); } tile-act(k, a) => { root.tile-act(s, k, a); } }
@@ -10122,6 +10288,9 @@ export component AppWindow inherits Window {
                     }
                     // Settings
                     if root.page-kind == "settings": ScrollView {
+                        init => { root.set-page-h = self.content-height; root.set-page-seen = self.visible-height; }
+                        changed content-height => { root.set-page-h = self.content-height; root.set-page-seen = self.visible-height; }
+                        changed visible-height => { root.set-page-seen = self.visible-height; }
                         // (a setting found by a search: scrolled to, a little under the top)
                         property <int> hin: Hi.n;
                         changed hin => { self.content-y = max(min(0px, self.content-y - (Hi.y - self.absolute-position.y - 120px)), self.visible-height - self.content-height); }
@@ -10511,16 +10680,13 @@ export component AppWindow inherits Window {
                                         spacing: 10px;
                                         HiTitle { text: "Visualiser"; }
                                         Text { text: "The music as it plays, while it's on screen and something's playing."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for v in [{ id: "off", n: "Off", t: "No visualiser" }, { id: "bars", n: "Bars", t: "Bars" }, { id: "mirror", n: "Mirror", t: "Bars from the middle" }, { id: "peaks", n: "Peaks", t: "Bars with their tops held" }, { id: "blocks", n: "Blocks", t: "An LED meter" }, { id: "dots", n: "Dots", t: "A grid of dots" }, { id: "wave", n: "Wave", t: "A smooth line" }, { id: "solid", n: "Solid Wave", t: "The wave, filled in" }, { id: "centre", n: "Centre", t: "The bass in the middle" }, { id: "glow", n: "Glow", t: "A glow round the cover" }, { id: "ring", n: "Ring", t: "Each frequency standing out round the cover" }, { id: "halo", n: "Halo", t: "Bars round the cover, which pulses with the beat" }]: Rectangle {
-                                                width: vc.width;
-                                                height: vc.height;
-                                                vc := Chip { label: v.n; on: root.viz-style == v.id; clicked => { root.viz-pick(v.id); } }
-                                                vca := TouchArea { clicked => { root.viz-pick(v.id); } }
-                                                TipSpot { tip: v.t; hover: vca.has-hover; }
-                                            }
+                                        ChipFlow {
+                                            labels: ["Off", "Bars", "Mirror", "Peaks", "Blocks", "Dots", "Wave", "Solid Wave", "Centre", "Glow", "Ring", "Halo"];
+                                            ids: ["off", "bars", "mirror", "peaks", "blocks", "dots", "wave", "solid", "centre", "glow", "ring", "halo"];
+                                            tips: ["No visualiser", "Bars", "Bars from the middle", "Bars with their tops held", "An LED meter", "A grid of dots", "A smooth line", "The wave, filled in", "The bass in the middle", "A glow round the cover", "Each frequency standing out round the cover", "Bars round the cover, which pulses with the beat"];
+                                            value: root.viz-style;
+                                            longest: 10;
+                                            picked(id) => { root.viz-pick(id); }
                                         }
                                         if root.gpu-on: HorizontalLayout {
                                             spacing: 6px;
@@ -10536,14 +10702,28 @@ export component AppWindow inherits Window {
                                         }
                                         if root.gpu-on: Text { text: "The GPU scenes are still being built, so they may change, and some may not look right yet."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                         if !root.gpu-on: Text { text: "Turn on Hardware Acceleration (below) for the GPU scenes: Smoke, Swarm and Ink. They're still being built (WIP)."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            Text { text: "Colours"; color: Theme.muted; font-size: 12px; vertical-alignment: center; width: 64px; }
-                                            for c in [{ id: "theme", n: "Your Colours", a: Theme.accent, b: Theme.accent-2 }, { id: "neon", n: "Neon", a: #ff3cac, b: #2b86ff }, { id: "phosphor", n: "Phosphor", a: #7dff8a, b: #10a35a }, { id: "sunset", n: "Sunset", a: #ffb347, b: #ff4f7b }, { id: "ice", n: "Ice", a: #a6f0ff, b: #5b6cff }, { id: "mono", n: "Mono", a: #ffffff, b: #8c95a8 }]: HorizontalLayout {
+                                        Text { text: "Colours"; color: Theme.muted; font-size: 12px; }
+                                        vpw := Rectangle {
+                                            property <[{id: string, n: string, a: color, b: color}]> pals: [{ id: "theme", n: "Your Colours", a: Theme.accent, b: Theme.accent-2 }, { id: "neon", n: "Neon", a: #ff3cac, b: #2b86ff }, { id: "phosphor", n: "Phosphor", a: #7dff8a, b: #10a35a }, { id: "sunset", n: "Sunset", a: #ffb347, b: #ff4f7b }, { id: "ice", n: "Ice", a: #a6f0ff, b: #5b6cff }, { id: "mono", n: "Mono", a: #ffffff, b: #8c95a8 }];
+                                            property <int> per: max(1, min(6, floor((self.width + 10px) / 170px)));
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            horizontal-stretch: 1;
+                                            height: pfl.preferred-height;
+                                            pfl := VerticalLayout {
+                                                x: 0px;
+                                                width: parent.width;
                                                 spacing: 6px;
-                                                VerticalLayout { alignment: center; Rectangle { width: 14px; height: 14px; border-radius: 7px; background: @linear-gradient(135deg, c.a 0%, c.b 100%); } }
-                                                Chip { label: c.n; on: VizLook.palette == c.id; clicked => { root.viz-palette(c.id); } }
+                                                for r in ceil(vpw.pals.length / vpw.per): HorizontalLayout {
+                                                    spacing: 10px;
+                                                    alignment: start;
+                                                    for k in min(vpw.per, vpw.pals.length - r * vpw.per): HorizontalLayout {
+                                                        property <{id: string, n: string, a: color, b: color}> c: vpw.pals[r * vpw.per + k];
+                                                        spacing: 6px;
+                                                        VerticalLayout { alignment: center; Rectangle { width: 14px; height: 14px; border-radius: 7px; background: @linear-gradient(135deg, c.a 0%, c.b 100%); } }
+                                                        Chip { label: c.n; on: VizLook.palette == c.id; clicked => { root.viz-palette(c.id); } }
+                                                    }
+                                                }
                                             }
                                         }
                                         GroupLine { }
@@ -10557,7 +10737,7 @@ export component AppWindow inherits Window {
                                             VerticalLayout {
                                                 horizontal-stretch: 1;
                                                 HiTitle { text: "Full Screen"; }
-                                                Text { text: "Fills the whole window with the cover, what's playing and the visualiser. Press Escape to close it."; color: Theme.muted; font-size: 12px; }
+                                                Text { text: "Fills the whole window with the cover, what's playing and the visualiser. Press Escape to close it."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                             }
                                             VerticalLayout { alignment: center; IconButton { d: Icons.open; size: 36px; tint: Theme.accent; tip: "Open it full screen"; clicked => { root.viz-full = true; root.viz-place("full", true); } } }
                                         }
@@ -11340,6 +11520,8 @@ export component AppWindow inherits Window {
                             // (as far as its last field, not the layout's own guess: that measures each description
                             // as if squeezed to nothing, a word to a line, and left thousands of pixels of empty space)
                             viewport-height: root.pf-last-bottom > 0 ? max(self.visible-height, root.pf-last-bottom + 24px) : self.visible-height;
+                            property <int> to-top: PageSize.top;
+                            changed to-top => { self.content-y = 0; }
                             vertical-stretch: 1;
                             VerticalLayout {
                             spacing: 12px;
@@ -11363,7 +11545,7 @@ export component AppWindow inherits Window {
                             // (its height from its layout, which knows how its notes wrap: a preferred height
                             // reads them as one line)
                             for f[i] in root.pf-fields: Rectangle {
-                             property <bool> bare: f.kind == "note" || f.kind == "alerttiles" || f.kind == "alertcanvas";
+                             property <bool> bare: f.kind == "note" || f.kind == "tabs" || f.kind == "alerttiles" || f.kind == "alertcanvas";
                              background: self.bare ? transparent : Theme.panel;
                              border-radius: self.bare ? 0px : 12px;
                              border-width: self.bare ? 0px : 1px;
@@ -11381,6 +11563,8 @@ export component AppWindow inherits Window {
                              spacing: 6px;
                              // instructions: just text
                              if f.kind == "note" && f.label.character-count <= 32: VerticalLayout { padding-top: 8px; SectionHead { text: f.label; } }
+                             // (a long page's tabs)
+                             if f.kind == "tabs": SheetTabs { names: f.options; ids: f.options; value: f.value; picked(n) => { root.pf-set(i, n); } }
                              if f.kind == "note" && f.label.character-count > 32: Text { text: f.label; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                              // a sound's waveform: where its trims are (shares of it), then its outline's 160 heights
                              if f.kind == "wave": VerticalLayout {
@@ -11488,7 +11672,7 @@ export component AppWindow inherits Window {
                                   spacing: 4px;
                                   for o[k] in f.options: VerticalLayout { alignment: center; Chip { label: o; on: k == f.at; clicked => { root.pf-set(i, "\u{2}" + k); } } }
                               }
-                              if f.kind == "select" && f.options.length > 3: VerticalLayout { alignment: center; Dropdown { options: f.options; current: f.at; picked(k) => { root.pf-set(i, "\u{2}" + k); } } }
+                              if (f.kind == "select" && f.options.length > 3) || f.kind == "selectd": VerticalLayout { alignment: center; Dropdown { options: f.options; current: f.at; picked(k) => { root.pf-set(i, "\u{2}" + k); } } }
                               // a size or a count: − and + (as the web app's)
                               if f.kind == "stepper": VerticalLayout { alignment: center; Stepper { value: f.value; can-down: f.at > 0; can-up: f.at < f.options.length - 1; down => { root.pf-set(i, "\u{2}" + (f.at - 1)); } up => { root.pf-set(i, "\u{2}" + (f.at + 1)); } } }
                               // a level: a slider, its value beside it (and with "rangenum", a box to type it in too)
@@ -12924,7 +13108,7 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 8px;
-                                        Text { text: "Genres you like"; color: Theme.text; font-size: 17px; font-weight: 800; }
+                                        Text { text: "Genres You Like"; color: Theme.text; font-size: 17px; font-weight: 800; }
                                         Text { text: "Pick a few genres, then the styles inside them. Discover and autoplay begin there."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
                                         HorizontalLayout { alignment: start; padding-top: 4px; Pill { label: root.taste-label == "Get Better Recommendations" ? "Pick Genres" : root.taste-label; on: true; clicked => { root.taste-pick(); } } }
                                     }
@@ -13010,7 +13194,7 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 8px;
-                                        Text { text: "Seamless Mix"; color: Theme.text; font-size: 17px; font-weight: 800; }
+                                        Text { text: "Seamless Mix (WIP)"; color: Theme.text; font-size: 17px; font-weight: 800; }
                                         Text { text: "Songs flow into each other like a DJ's set: on the beat, in key, with no gaps. It's still being built, so some changes may not sound right yet. When it's off, songs fade into each other."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
                                     }
                                     VerticalLayout { alignment: center; CenterToggle { checked: root.mix-on; toggled => { root.mix-toggle(); } } }
@@ -13071,7 +13255,7 @@ export component AppWindow inherits Window {
                             for t in [
                                 { d: Icons.library, n: "The Sidebar", s: "Your Library, Discover, Rediscover, artists and stats, with your playlists below." },
                                 { d: Icons.play, n: "The Player", s: "At the bottom. Click what's playing to open Now Playing and its lyrics." },
-                                { d: Icons.mix, n: "Seamless Mix", s: "The button is in the title bar. With it on, rate each change with the thumbs beside it." },
+                                { d: Icons.mix, n: "Seamless Mix (WIP)", s: "The button is in the title bar. With it on, rate each change with the thumbs beside it." },
                                 { d: Icons.gear, n: "Settings", s: "The gear at the top right of each page. The search box there finds any setting." },
                             ]: HorizontalLayout {
                                 spacing: 12px;
@@ -13206,7 +13390,7 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Pill { label: "From a File..."; tip: "A file with the keys in it, such as Google's credentials file. They're filled in for you."; clicked => { root.ks-file(); } }
                     Pill { label: "Cancel"; clicked => { root.ks-open = false; } }
-                    Pill { label: "Save and sign in"; on: true; clicked => { root.ks-save(); } }
+                    Pill { label: "Save and Sign In"; on: true; clicked => { root.ks-save(); } }
                 }
             }
         }
@@ -13269,7 +13453,7 @@ export component AppWindow inherits Window {
                             spacing: 6px;
                             alignment: start;
                             Pill { label: "Change Cover"; clicked => { root.tp-cover-find(); } }
-                            if root.tp-cover-changed: Pill { label: "Its Own Cover"; clicked => { root.tp-cover-pick(-1); } }
+                            if root.tp-cover-changed: Pill { label: "Back to the Original Cover"; clicked => { root.tp-cover-pick(-1); } }
                         }
                     }
                 }
@@ -13841,7 +14025,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;
-                    Pill { label: "Copy invite"; clicked => { root.jam-copy(); } }
+                    Pill { label: "Copy Invite"; clicked => { root.jam-copy(); } }
                     Pill { label: "End Jam"; clicked => { root.jam-end(); } }
                     Pill { label: "Close"; on: true; clicked => { root.jam-open = false; } }
                 }

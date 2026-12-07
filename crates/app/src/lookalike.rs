@@ -52,7 +52,7 @@ pub fn likely_same(a: &Track, b: &Track) -> bool {
 pub enum Choice { Both, Old, New }
 
 impl Choice {
-    pub fn label(self) -> &'static str { match self { Choice::Both => "Keep both", Choice::Old => "Keep the one there", Choice::New => "Use the new one" } }
+    pub fn label(self) -> &'static str { match self { Choice::Both => "Keep Both", Choice::Old => "Keep the One There", Choice::New => "Use the New One" } }
     pub fn next(self) -> Choice { match self { Choice::Both => Choice::Old, Choice::Old => Choice::New, Choice::New => Choice::Both } }
 }
 

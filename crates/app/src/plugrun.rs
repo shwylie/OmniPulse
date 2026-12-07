@@ -1305,7 +1305,7 @@ mod tests {
 
     #[test]
     fn chat_games_plays_plunge_and_pancake_as_rounds() {
-        // (Plunge It!: poked, its page's report ends it, the top plunger wins; Pancake Tower: the same, said as a topple)
+        // (Plunge It!: poked, its page's report ends it, the top plunger wins; Pancake Tower: the loser named, the rest share)
         let _one = one_at_a_time();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1332,12 +1332,14 @@ mod tests {
         rt.block_on(p.call("suiteTest", vec![json!("gamespancake")])).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(last_games(&asked)["games"]["round"]["name"], json!("Stack Attack"));
-        rt.block_on(p.call("dock", vec![json!({ "do": "pancake", "ev": "over", "id": "k1", "won": true, "winner": "PixelPanda", "loser": "Moth_Lamp", "text": "Moth_Lamp toppled it!" })])).unwrap();
+        rt.block_on(p.call("dock", vec![json!({ "do": "pancake", "ev": "over", "id": "k1", "loser": "Moth_Lamp", "text": "Moth_Lamp tumbled the tower!", "players": [{ "user": "PixelPanda", "login": "pixelpanda" }, { "user": "Moth_Lamp", "login": "moth_lamp" }, { "user": "NoodleKing", "login": "noodleking" }] })])).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let st = last_games(&asked);
         stop(&p.id);
-        assert_eq!(st["games"]["done"]["winner"], json!("PixelPanda"), "{st:#}");
-        assert_eq!(st["games"]["done"]["answer"], json!("Moth_Lamp toppled the tower."));
+        // (the loser gets nothing, the other two share the pot: no winner of the round)
+        assert_eq!(st["games"]["done"]["winner"], json!(""), "{st:#}");
+        assert_eq!(st["games"]["done"]["head"], json!("Moth_Lamp tumbled the tower!"));
+        assert_eq!(st["games"]["done"]["answer"], json!("2 players share it."));
     }
 
     #[test]

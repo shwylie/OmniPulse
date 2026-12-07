@@ -182,8 +182,8 @@ pub fn panel_fields(prefs: &Value) -> Vec<Value> {
         f.push(tog(format!("on:{id}"), name.to_string(), if c["kind"].as_str() == Some("label") { "A label you added." } else { "An artist you added." }));
     }
     f.push(serde_json::json!({ "key": "", "label": "Add an artist or label you're cleared to play:", "note": "", "type": "note" }));
-    f.push(serde_json::json!({ "key": "safeKind", "label": "It's", "note": "", "type": "select", "options": ["artist", "label"], "labels": ["An artist", "A record label"] }));
-    f.push(serde_json::json!({ "key": "safeName", "label": "Artist name", "note": "Spelled as it is on their songs.", "type": "text" }));
+    f.push(serde_json::json!({ "key": "safeKind", "label": "Add", "note": "", "type": "select", "options": ["artist", "label"], "labels": ["An Artist", "A Record Label"] }));
+    f.push(serde_json::json!({ "key": "safeName", "label": "Name", "note": "Spelled as it is on their songs.", "type": "text" }));
     f.push(serde_json::json!({ "key": "safeAdd", "label": "", "note": "", "type": "button", "value": "Add" }));
     f
 }

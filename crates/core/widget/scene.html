@@ -23,13 +23,18 @@
   .it { position: absolute; overflow: hidden; }
   .it img { display: block; width: 100%; height: 100%; }
   .it iframe { position: absolute; left: 0; top: 0; border: 0; background: transparent; transform-origin: 0 0; }
+  .it.tx { display: flex; align-items: center; justify-content: center; overflow: visible; }
+  .it .w { white-space: pre; font: 600 96px/1.2 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; transform-origin: center; flex: none; }
+  .it .w.bold, .it .w.shadow { font-weight: 800; }
+  .it .w.shadow { text-shadow: 0 4px 12px #000000c0, 0 2px 3px #000000a0; }
+  .it .w.outline { font-weight: 800; -webkit-text-stroke: 6px #000; paint-order: stroke fill; }
   #empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 20px; color: #ffffffa0; text-align: center; padding: 24px; }
   body.preview.none #empty { display: flex; }
 </style>
 </head>
 <body>
 <div id="stage"></div>
-<div id="empty">Your scene is empty. Add a picture or a widget in OmniPulse: Settings, Streaming, Suite, Scene Creator.</div>
+<div id="empty">Your scene is empty. Add a picture, a widget or your own words in OmniPulse: Settings, Streaming, Suite, Scene Creator.</div>
 <script>
   "use strict";
   const PREVIEW = /[?&]preview=1/.test(location.search);
@@ -43,7 +48,9 @@
   // (only pictures you added in the app, and the widgets' own pages: never another site, never this page again)
   const okPicture = (src) => /^\/overlay\/[A-Za-z0-9.]+$/.test(src);
   const okWidget = (src) => /^\/[a-z0-9\/-]*$/.test(src) && !src.startsWith("//") && !src.startsWith("/scene");
-  const ok = (it) => it && typeof it.src === "string" && (it.kind === "img" ? okPicture(it.src) : it.kind === "widget" && okWidget(it.src));
+  const ok = (it) => it && (it.kind === "text" ? typeof it.text === "string" : typeof it.src === "string" && (it.kind === "img" ? okPicture(it.src) : it.kind === "widget" && okWidget(it.src)));
+  // (a colour as kept: #rgb or #rrggbb, white when it isn't one)
+  const colour = (c) => (typeof c === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c) ? c : "#ffffff");
   const n = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
 
   function fit() {
@@ -55,7 +62,12 @@
   function make(it) {
     const el = document.createElement("div");
     el.className = "it";
-    if (it.kind === "img") {
+    if (it.kind === "text") {
+      el.classList.add("tx");
+      const w = document.createElement("div");
+      w.className = "w";
+      el.append(w);
+    } else if (it.kind === "img") {
       const img = document.createElement("img");
       img.src = it.src; img.alt = "";
       el.append(img);
@@ -72,7 +84,18 @@
   }
   function place(el, it, z) {
     const w = n(it.w, 1), h = n(it.h, 1);
-    Object.assign(el.style, { left: (Number(it.x) || 0) + "px", top: (Number(it.y) || 0) + "px", width: w + "px", height: h + "px", zIndex: String(z + 1) });
+    const op = Number(it.op);
+    Object.assign(el.style, { left: (Number(it.x) || 0) + "px", top: (Number(it.y) || 0) + "px", width: w + "px", height: h + "px", zIndex: String(z + 1), opacity: Number.isFinite(op) && op > 0 ? String(Math.min(100, Math.max(10, op)) / 100) : "" });
+    const words = el.querySelector(".w");
+    if (words) {
+      // (the words at their own size, then scaled to fit the box, as big as it lets them be)
+      words.textContent = it.text;
+      words.className = "w " + (["plain", "bold", "shadow", "outline"].includes(it.look) ? it.look : "bold");
+      words.style.color = colour(it.color);
+      words.style.transform = "";
+      const sw = Math.max(1, words.offsetWidth), sh = Math.max(1, words.offsetHeight);
+      words.style.transform = "scale(" + Math.min(w / sw, h / sh) + ")";
+    }
     const fr = el.querySelector("iframe");
     if (fr) {
       // (the widget's page at its own size, scaled to its box)
@@ -117,6 +140,8 @@
     setTimeout(poll, PREVIEW || LIVEPREV ? 300 : 1500);
   }
   addEventListener("resize", fit);
+  // (a font that came late: words measured again)
+  if (document.fonts) document.fonts.ready.then(() => { sig = ""; });
   poll();
 </script>
 </body>

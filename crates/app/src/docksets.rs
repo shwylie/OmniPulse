@@ -171,7 +171,7 @@ fn round_fields(kind: &str, cap: &str) -> Vec<Value> {
         tog(&format!("bot:games{cap}"), "A Round in Your Breaks", "The Chat Games wheel can land on it, like any other game. A game takes a few minutes."),
         typed(&format!("bot:gamesTitle_{kind}"), "Title", &format!("At the top of the Chat Games full screen while it's on, and on the card, the wheel and the Up Next screen. Leave it empty for its own name, {name}.")),
         typed(&format!("bot:gamesRules_{kind}"), "Rules", "On the Up Next screen before it starts."),
-        sel("bot:gamesFullLook", "On the Chat Games Full Screen", "Chat Pinball and Bumper Rally both follow this.", &[(json!("theme"), "In Your Chat Games Colours"), (json!("own"), "Its Own Look")]),
+        sel("bot:gamesFullLook", "On the Chat Games Full Screen", "Chat Pinball and Bumper Rally both follow this.", &[(json!("theme"), "In Your Chat Games Colours"), (json!("own"), "The Game's Own Look")]),
     ]
 }
 
@@ -332,7 +332,7 @@ fn look_for(spacing: bool, follows: bool) -> Vec<Value> {
     v.extend([
         sel("look", "Colours", "Your App Theme follows your theme in App & Look as you change it. Classic is the dock's own dark grey.", &[(json!("app"), "Your App Theme"), (json!("classic"), "Classic")]),
         sel("accent", "Accent", "The colour of links, highlights and pressed buttons.", &[(json!("app"), "Your Theme's"), (json!("sunset"), "Sunset"), (json!("ocean"), "Ocean"), (json!("candy"), "Candy"), (json!("mint"), "Mint"), (json!("fire"), "Fire"), (json!("gold"), "Gold"), (json!("mono"), "Mono")]),
-        sel("font", "Font", "Your Theme's uses your theme's heading font.", &[(json!("app"), "Standard"), (json!("theme"), "Your Theme's")]),
+        sel("font", "Font", "Your Theme's is the heading font of the theme you picked in App & Look.", &[(json!("app"), "Standard"), (json!("theme"), "Your Theme's")]),
         sel("corners", "Corners", "As Set in App follows Rounded Corners in Settings > App.", &[(json!("app"), "As Set in App"), (json!("rounded"), "Rounded"), (json!("square"), "Square")]),
     ]);
     if spacing { v.push(sel("density", "Spacing", "How much room each line gets.", &[(json!("compact"), "Tight"), (json!("normal"), "Normal"), (json!("roomy"), "Roomy")])); }
@@ -559,7 +559,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             if plain { f.push(sel("bg", "Background", "Behind each message. None lets your stream show through.", &[(json!("0"), "None"), (json!("0.35"), "Faint"), (json!("0.6"), "Half"), (json!("0.85"), "Solid")])); }
             f.extend([
                 tog("shadow", "Shadow", "Makes the words easier to read over a busy picture."),
-                sel("align", "Line Up On The", "Right suits chat placed on the right of your stream.", &[(json!("left"), "Left"), (json!("right"), "Right")]),
+                sel("align", "Line Up", "Right suits chat placed on the right of your stream.", &[(json!("left"), "Left"), (json!("right"), "Right")]),
                 sel("dir", "Newest Messages", "", &[(json!("bottom"), "At the Bottom, Older Ones Pushed Up"), (json!("down"), "At the Bottom, Filling From the Top"), (json!("top"), "At the Top")]),
                 note("What It Shows"),
                 sel("from", "Chat From", "", &[(json!("all"), "Every Platform"), (json!("twitch"), "Twitch"), (json!("kick"), "Kick"), (json!("youtube"), "YouTube"), (json!("tiktok"), "TikTok")]),

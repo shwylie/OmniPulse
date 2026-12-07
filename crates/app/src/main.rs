@@ -532,7 +532,7 @@ fn open_page_now(shared: &Shared, page: &str) {
         }
         "favourites" => {
             let fav = marks::favourites(&shared.borrow().web.favourites);
-            let sub = if fav.is_empty() { "Your starred tracks show here. Until this app can star tracks, they come from the web app.".to_string() } else { format!("Starred tracks from every platform. {}.", plural(fav.len(), "track", "tracks")) };
+            let sub = if fav.is_empty() { "Your starred tracks show here.".to_string() } else { format!("Starred tracks from every platform. {}.", plural(fav.len(), "track", "tracks")) };
             show_tracks(shared, "favourites", "Favourites", sub, fav, true);
         }
         "sets" => {
@@ -8627,7 +8627,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (labels, headings, buttons and choices in Title Case, as everywhere in the app; notes and steps are sentences)
     for x in list.iter_mut().filter(|x| !matches!(x.kind, "note" | "step" | "suiteprev" | "hudedit" | "sceneedit" | "quoterow" | "goalrow" | "addr" | "status" | "wiznav")) {
         x.label = botpage::title_case(&x.label);
-        if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes") {
+        if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "tabs") {
             x.extra = x.extra.split('|').map(|o| match o.split_once('=') { Some((id, name)) => format!("{id}={}", botpage::title_case(name)), None => o.to_string() }).collect::<Vec<_>>().join("|");
         }
     }
@@ -8637,7 +8637,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (a row of choices: its extra, as "id=Name|id=Name", for the page to draw)
     let strs = |v: Vec<String>| ModelRc::from(Rc::new(VecModel::from(v.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     let rows = list.into_iter().map(|x| {
-        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "wiznav" | "colourpair" | "toggle" | "togglepage") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
+        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "tabs" | "wiznav" | "colourpair" | "toggle" | "togglepage") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
             // (a list: its items, from what's kept, or the default in extra)
             // (the goals' preview: each goal shown, its name, and its target as its id)
             // (Emote Rain's: its size and spin, after its way in the label)
@@ -8696,9 +8696,14 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
         let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else if x.kind == "qr" { qr_image(&x.value) }
             // (a quote's GIF or picture, small, beside it)
             else if x.kind == "quoterow" && x.value == "pic" { x.extra.split_once('\t').and_then(|e| overlay_pic(e.0)).unwrap_or_default() } else { Default::default() };
-        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), sub: x.sub, key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic }
+        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), sub: x.sub, key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, longest: names.iter().map(|n| n.chars().count()).max().unwrap_or(0) as i32, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic }
     }).collect();
     (rows, sig)
+}
+
+thread_local! {
+    // (the Suite page open in tabs, and its tab open: the first when another page opens)
+    static BOT_TAB: std::cell::RefCell<(String, usize)> = const { std::cell::RefCell::new((String::new(), 0)) };
 }
 
 thread_local! {
@@ -8715,7 +8720,7 @@ fn scene_stage(ui: &AppWindow, cur: &serde_json::Map<String, serde_json::Value>)
         let (x, y, w, h) = scene::rect(it);
         let pic = if it["kind"] == "img" { it["src"].as_str().and_then(overlay_pic) } else { None };
         SceneRect { x: (x / scene::W) as f32, y: (y / scene::H) as f32, w: (w / scene::W) as f32, h: (h / scene::H) as f32, name: it["name"].as_str().unwrap_or("").into(),
-            has_pic: pic.is_some(), pic: pic.unwrap_or_default(), picked: i as i64 == sel, widget: it["kind"] == "widget" }
+            has_pic: pic.is_some(), pic: pic.unwrap_or_default(), picked: i as i64 == sel, widget: it["kind"] == "widget", op: (it["op"].as_f64().unwrap_or(100.0) / 100.0).clamp(0.1, 1.0) as f32 }
     }).collect();
     let picked = usize::try_from(sel).ok().and_then(|i| rects.get(i).cloned());
     g.set_has_sel(picked.is_some());
@@ -8760,6 +8765,18 @@ fn bot_paint(shared: &Shared) {
     // (a sheet's and the step's lines: drawn again only when they've changed, so what's being typed stays put)
     let sheet = BOT_SHEET.with(|b| b.borrow().clone());
     let (title, mut lines) = botpage::sheet(&sheet, &cur);
+    // (a long page in tabs: what's above the first tab, the tabs, then only the tab that's open)
+    {
+        let tabs = botpage::tabs_of(&sheet, &lines);
+        if tabs.len() >= 2 {
+            let t = BOT_TAB.with(|b| { let mut b = b.borrow_mut(); if b.0 != sheet { *b = (sheet.clone(), 0); } b.1 }).min(tabs.len() - 1);
+            let end = tabs.get(t + 1).map(|x| x.1).unwrap_or(lines.len());
+            let mut out: Vec<botpage::Field> = lines[..tabs[0].1].to_vec();
+            out.push(botpage::tab_row(&tabs, t));
+            out.extend(lines[tabs[t].1..end].iter().cloned());
+            lines = out;
+        }
+    }
     { let m = theme_accents(&shared.borrow().web.prefs); for l in lines.iter_mut().filter(|l| l.kind == "suiteprev" && l.note.is_empty()) { l.note = format!("{},{}", m.0, m.1); } }
     // (its theme's font, after its colours: a Google Font picked, fetched first; Pixel's own, Cascadia Mono)
     { let rt = shared.borrow().rt.clone(); for l in lines.iter_mut().filter(|l| l.kind == "suiteprev") {
@@ -8893,7 +8910,7 @@ fn bot_paint(shared: &Shared) {
         let rules = Some(s(&format!("gamesRules_{id}"))).filter(|t| !t.is_empty()).unwrap_or_else(|| botpage::GAME_RULES.iter().find(|g| g.0 == id).map(|g| g.2.to_string()).unwrap_or_default());
         let up = if cur.contains_key("gamesIntro") { s("gamesIntro") } else { "8".into() };
         let mut url = format!("/games/full?preview=1&game={id}&t={}&r={}&a={}&u={}", enc(&title), enc(&rules), enc(&s("gamesIntroAnim")), enc(&up));
-        for (k, o) in [("gamesPlungeClog", "o_clog"), ("gamesPancakeHeight", "o_height"), ("gamesPancakeSyrup", "o_syrup")] { let v = s(k); if !v.is_empty() { url.push_str(&format!("&{o}={}", enc(if v == "false" { "0" } else { &v }))); } }
+        for (k, o) in [("gamesPlungeClog", "o_clog"), ("gamesPancakeSyrup", "o_syrup")] { let v = s(k); if !v.is_empty() { url.push_str(&format!("&{o}={}", enc(if v == "false" { "0" } else { &v }))); } }
         url
     });
     BOT_GAME_PREV.with(|g| *g.borrow_mut() = game_prev);
@@ -9000,9 +9017,41 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         bot_paint(shared);
         return;
     }
+    // (a long page's tab picked: shown from its top)
+    if key == "sheetTab" {
+        let sheet = BOT_SHEET.with(|b| b.borrow().clone());
+        BOT_TAB.with(|b| *b.borrow_mut() = (sheet, v.parse().unwrap_or(0)));
+        bot_paint(shared);
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.global::<PageSize>().set_top(ui.global::<PageSize>().get_top() + 1); }
+        return;
+    }
     // (the Scene Creator: a thing picked from its list, as a click on it is; a widget added from the widgets' list)
     if key == "scenePick" { bot_set(shared, "sceneSel", v); bot_paint(shared); return; }
     if key == "sceneAdd" { bot_act(shared, &format!("scene:addw:{v}")); return; }
+    // (the picked thing's words, their colour and look, and how see-through it is: kept in it)
+    if matches!(key.as_str(), "sceneTxt" | "sceneTxtCol" | "sceneTxtLook" | "sceneOp") {
+        let cur = bot_current(shared);
+        let mut items = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]"));
+        let sel = cur.get("sceneSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
+        let Some(it) = usize::try_from(sel).ok().and_then(|i| items.get_mut(i)) else { return };
+        match key.as_str() {
+            "sceneTxt" => scene::set_words(it, v),
+            // (a colour's only kept once it's a whole one, so the words don't flash black while it's typed)
+            "sceneTxtCol" => { let Some(c) = scene::colour(v) else { return }; it["color"] = serde_json::json!(c); }
+            "sceneTxtLook" => it["look"] = serde_json::json!(v),
+            _ => scene::set_see(it, v.parse::<f64>().unwrap_or(100.0)),
+        }
+        let typed = matches!(key.as_str(), "sceneTxt" | "sceneTxtCol");
+        let text = scene::text(&items);
+        PF_EDIT.with(|e| if let Some((_, vals)) = e.borrow_mut().as_mut() { vals.insert("sceneItems".into(), serde_json::json!(text)); });
+        pf_mark(shared);
+        if typed {
+            BOT_TYPING.with(|t| t.set(true)); bot_paint(shared); BOT_TYPING.with(|t| t.set(false));
+            let ui = shared.borrow().ui.upgrade();
+            if let Some(ui) = ui { scene_stage(&ui, &bot_current(shared)); }
+        } else { bot_paint(shared); }
+        return;
+    }
     // (a HUD frame picked from its list, as a click on it is)
     if key == "hudPick" { bot_set(shared, "hudSel", v); bot_paint(shared); return; }
     // (who Auto-Ban leaves alone: VIPs and subscribers, a switch each, kept together)
@@ -9453,7 +9502,7 @@ fn bot_act(shared: &Shared, act: &str) {
         let at = usize::try_from(sel).ok().filter(|i| *i < items.len());
         let nums = |s: &str| s.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).collect::<Vec<_>>();
         let (mut now, mut changed) = (sel, true);
-        if rest == "addimg" || rest.starts_with("addw:") {
+        if rest == "addimg" || rest == "addtext" || rest.starts_with("addw:") {
             if items.len() >= 40 { say("That's a lot for one scene. Take something away first."); return; }
         }
         if rest == "addimg" {
@@ -9463,6 +9512,8 @@ fn bot_act(shared: &Shared, act: &str) {
                 Ok(url) => now = scene::add_picture(&mut items, &url, &scene::picture_name(&p), w as f64, h as f64) as i64,
                 Err(e) => { say(&e); return; }
             }
+        } else if rest == "addtext" {
+            now = scene::add_words(&mut items) as i64;
         } else if let Some(id) = rest.strip_prefix("addw:") {
             // (the Webcam Overlay's size is its own, from how it's set up)
             let size = if id == "cam" { let a = botpage::cam_arrange(&cur); Some((a.w as f64, a.h as f64)) } else { None };
@@ -9643,6 +9694,7 @@ fn bot_act(shared: &Shared, act: &str) {
             bot_keep(shared, "kofiUrl", serde_json::json!(format!("{}/api/hook/kofi/{hook}", share::RELAY_URL)));
         }
         BOT_SHEET.with(|b| *b.borrow_mut() = id.to_string());
+        BOT_TAB.with(|b| *b.borrow_mut() = (id.to_string(), 0));
         bot_sheet_crumbs(shared, id);
         return bot_paint(shared);
     }
@@ -9954,6 +10006,18 @@ fn settings_index(a: &App) -> Vec<SetFound> {
             out.push(SetFound { path: format!("{} \u{203a} {title}", path(cat)), label, note: f["note"].as_str().unwrap_or("").into(), cat: cat.into(), panel: name.into(), key: String::new(), toggle: false });
         }
     }
+    // (the Suite's pages, each setting on them: found as the rest are, and opened at its tab)
+    if let Some(m) = bot_manifest() {
+        let cur = plugrun::settings_of(&m, &a.web.prefs).as_object().cloned().unwrap_or_default();
+        for id in botpage::SHEETS {
+            let (title, lines) = botpage::sheet(id, &cur);
+            let at = format!("{} \u{203a} Suite \u{203a} {title}", path("Streaming"));
+            out.push(SetFound { path: format!("{} \u{203a} Suite", path("Streaming")), label: title.clone(), note: String::new(), cat: "Streaming".into(), panel: format!("botsheet:{id}"), key: String::new(), toggle: false });
+            for f in lines.iter().filter(|f| !matches!(f.kind, "note" | "head" | "suiteprev" | "step" | "wizard" | "wiznav" | "status" | "tabs") && !f.label.trim().is_empty()) {
+                out.push(SetFound { path: at.clone(), label: botpage::title_case(&f.label), note: f.note.clone(), cat: "Streaming".into(), panel: format!("botsheet:{id}"), key: String::new(), toggle: false });
+            }
+        }
+    }
     for pl in omnipulse_core::plugins::list() {
         out.push(SetFound { path: path("Plugins"), label: pl.manifest.name.clone(), note: pl.manifest.description.clone(), cat: "Plugins".into(), panel: String::new(), key: format!("plugOn_{}", pl.manifest.id), toggle: true });
     }
@@ -9990,7 +10054,34 @@ fn set_hit(shared: &Shared, i: usize) {
     ui.set_set_query("".into());
     ui.set_search_text("".into());
     ui.set_set_cat(f.cat.clone().into());
-    if !f.panel.is_empty() { panel_open(shared, &f.panel); }
+    if let Some(id) = f.panel.strip_prefix("botsheet:") {
+        // (a Suite page: the Suite opened at it)
+        pf_open(shared, botpage::BOT);
+        bot_act(shared, &format!("sheet:{id}"));
+    } else if !f.panel.is_empty() {
+        panel_open(shared, &f.panel);
+        // (on a page in tabs: the tab it's in, opened)
+        let vals = panels::values(&f.panel, &shared.borrow().web.prefs);
+        let fields = panels::fields(&f.panel, &vals, &shared.borrow().web.prefs, &omnipulse_core::lan_ip().unwrap_or_else(|| "THIS-PC".into()));
+        let tabs = panels::tabs_of(&f.panel, &fields);
+        if let Some(i) = fields.iter().position(|x| x["label"].as_str().map(str::trim) == Some(f.label.as_str())) {
+            if let Some(t) = tabs.iter().rposition(|x| x.1 <= i).filter(|t| *t > 0) {
+                BOT_TAB.with(|b| *b.borrow_mut() = (format!("panel:{}", f.panel), t));
+                pf_paint(shared);
+            }
+        }
+    }
+    // (on a page in tabs: the tab it's in, opened)
+    if let Some(id) = f.panel.strip_prefix("botsheet:") {
+        let cur = bot_current(shared);
+        let lines = botpage::sheet(id, &cur).1;
+        let tabs = botpage::tabs_of(id, &lines);
+        if let Some(i) = lines.iter().position(|x| botpage::title_case(&x.label) == botpage::title_case(&f.label)) {
+            let t = tabs.iter().rposition(|x| x.1 <= i).unwrap_or(0);
+            BOT_TAB.with(|b| *b.borrow_mut() = (id.to_string(), t));
+            bot_paint(shared);
+        }
+    }
     // (what was found: lit where it shows (its page scrolls to it), for a few seconds)
     let label = f.label.clone();
     ui.global::<Hi>().set_label(label.clone().into());
@@ -10036,6 +10127,7 @@ fn bot_keys_save(shared: &Shared, vals: &serde_json::Map<String, serde_json::Val
 
 fn panel_open(shared: &Shared, name: &str) {
     panel_keys(shared);
+    BOT_TAB.with(|t| *t.borrow_mut() = (format!("panel:{name}"), 0));
     if name == "plugins" { panels::PLUG_PENDING.with(|p| p.borrow_mut().take()); }
     let vals = panels::values(name, &shared.borrow().web.prefs);
     PF_ORIG.with(|o| *o.borrow_mut() = vals.clone());
@@ -10240,6 +10332,10 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
         omnipulse_core::docks::page_preview_set(Some((page.to_string(), all[page].clone())));
     }
     let fields = panels::fields(name, vals, &shared.borrow().web.prefs, &omnipulse_core::lan_ip().unwrap_or_else(|| "THIS-PC".into()));
+    // (a long page in tabs: only the open tab's settings)
+    let tabs = panels::tabs_of(name, &fields);
+    let open = BOT_TAB.with(|t| { let mut t = t.borrow_mut(); if t.0 != format!("panel:{name}") { *t = (format!("panel:{name}"), 0); } t.1 });
+    let fields = panels::in_tab(fields, &tabs, open);
     let text = |v: &serde_json::Value| match v { serde_json::Value::String(s) => s.clone(), serde_json::Value::Null => String::new(), x => x.to_string() };
     let accents = theme_accents(&shared.borrow().web.prefs);
     let rows: Vec<PlugField> = fields.iter().map(|f| {
@@ -10250,7 +10346,7 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
         let now = if kind == "togglecfg" { serde_json::json!(set_row_on(&shared.borrow().web.prefs, &key, false)) } else { vals.get(&key).cloned().unwrap_or_default() };
         let labels = || -> Vec<slint::SharedString> { f["labels"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(slint::SharedString::from)).collect() };
         let options: Vec<slint::SharedString> = match kind.as_str() {
-            "row" | "select" | "designpick" | "themepick" | "alertpick" | "stepper" | "wave" => labels(),
+            "row" | "select" | "designpick" | "themepick" | "alertpick" | "stepper" | "wave" | "tabs" => labels(),
             "range" | "rangenum" => vec![f["min"].to_string().into(), f["max"].to_string().into(), f["step"].to_string().into(), f["unit"].as_str().unwrap_or("").into()],
             "togglecfg" => vec!["Configure".into()],
             // (colours picked by eye: the automatic one, the ready-made pairs, your own)
@@ -10278,9 +10374,11 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
             "select" | "designpick" | "themepick" | "alertpick" | "stepper" => f["labels"][at.max(0) as usize].as_str().unwrap_or("").to_string(),
             "range" | "rangenum" => now.as_f64().unwrap_or(f["min"].as_f64().unwrap_or(0.0)).to_string(),
             "toggle" => if now.as_bool() == Some(true) { "true".into() } else { "false".into() },
-            "info" | "output" | "button" => f["value"].as_str().unwrap_or("").to_string(),
+            "info" | "output" | "button" | "tabs" => f["value"].as_str().unwrap_or("").to_string(),
             _ => text(&now),
         };
+        // (a choice of three or fewer is buttons, unless their words are long: then a dropdown, so they never squeeze its name)
+        let kind = if kind == "select" && options.len() <= 3 && options.iter().map(|o| o.chars().count()).sum::<usize>() > 60 { "selectd".to_string() } else { kind };
         PlugField { changed: kind != "togglecfg" && pf_changed(&key), label: f["label"].as_str().unwrap_or("").into(), note: f["note"].as_str().unwrap_or("").into(), value: value.into(), kind: kind.into(), options: ModelRc::from(Rc::new(VecModel::from(options))), key: key.into(), at, cols: ModelRc::from(Rc::new(VecModel::from(cols))) }
     }).collect();
     PANEL_FIELDS.with(|p| *p.borrow_mut() = fields);
@@ -10387,6 +10485,14 @@ fn alert_tile(prefs: &serde_json::Value, accents: &(String, String), t: alerts::
 fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serde_json::Value>, i: usize, v: &str) {
     let Some(f) = PANEL_FIELDS.with(|p| p.borrow().get(i).cloned()) else { return };
     let key = f["key"].as_str().unwrap_or("").to_string();
+    // (a tab picked: its settings shown, from the page's top)
+    if f["type"] == "tabs" {
+        let at = f["labels"].as_array().and_then(|l| l.iter().position(|x| x.as_str() == Some(v))).unwrap_or(0);
+        BOT_TAB.with(|t| *t.borrow_mut() = (format!("panel:{name}"), at));
+        panel_paint(shared, name, &vals);
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.global::<PageSize>().set_top(ui.global::<PageSize>().get_top() + 1); }
+        return;
+    }
     let changed = key.clone();
     let redraw = match f["type"].as_str().unwrap_or("") {
         "toggle" => { vals.insert(key, serde_json::json!(v == "true")); true }
@@ -18913,7 +19019,84 @@ fn main() -> Result<(), slint::PlatformError> {
             // (OMNIPULSE_SELFTEST_PLAN=creators: the Creators' pages, each pictured: Panels (scrolled down, too), Webcam
             // Overlay, Game HUD Frames)
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("creators") { vec![(6, "size:1500:950"), (8, "nav:suite"), (9, "bot:sheet:cam"), (15, "scroll:300"), (18, "bot:back"), (19, "bot:sheet:hud"), (26, "end")] }
+            // (the Scene Creator, nothing saved: your own words added, changed, made see-through, and a widget over them)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("scenewords") { vec![(6, "size:1500:950"), (8, "bot:sheet:scene"), (10, "bot:scene:addtext"), (12, "botset:sceneTxt=Be right back, grabbing a drink"), (13, "botset:sceneTxtLook=shadow"), (14, "botset:sceneTxtCol=#ffcc33"), (16, "botset:sceneOp=50"), (18, "scroll:700"), (19, "scroll:1200"), (21, "bot:scene:addw:timer"), (23, "bot:scene:none"), (25, "end")] }
+            // (each long Suite page's tabs, each one measured: OMNIPULSE_SELFTEST_PLAN=tabs)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("tabs") {
+                let mut v: Vec<(u64, &'static str)> = vec![(6, "size:1500:950")];
+                let mut t = 7;
+                // (OMNIPULSE_SWEEP_PAGES="p_alerts,games": only those)
+                let only: Vec<String> = std::env::var("OMNIPULSE_SWEEP_PAGES").ok().map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+                for (p, n) in [("games", 5), ("hype", 3), ("lights", 6), ("panels", 3), ("emoterain", 3), ("goals", 2), ("wheel", 2), ("credits", 2), ("tune", 2), ("raid", 2), ("quotes", 2), ("timer", 2), ("answers", 2), ("voteskip", 2), ("latest", 2), ("leaderboard", 2)] {
+                    if !only.is_empty() && !only.iter().any(|o| o == p) { continue; }
+                    v.push((t, Box::leak(format!("bot:sheet:{p}").into_boxed_str())));
+                    t += 1;
+                    for k in 0..n {
+                        v.push((t, Box::leak(format!("botset:sheetTab={k}").into_boxed_str())));
+                        v.push((t + 1, Box::leak(format!("pageh:{p}{k}").into_boxed_str())));
+                        t += 2;
+                    }
+                }
+                for (p, n) in [("p_dockchat", 5), ("p_rally", 3), ("p_pinball", 3), ("p_dockfeed", 4), ("p_lyricsw", 3), ("p_multichat", 2), ("p_widget", 3), ("p_alerts", 3), ("p_dockviewers", 2)] {
+                    if !only.is_empty() && !only.iter().any(|o| o == p) { continue; }
+                    v.push((t, p));
+                    t += 1;
+                    for k in 0..n {
+                        v.push((t, Box::leak(format!("pftab:{k}").into_boxed_str())));
+                        v.push((t + 1, Box::leak(format!("pageh:{p}{k}").into_boxed_str())));
+                        t += 2;
+                    }
+                }
+                v.push((t + 1, "end"));
+                v
+            }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("previews") { vec![(6, "size:1500:950"), (8, "openpanel:widget"), (12, "scroll:500"), (14, "openpanel:multichat"), (18, "end")] }
+            // (the first-run setup, each step, in a narrow window and a wide one: run with APPDATA set to an empty folder)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("firstrun") {
+                vec![(5, "size:1000:900"), (8, "setup:0"), (10, "setup:1"), (12, "setup:2"), (14, "setup:3"), (16, "setup:4"), (18, "setup:5"), (20, "setup:6"), (22, "size:1500:950"), (24, "setup:1"), (26, "setup:4"), (28, "setup:5"), (30, "end")]
+            }
+            // (every page as a new user sees it: run with APPDATA set to an empty folder, never your own)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("empties") {
+                vec![(5, "size:1000:900"), (8, "first"), (12, "nav:library"), (15, "nav:discover"), (19, "nav:rediscover"), (22, "nav:artists"), (23, "nav:favourites"), (24, "nav:sets"), (25, "nav:stats"), (28, "queue"), (31, "queue"), (35, "nav:suite"), (38, "nav:mod"), (41, "nav:settings"), (43, "end")]
+            }
+            // (the app's own Settings pages and their panels in a narrow window, each looked at top to bottom)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("sweep2") {
+                let only: Vec<&'static str> = std::env::var("OMNIPULSE_SWEEP_PAGES").ok().map(|v| v.split(',').map(|x| &*Box::leak(x.trim().to_string().into_boxed_str())).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+                let all = ["cat_App & Look", "cat_Integrations", "cat_Plugins", "cat_Library", "cat_Sound", "cat_Streaming", "p_requests", "p_replies", "p_limits", "p_smart", "p_youtube", "p_discord", "p_together", "p_report", "p_lyrics", "p_widget", "p_lyricsw", "p_alerts", "p_alertlist", "p_remote", "p_offset", "p_hidden", "p_plugins", "p_playfrom", "p_safe", "p_socials", "p_dockchat", "p_dockfeed", "p_dockviewers", "p_dockinfo", "p_dockstats", "p_dockcombined", "p_multichat", "p_rally", "p_pinball"];
+                let pages: Vec<&'static str> = if only.is_empty() { all.to_vec() } else { only };
+                let short = std::env::var_os("OMNIPULSE_SWEEP_HEIGHTS").is_some();
+                let mut v: Vec<(u64, &'static str)> = vec![(6, if short { "size:1500:950" } else { "size:1000:900" }), (7, "settings")];
+                let mut t = 8;
+                for (i, p) in pages.iter().enumerate() {
+                    v.push((t, p));
+                    // (OMNIPULSE_SWEEP_HEIGHTS: each page measured, not looked at)
+                    if short { v.push((t + 1, Box::leak(format!("pageh:{p}").into_boxed_str()))); t += 2; continue; }
+                    for k in 0..4 { v.push((t + 1 + k, Box::leak(format!("scroll:{}", 650 + i * 10 + k as usize).into_boxed_str()))); }
+                    t += 5;
+                }
+                v.push((t + 1, "end"));
+                v
+            }
+            // (every chatbot and Suite page in a narrow window, each looked at top to bottom: for cut-off or overlapping cards)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("sweep") {
+                // (OMNIPULSE_SWEEP_PAGES="goals,cam": only those)
+                let only: Vec<&'static str> = std::env::var("OMNIPULSE_SWEEP_PAGES").ok().map(|v| v.split(',').map(|x| &*Box::leak(x.trim().to_string().into_boxed_str())).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+                let all = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "hud", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+                let pages: Vec<&'static str> = if only.is_empty() { all.to_vec() } else { only };
+                let short = std::env::var_os("OMNIPULSE_SWEEP_HEIGHTS").is_some();
+                let mut v: Vec<(u64, &'static str)> = vec![(6, if short { "size:1500:950" } else { "size:1000:900" })];
+                let mut t = 7;
+                for (i, p) in pages.iter().enumerate() {
+                    v.push((t, Box::leak(format!("bot:sheet:{p}").into_boxed_str())));
+                    if short { v.push((t + 1, Box::leak(format!("pageh:{p}").into_boxed_str()))); t += 2; continue; }
+                    for k in 0..4 { v.push((t + 1 + k, Box::leak(format!("scroll:{}", 650 + i * 10 + k as usize).into_boxed_str()))); }
+                    t += 5;
+                }
+                v.push((t + 1, "end"));
+                v
+            }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("gameswide") { vec![(6, "size:1600:950"), (7, "bot:sheet:games"), (9, "scroll:600"), (10, "scroll:1800"), (12, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("gamesnarrow") { vec![(6, "size:1000:900"), (7, "bot:sheet:games"), (9, "scroll:600"), (10, "scroll:601"), (11, "scroll:602"), (12, "scroll:603"), (13, "scroll:604"), (14, "scroll:605"), (15, "bot:sheet:game:pg_slots"), (17, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("panelpv") { vec![(6, "size:1500:2300"), (7, "bot:sheet:panels"), (10, "end")] }
             // (OMNIPULSE_SELFTEST_PLAN=modpage: Mod View switched on (for this run only), made-up channels and chat
             // given to its page, and the page opened; it stays up a while for a look at http://localhost:7979/mod)
@@ -19272,6 +19455,21 @@ fn main() -> Result<(), slint::PlatformError> {
                 w if w.starts_with("panel:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { panel_open(&sh, &w[6..]); } }
                 // (a plugin's own page, like the Suite's)
                 w if w.starts_with("plug:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { pf_open(&sh, &w[5..]); } }
+                // (how tall the open page is, all of it, against the window: "pageh:<its name>")
+                w if w.starts_with("pageh:") => {
+                    let ps = ui.global::<PageSize>();
+                    let (h, seen) = if w.starts_with("pageh:p_") { (ui.get_pf_last_bottom() + 24.0, ui.window().size().to_logical(ui.window().scale_factor()).height - 330.0) } else if w.starts_with("pageh:cat_") { (ui.get_set_page_h(), ui.get_set_page_seen()) } else { (ps.get_h(), ps.get_seen()) };
+                    println!("selftest: pageh {} {:.0} {:.0} {:.1}", &w[6..], h, seen, h / seen.max(1.0));
+                }
+                // (an app page's tab picked: "pftab:N")
+                w if w.starts_with("pftab:") => {
+                    if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
+                        let found = PANEL_FIELDS.with(|p| p.borrow().iter().enumerate().find(|(_, f)| f["type"] == "tabs").map(|(i, f)| (i, f["labels"][w[6..].parse::<usize>().unwrap_or(0)].as_str().unwrap_or("").to_string())));
+                        if let Some((i, label)) = found { pf_set(&sh, i, &label); }
+                    }
+                }
+                // (a Suite page's setting changed, as typing or a click there does, never saved: "botset:key=value")
+                w if w.starts_with("botset:") => { if let (Some(sh), Some((k, v))) = (SHARED.with(|x| x.borrow().clone()), w[7..].split_once('=')) { bot_set(&sh, k, v); } }
                 w if w.starts_with("botact:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { bot_act(&sh, &w[7..]); } }
                 // (a song request from chat, as a viewer's !sr: "request:<viewer>:<song>")
                 w if w.starts_with("request:") => {
@@ -19852,7 +20050,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 "pfshow" => {
                     let f = ui.get_pf_fields();
-                    let v: Vec<String> = (0..f.row_count()).filter_map(|i| f.row_data(i)).filter(|x| x.kind == "select").map(|x| format!("{}={}", x.key, x.at)).collect();
+                    let v: Vec<String> = (0..f.row_count()).filter_map(|i| f.row_data(i)).filter(|x| x.kind == "select" || x.kind == "selectd").map(|x| format!("{}={}", x.key, x.at)).collect();
                     println!("selftest: dropdowns now {v:?}");
                 }
                 // a page's every dropdown: its second option picked (as a click does), and whether it shows it
@@ -19862,7 +20060,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     let n = ui.get_pf_fields().row_count();
                     for i in 0..n {
                         let Some(f) = ui.get_pf_fields().row_data(i) else { continue };
-                        if f.kind != "select" { continue; }
+                        if f.kind != "select" && f.kind != "selectd" { continue; }
                         let want = if f.at == 1 { 0 } else { 1 };
                         ui.invoke_pf_set(i as i32, format!("\u{2}{want}").into());
                         let after = ui.get_pf_fields().row_data(i);

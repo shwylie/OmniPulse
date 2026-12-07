@@ -3735,7 +3735,7 @@ function cgPinball() { return { game: "pinball", name: "Chat Pinball", how: "Eve
 function cgRally() { return { game: "rally", name: "Bumper Rally", how: "Join the race with the command on screen, then boost when the window opens.", big: true, show: "" }; }
 // (Plunge It! and Pancake Tower: played on their own pages too (/plunge, /pancake), always as rounds)
 function cgPlunge() { return { game: "plunge", name: "Plunge It!", how: "Chat is the plunger. Match the force on screen: GENTLE, STEADY or HARD.", big: true, show: "" }; }
-function cgPancake() { return { game: "pancake", name: "Pancake Tower", how: "When you're picked, type a pancake's number to pull it out. Don't topple the stack.", big: true, show: "" }; }
+function cgPancake() { return { game: "pancake", name: "Pancake Tower", how: "Type join to play. On your turn, type drop to drop a pancake on the stack. Don't tumble it.", big: true, show: "" }; }
 // (the most a big round can take: past it, it's stopped and the break goes on)
 const CG_BIG_MS = { pinball: 8 * 60000, rally: 5 * 60000, plunge: 4 * 60000, pancake: 8 * 60000 };
 const CG_GAMES = [
@@ -3792,7 +3792,7 @@ const CG_RULES = {
   pinball: "Every message flips a flipper, left or right. Type !nudge to shake the table, but not too often. Everyone who plays shares the score.",
   rally: "Type the join command on screen to race. When the boost window opens, type the boost command. First over the line wins.",
   plunge: "Chat is the plunger. Every 5 seconds it plunges, as hard as chat is busy. The screen says how hard the next plunge should be: GENTLE (only a few messages), STEADY (chat like normal) or HARD (spam it). Too hard when it wants gentle and it splashes. Three splashes floods it. Clear the clog in time and everyone who plunged wins.",
-  pancake: "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides, and it goes back on top. Luck decides each pull: a clean one hardly moves the stack, a wobbly one slides it a lot. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins.",
+  pancake: "Type join to play. Players take turns: a pancake swings over the stack on a pan, and you type drop to let it go. The pan swings wider the taller the stack gets, and luck decides how each one lands. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Whoever tumbles the tower gets nothing, and everyone else shares the winnings.",
 };
 // (each game's title: yours, or its own name. It's the Chat Games screen's title while that game's on, and its
 // name on the card, the wheel and the Up Next screen)
@@ -3839,7 +3839,7 @@ function cgSay(r, secs) {
     case "pinball": return "Chat Pinball! Every message flips a flipper, and everyone who plays shares the score.";
     case "rally": return "Bumper Rally! Join the race with the command on screen.";
     case "plunge": return "Plunge It! Chat is the plunger: match the force on screen, GENTLE, STEADY or HARD.";
-    case "pancake": return "Pancake Tower! Say anything to be in the draw. When you're picked, type a pancake's number to pull it.";
+    case "pancake": return "Pancake Tower! Type join to play. On your turn, type drop to drop a pancake on the stack. Whoever tumbles it gets nothing; everyone else shares the winnings.";
     default: return "Quick Maths: " + r.text + " = ? First right answer wins!";
   }
 }
@@ -3996,7 +3996,7 @@ function cgState() {
     // (the full-screen page's own look: /games/full)
     titles: Object.fromEntries(CG_GAMES.map((g) => [g[0], cgTitle(g[0])])),
     // (Plunge It! and Pancake Tower's own settings, read by their pages)
-    play: { plunge: { clog: String(S().gamesPlungeClog || "random") }, pancake: { height: num(S().gamesPancakeHeight) || 16, syrup: S().gamesPancakeSyrup !== false } },
+    play: { plunge: { clog: String(S().gamesPlungeClog || "random") }, pancake: { syrup: S().gamesPancakeSyrup !== false } },
     full: { look: String(S().gamesFullLook || "theme"), bg: String(S().gamesFullBg || "glow"), title: String(S().gamesFullTitle ?? ""), board: S().gamesFullBoard !== false, how: S().gamesFullHow !== false, idle: String(S().gamesFullIdle || "card"), idleText: String(S().gamesFullIdleText || "Back soon. Chat games start here on the next break."), size: String(S().gamesFullSize || "m"), top: S().gamesFullTop !== false },
     cmd: String(S().gamesCommand || "!break"),
   };
@@ -4831,7 +4831,7 @@ async function dockDo(cmd) {
       return "";
     }
     // (Plunge It! and Pancake Tower's pages: their Chat Games round over. Plunge It!: cleared, everyone who
-    // plunged in a hit gets the prize, and the top plunger wins the round. Pancake Tower: most pulls wins, toppled or not.
+    // plunged in a hit gets the prize, and the top plunger wins the round. Pancake Tower: whoever tumbled it loses, the rest share the pot.
     // Each once a game, however many copies of the page are open)
     case "plunge":
     case "pancake": {
@@ -4842,7 +4842,7 @@ async function dockDo(cmd) {
       if (!round) return "";
       if (cmd.ev === "stopped" || cmd.ev === "empty") { round.show = cmd.ev === "empty" ? "Nobody came to play." : "The game was stopped."; cgEnd(""); return ""; }
       if (cmd.ev !== "over") return "";
-      const winner = String(cmd.winner || "").slice(0, 40), text = String(cmd.text || "").slice(0, 120);
+      let winner = String(cmd.winner || "").slice(0, 40); const text = String(cmd.text || "").slice(0, 120);
       if (cmd.do === "plunge") {
         const players = (Array.isArray(cmd.players) ? cmd.players : []).slice(0, 500).filter((p) => p && (p.login || p.user));
         const prize = winner && yes(S().pointsOn) && !channelMode() ? cgNum("gamesPrize", 25, 0, 1000000) : 0;
@@ -4850,9 +4850,17 @@ async function dockDo(cmd) {
         round.head = winner ? "Clog cleared! " + winner + " plunged the most!" : text || "The clog won.";
         round.show = winner ? players.length + (players.length === 1 ? " plunger" : " plungers") + (prize ? " (+" + prize + " " + pointsName() + " each)" : "") : String(cmd.clog || "");
       } else {
+        // (Pancake Tower: whoever tumbled it gets nothing; everyone else who joined shares the pot, the prize once
+        // for each player. Still standing at the end, everyone shares)
         const loser = String(cmd.loser || "").slice(0, 40);
-        round.head = winner ? winner + " pulled the most!" : text || "Game over!";
-        round.show = loser ? loser + " toppled the tower." : "The tower stands!";
+        const players = (Array.isArray(cmd.players) ? cmd.players : []).slice(0, 500).filter((p) => p && (p.login || p.user));
+        const safe = players.filter((p) => String(p.user) !== loser);
+        const pot = yes(S().pointsOn) && !channelMode() ? cgNum("gamesPrize", 25, 0, 1000000) * players.length : 0;
+        const each = safe.length ? Math.floor(pot / safe.length) : 0;
+        if (each) for (const p of safe) addPoints(String(p.login || p.user), each);
+        round.head = loser ? loser + " tumbled the tower!" : "The tower stands!";
+        round.show = !players.length ? "No one played." : safe.length ? (safe.length === 1 ? String(safe[0].user) + " keeps it all" : safe.length + " players share it") + (each ? ": +" + each + " " + pointsName() + (safe.length > 1 ? " each" : "") : "") + "." : "No one's left to share it.";
+        winner = "";
       }
       cgEnd(winner);
       return "";

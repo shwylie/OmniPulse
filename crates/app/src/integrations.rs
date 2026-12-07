@@ -50,7 +50,7 @@ pub fn presence(rt: &tokio::runtime::Handle, prefs: &Value, t: Option<&Track>, p
         let mut buttons = Vec::new();
         if let Some(join) = join.filter(|j| !j.is_empty()) {
             // through the relay: Listen along joins your queue, Ask to Jam asks you for a Jam (two at most)
-            if show_listen { buttons.push(core::discord::PresenceButton { label: "Listen along".into(), url: join.clone() }); }
+            if show_listen { buttons.push(core::discord::PresenceButton { label: "Listen Along".into(), url: join.clone() }); }
             if show_ask { buttons.push(core::discord::PresenceButton { label: "Ask to Jam".into(), url: join.replace("/join/", "/ask/") }); }
             if show_link && !link.is_empty() { buttons.push(core::discord::PresenceButton { label: open_label(&t).into(), url: link.clone() }); }
             buttons.truncate(2);
@@ -58,7 +58,7 @@ pub fn presence(rt: &tokio::runtime::Handle, prefs: &Value, t: Option<&Track>, p
             if matches!(t.src, Src::SoundCloud(_)) {
                 if show_listen {
                     let s = pos_ms / 1000;
-                    buttons.push(core::discord::PresenceButton { label: "Listen along".into(), url: format!("{}#t={}:{:02}", link.split('#').next().unwrap_or(&link), s / 60, s % 60) });
+                    buttons.push(core::discord::PresenceButton { label: "Listen Along".into(), url: format!("{}#t={}:{:02}", link.split('#').next().unwrap_or(&link), s / 60, s % 60) });
                 }
                 if show_link {
                     buttons.push(core::discord::PresenceButton { label: open_label(&t).into(), url: link });

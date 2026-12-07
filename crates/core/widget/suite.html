@@ -978,7 +978,7 @@
           (v.opts || []).forEach((o, i) => { const e = document.createElement("div"), b = document.createElement("b"), s = document.createElement("span"); e.className = "opt" + ((v.gone || []).includes(i) ? " gone" : ""); b.textContent = "ABCD"[i]; s.textContent = o; e.append(b, s); grid.append(e); });
         } else if (r.big) {
           // (Chat Pinball or Bumper Rally: played on its own page, the Chat Games full screen; here, what to do)
-          add("sum say", { pinball: "Every message flips!", rally: "Race on!", plunge: "Plunge it!", pancake: "Pull a pancake!" }[r.game] || "Play on!");
+          add("sum say", { pinball: "Every message flips!", rally: "Race on!", plunge: "Plunge it!", pancake: "Type join, then drop!" }[r.game] || "Play on!");
           add("q", r.how);
         } else if (r.game === "count") {
           const field = add("field", "");
@@ -1406,7 +1406,7 @@
     count: { how: "How many triangles?", foot: "One guess each", answer: "9 triangles", winner: "NoScopeNana" },
     trivia: { how: "Type A, B, C or D", view: { cat: "Video Games", q: "In video games, what does NPC stand for?", opts: ["New Player Class", "Non-Player Character", "Network Packet Code", "Next Power Cell"], gone: [] }, half: { view: { cat: "Video Games", q: "In video games, what does NPC stand for?", opts: ["New Player Class", "Non-Player Character", "Network Packet Code", "Next Power Cell"], gone: [0, 3] } }, foot: "One guess each", answer: "B: Non-Player Character", winner: "CritCrumpet" },
     plunge: { how: "Chat is the plunger. Match the force on screen: GENTLE, STEADY or HARD.", big: true },
-    pancake: { how: "When you're picked, type a pancake's number to pull it out. Don't topple the stack.", big: true },
+    pancake: { how: "Type join to play. On your turn, type drop to drop a pancake on the stack. Don't tumble it.", big: true },
   };
   // (Quick Count's shapes: the same made-up field every time, 9 triangles among them)
   const DEMO_DOTS = (() => { const k = "tcsttcsctstcsttcctsts", d = []; for (let i = 0; i < 21; i++) d.push([Math.round((((i % 7) + 0.5) / 7) * 1000) / 10, Math.round(((Math.floor(i / 7) + 0.5) / 3) * 1000) / 10, k[i], i % 2]); return d; })();

@@ -1,15 +1,14 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Pancake Tower</title>
 <!--
-  Pancake Tower: a Chat Games round, played like a block-stacking tower game. The tower is one stack of numbered
-  pancakes, big and small in turn. Each turn a viewer from chat is picked and has 18 seconds to type the number of
-  a pancake to pull out; everything above it drops down, sliding a little, and it goes back on top. The stack
-  stands while the weight above each pancake sits over it; the further it leans, the riskier each pull. Luck
-  decides how each pull goes: clean (hardly a slide), normal, or wobbly (a big slide). The pancakes are flipped
-  onto the plate at the start, each a little different in size and landing a little off centre. Whoever topples
-  it loses; whoever pulled the most wins.
-  If it's still up when time runs out, the tower stands. Subs pour syrup on it: sticky pancakes slide less and
-  hold on further over an edge (from /dock/activity.json; Syrup From Subs, on unless switched off).
+  Pancake Tower: a Chat Games round, played like a stacking game. Viewers opt in by typing join in chat (any time
+  while it's on). Three pancakes are flipped onto the plate, then the players take turns, in the order they joined:
+  a pancake, big or small, hangs on a pan swinging over the stack, and typing drop lets it go where the pan is
+  (15 seconds, then it drops on its own). The pan swings wider the taller the stack. The stack stands while the
+  weight above each pancake sits over it; luck decides how each drop lands (clean, normal or wobbly). Whoever's
+  drop tumbles the tower loses, and everyone else who joined shares the winnings (the Chat Games prize, once per
+  player, put in a pot). Still up when time runs out, everyone shares. Subs pour syrup on it: sticky pancakes
+  slide less and hold on further over an edge (from /dock/activity.json; Syrup From Subs, on unless switched off).
   Started by Chat Games (/play/state.json?g=pancake); the copy that runs it sends its state to /play/live; the
   others show that. 1920 x 1080, or 1080 x 1920 (?tall=1, or a source taller than it is wide). ?look=<c1>,<c2>
   (hex) is the Chat Games stage's colours. ?preview=1 plays with made-up chat.
@@ -50,7 +49,7 @@ async function nowPoll() {
     OPT = (g.play && g.play[GAME]) || {};
     if (g.titles && g.titles[GAME]) TITLE = String(g.titles[GAME]);
     // (a settings page's preview: its settings as the page has them now, saved or not)
-    if (PREVIEW) { OPT = { ...OPT }; for (const k of ["clog", "height", "syrup"]) if (Q.has("o_" + k)) OPT[k] = Q.get("o_" + k); if (Q.get("t")) TITLE = Q.get("t"); }
+    if (PREVIEW) { OPT = { ...OPT }; for (const k of ["clog", "syrup"]) if (Q.has("o_" + k)) OPT[k] = Q.get("o_" + k); if (Q.get("t")) TITLE = Q.get("t"); }
     if (!LOOK && su.colors && su.colors.c1) { C1 = hexOk(su.colors.c1, C1); C2 = hexOk(su.colors.c2, C2); }
     if (OFF && G.state !== "idle" && role === "host") stop();
   } catch (e) {}
@@ -58,26 +57,21 @@ async function nowPoll() {
 }
 
 // ---------------- the game ----------------
-const TURN = 18, LIMIT = 420, RECENT = 90, NOBODY = 40;
-function fresh(state) { return { id: "", state, t: 0, stack: [], lean: 0, weak: -1, turn: null, pull: null, players: {}, pours: 0, build: null, syrupAt: -9, nextAt: 0, banner: null, result: "", fall: null, overAt: 0, n: 0, last: "" }; }
+// (join: type join (or !join, pancake) in chat, any time. Joined players take turns in the order they joined)
+const TURN = 15, LIMIT = 360, NOBODY = 40, START = 3;
+const JOIN = /^!?(join|pancake|pancakes|me)$/, DROP = /^!?(drop|d|go)$/;
+function fresh(state) { return { id: "", state, t: 0, stack: [], lean: 0, weak: -1, turn: null, drop: null, players: {}, order: [], drops: 0, pours: 0, build: null, syrupAt: -9, nextAt: 0, banner: null, result: "", fall: null, overAt: 0, n: 0, last: -1, luck: "", joinAt: -9 }; }
 let G = fresh("idle");
-const SMALL = 0.66, SLIDE = 0.04;
+const SMALL = 0.66, SLIDE = 0.02;
 const rnd2 = () => Math.random() * 2 - 1;
 function start() {
-  const h = [12, 16, 20].includes(+OPT.height) ? +OPT.height : 16;
   G = fresh("play");
   G.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  // (bottom to top: big, small, big, small…, each its own size, near enough, and landing where it lands off the
-  // pan. Never so crooked that it's nearly over before anyone's pulled)
-  for (let tries = 0; tries < 30; tries++) {
-    G.stack = [];
-    for (let i = 0; i < h; i++) G.stack.push({ n: i + 1, big: i % 2 === 0, k: 0.9 + Math.random() * 0.2, x: rnd2() * 0.06 });
-    if (balance() > 0.5) break;
-  }
+  // (three big ones flipped onto the plate to start, near enough square)
+  for (let i = 0; i < START; i++) G.stack.push({ n: i + 1, big: true, k: 0.95 + Math.random() * 0.1, x: rnd2() * 0.03 });
   balance();
-  // (flipped onto the plate one at a time, then the first turn)
   G.build = { at: 0.8, gap: 0.3, fly: 0.6 };
-  G.nextAt = G.build.at + (h - 1) * G.build.gap + G.build.fly + 1.2; G.banner = { text: TITLE + "!", at: 0 };
+  G.nextAt = G.build.at + (START - 1) * G.build.gap + G.build.fly + 1.2; G.banner = { text: TITLE + "!", at: 0 };
   tell("start", {});
 }
 const wid = (c) => (c.big ? 1 : SMALL) * (c.k || 1);
@@ -98,51 +92,47 @@ function balance() {
   return worst;
 }
 function stop() { if (G.state === "play") tell("stopped", {}); G = fresh("idle"); }
-// (any pancake but the top one)
-const find = (num) => G.stack.findIndex((c) => c.n === num);
-const canPull = (num) => { const i = find(num); return i >= 0 && i < G.stack.length - 1; };
-const pullable = () => G.stack.slice(0, -1).map((c) => c.n);
+// (the pan swings over the top of the stack, further the taller it is; the pancake lands where the pan is when the
+// drop comes in)
+const swing = () => Math.min(0.32, 0.1 + 0.006 * G.drops);
+const panAt = (t) => { const tp = G.stack[G.stack.length - 1], u = G.turn; return (tp ? tp.x : 0) + (u ? Math.sin((t - u.at) * u.speed + u.phase) * swing() : 0); };
 function heard(key, user, login, platform, text) {
   if (G.state !== "play") return;
-  const p = G.players[key] || (G.players[key] = { user, login, platform, pulls: 0, seen: 0 });
-  p.seen = G.t;
   const s = text.trim().toLowerCase();
-  if (G.turn && !G.pull) {
-    if (key === G.turn.key) { const m = /^#?(\d{1,3})$/.exec(s); if (m) { const num = +m[1]; if (canPull(num)) return pull(num, false); G.turn.bad = G.t; } return; }
+  if (!G.players[key]) {
+    if (!JOIN.test(s)) return;
+    G.players[key] = { user, login, platform, drops: 0, at: G.t };
+    G.order.push(key); G.joinAt = G.t;
+    return;
   }
+  if (G.turn && !G.drop && key === G.turn.key && DROP.test(s)) drop(false);
 }
 function nextTurn() {
-  const near = Object.entries(G.players).filter(([, p]) => G.t - p.seen < RECENT);
-  if (!near.length) {
-    if (G.t > NOBODY && !Object.values(G.players).some((p) => p.pulls)) { G.state = "over"; G.overAt = G.t; G.result = "empty"; G.banner = { text: "Nobody came to play", at: G.t }; tell("empty", {}); }
+  if (!G.order.length) {
+    if (G.t > NOBODY) { G.state = "over"; G.overAt = G.t; G.result = "empty"; G.banner = { text: "Nobody came to play", at: G.t }; tell("empty", {}); }
     else G.nextAt = G.t + 1;
     return;
   }
-  // (someone else than last time, if there's anyone else)
-  const pool = near.length > 1 ? near.filter(([k]) => k !== G.last) : near;
-  const [key, p] = pool[Math.floor(Math.random() * pool.length)];
-  G.turn = { key, user: p.user, at: G.t, until: G.t + TURN, bad: -9 };
-  G.last = key;
+  G.last = (G.last + 1) % G.order.length;
+  const key = G.order[G.last], p = G.players[key];
+  // (the next pancake, big or small, each its own size, shown on the pan before it goes)
+  G.turn = { key, user: p.user, at: G.t, until: G.t + TURN, phase: Math.random() * 6.283, speed: 1.6 + Math.random() * 0.8, next: { big: Math.random() > 0.35, k: 0.85 + Math.random() * 0.25 } };
 }
-function pull(num, auto) {
-  const i = find(num), before = G.stack.map((c) => Object.assign({}, c));
-  const [c] = G.stack.splice(i, 1);
-  // (luck: a clean pull hardly moves the rest, a wobbly one slides them a lot; most are in between)
+function drop(auto) {
+  const t = G.t, from = panAt(t), u = G.turn;
+  // (luck: a clean drop lands just where it was let go, a wobbly one bounces off further; most are in between)
   const roll = Math.random(), luck = roll < 0.2 ? "clean" : roll > 0.8 ? "wobbly" : "";
-  const slide = SLIDE * (luck === "clean" ? 0.3 : luck === "wobbly" ? 1.8 + Math.random() * 0.6 : 0.7 + Math.random() * 0.6);
-  // (everything above drops onto the one below, each sliding a little)
-  for (let j = i; j < G.stack.length; j++) G.stack[j].x += rnd2() * slide * (1 - sticky(G.stack[j]) * 0.25);
-  // (and on top it goes, never quite square)
-  c.x = G.stack[G.stack.length - 1].x + rnd2() * slide * 1.5;
+  const slide = SLIDE * (luck === "clean" ? 0.25 : luck === "wobbly" ? 2.5 + Math.random() : 0.6 + Math.random() * 0.8);
+  const c = { n: G.stack.length + 1, big: u.next.big, k: u.next.k, x: from + rnd2() * slide };
   G.stack.push(c);
   const s = balance();
   // (over an edge, it falls; near one, it may)
   const risk = s < 0 ? 1 : clamp(0.005 + Math.pow(1 - s, 3) * 0.4, 0, 0.9);
   const falls = Math.random() < risk;
-  G.n++;
-  G.pull = { n: G.n, num, from: i, side: c.x - before[i].x < 0 ? -1 : 1, before, at: G.t, auto, falls, risk: Math.round(risk * 100), by: G.turn.user, luck };
+  G.n++; G.drops++;
+  G.drop = { n: G.n, from, at: t, auto, falls, risk: Math.round(risk * 100), by: u.user, luck };
   G.luck = luck || "normal";
-  if (!falls) { const pl = G.players[G.turn.key]; if (pl) pl.pulls++; }
+  const pl = G.players[u.key]; if (pl) pl.drops++;
 }
 // (a sub: syrup poured over the top, soaking into the four highest pancakes that can take more; gifted subs, a
 // pour each, five at most)
@@ -161,27 +151,28 @@ function syrup(user, pours) {
 function topple() {
   const loser = G.turn ? G.turn.user : "";
   G.fall = { at: G.t, seed: G.n * 31 + 7, from: Math.max(0, G.weak), dir: G.dir || 1 };
-  over(loser + " toppled it!", loser);
+  over(loser + " tumbled the tower!", loser);
 }
+// (over: whoever tumbled it loses; everyone else who joined shares the winnings. Still up when time's up, everyone shares)
 function over(text, loser) {
   G.state = "over"; G.overAt = G.t; G.banner = { text, at: G.t }; G.turn = null;
-  const list = Object.values(G.players).filter((p) => p.pulls > 0 && p.user !== loser).sort((a, b) => b.pulls - a.pulls);
-  G.result = loser ? "fell" : "stands";
-  tell("over", { won: !!list[0], winner: list[0] ? list[0].user : "", loser, text, players: list.map((p) => ({ user: p.user, login: p.login })) });
+  G.result = loser ? "fell" : "stands"; G.loser = loser;
+  const all = G.order.map((k) => G.players[k]);
+  tell("over", { loser, text, drops: G.drops, players: all.map((p) => ({ user: p.user, login: p.login, drops: p.drops })) });
 }
 function step(dt) {
   if (G.state === "idle") { if (PREVIEW && (previewWait += dt) > 2.5) { previewWait = 0; start(); } return; }
   G.t += dt;
   if (G.state === "over") { if (G.t - G.overAt > 9) G = fresh("idle"); return; }
   if (PREVIEW) fakeChat(dt);
-  if (G.pull && G.t - G.pull.at >= 1.4) {
-    const p = G.pull; G.pull = null;
-    if (p.falls) return topple();
-    G.turn = null; G.nextAt = G.t + 1.5;
+  if (G.drop && G.t - G.drop.at >= 1.1) {
+    const d = G.drop; G.drop = null;
+    if (d.falls) return topple();
+    G.turn = null; G.nextAt = G.t + 1.2;
   }
-  if (!G.turn && !G.pull && G.t >= G.nextAt) nextTurn();
-  if (G.turn && !G.pull && G.t >= G.turn.until) { const all = pullable(); if (all.length) pull(all[Math.floor(Math.random() * all.length)], true); }
-  if (G.state === "play" && !G.pull && G.t >= LIMIT) over("The tower stands!", "");
+  if (!G.turn && !G.drop && G.t >= G.nextAt) nextTurn();
+  if (G.turn && !G.drop && G.t >= G.turn.until) drop(true);
+  if (G.state === "play" && !G.drop && G.t >= LIMIT) over("The tower stands!", "");
 }
 let previewWait = 0;
 
@@ -190,10 +181,8 @@ const FAKE = ["PixelPanda", "Moth_Lamp", "CaptainCrunch", "SirLurksALot", "Zippy
 let fakeSubAt = 20;
 function fakeChat(dt) {
   if (G.t > fakeSubAt) { fakeSubAt = G.t + 25 + Math.random() * 20; syrup(FAKE[Math.floor(Math.random() * FAKE.length)], Math.random() < 0.3 ? 3 : 1); }
-  if (Math.random() < dt * 0.8) { const u = FAKE[Math.floor(Math.random() * FAKE.length)]; heard("x:" + u, u, u.toLowerCase(), "twitch", "gg"); }
-  if (G.turn && !G.pull && G.t - G.turn.at > 3 && Math.random() < dt * 0.4) {
-    const all = pullable(); if (all.length) heard(G.turn.key, G.turn.user, G.turn.user.toLowerCase(), "twitch", String(all[Math.floor(Math.random() * all.length)]));
-  }
+  if (G.order.length < 6 && Math.random() < dt * 0.5) { const u = FAKE[Math.floor(Math.random() * FAKE.length)]; heard("x:" + u, u, u.toLowerCase(), "twitch", "join"); }
+  if (G.turn && !G.drop && G.t - G.turn.at > 2 && Math.random() < dt * 0.5) heard(G.turn.key, G.turn.user, G.turn.user.toLowerCase(), "twitch", "drop");
 }
 
 function tell(ev, more) {
@@ -383,25 +372,39 @@ function pan(x, y, alpha, t) {
   ctx.restore();
 }
 const ease = (a) => a * a * (3 - 2 * a);
+// (the pan held over the stack on a turn, the next pancake on it, swinging side to side)
+function holdPan(x, y, c, t) {
+  const w = wid(c) * BIGW, lh = 30;
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = "#2b2b31"; rr(-w / 2 - 150, 22, 120, 14, 7); ctx.fill();
+  ctx.fillStyle = "#3a3a42"; ctx.beginPath(); ctx.ellipse(0, 30, w / 2 + 30, 20, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#1c1c22"; ctx.beginPath(); ctx.ellipse(0, 26, w / 2 + 18, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  return lh;
+}
 function tower([sx, sy, sw, sh], t) {
-  const n = G.stack.length, lh = clamp((sh - 110) / (n + 2), 20, 56), base = sy + sh - 60, cx = sx + sw / 2;
+  const n = G.stack.length, lh = clamp((sh - 330) / (n + 1), 22, 56), cx = sx + sw / 2;
+  // (taller than the space: the view rises with it, the plate going off the bottom)
+  const base = sy + sh - 60 + Math.max(0, (n + 1) * lh - (sh - 330));
   // (the plate)
   ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.beginPath(); ctx.ellipse(cx, base + 22, 330, 30, 0, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = "rgba(200,205,220,.9)"; ctx.beginPath(); ctx.ellipse(cx, base + 18, 260, 18, 0, 0, Math.PI * 2); ctx.fill();
-  const p = G.pull, pa = p ? clamp((t - p.at) / 1.4, 0, 1) : 0;
+  const d = G.drop, da = d ? clamp((t - d.at) / 0.6, 0, 1) : 1;
   // (it sways as far as it leans; just before a fall, it shudders)
-  const sway = (k) => Math.sin(t * 1.8) * G.lean * k * 1.2 + (p && p.falls && pa > 0.7 ? Math.sin(t * 22) * k * 0.8 : 0);
+  const sway = (k) => Math.sin(t * 1.8) * G.lean * k * 1.2 + (d && d.falls && t - d.at > 0.7 ? Math.sin(t * 22) * k * 0.8 : 0);
   const yAt = (k) => base - (k + 1) * lh, xAt = (c, k) => cx + c.x * BIGW - (wid(c) * BIGW) / 2 + sway(k);
   const draw1 = (c, x, y, edge, top) => cake(x, y + 1, wid(c) * BIGW, lh - 2, c.n, edge, sticky(c), top);
   const weak = G.lean > 0.5 && !G.fall ? G.weak : -1;
+  const panY = Math.max(sy + 70, yAt(n) - 190);
   // (the start: each pancake tossed off the pan, flipping over in the air, and landing on the stack with a bump)
   const B = G.build;
-  if (B && !G.fall && !p) {
-    const land = (k) => B.at + k * B.gap + B.fly, done = land(n - 1);
+  if (B && !G.fall && !d) {
+    const land = (k) => B.at + k * B.gap + B.fly, done = land(START - 1);
     if (t < done + 0.3) {
       const px = sx + (TALL ? 250 : 290), py = sy + (TALL ? 240 : 190);
       pan(px, py, clamp((done + 0.3 - t) / 0.3, 0, 1), t);
       G.stack.forEach((c, k) => {
+        if (k >= START) return draw1(c, xAt(c, k), yAt(k), "");
         const tl = land(k), a = (t - (tl - B.fly)) / B.fly, w = wid(c) * BIGW;
         if (a < 0) return;
         if (a >= 1) { const bump = Math.max(0, 1 - (t - tl) / 0.2); return draw1(c, xAt(c, k), yAt(k) - bump * 5, "", k === n - 1 && t >= done); }
@@ -414,7 +417,7 @@ function tower([sx, sy, sw, sh], t) {
     }
   }
   if (G.fall) {
-    // (the topple: everything above the weakest pancake goes over, the way it leaned, the same in every copy)
+    // (the tumble: everything above the weakest pancake goes over, the way it leaned, the same in every copy)
     const a = Math.max(0, t - G.fall.at), rnd = srand(G.fall.seed), dir = G.fall.dir;
     G.stack.forEach((c, k) => {
       const x = xAt(c, k), y = yAt(k);
@@ -425,20 +428,21 @@ function tower([sx, sy, sw, sh], t) {
     });
     return;
   }
-  if (!p) { G.stack.forEach((c, k) => draw1(c, xAt(c, k), yAt(k), k === weak ? "#ff5a5a" : "", k === n - 1)); return; }
-  // (a pull: out to its side, the ones above drop and slide, and it goes up onto the top)
-  const drop = ease(clamp((pa - 0.3) / 0.25, 0, 1));
+  // (a drop: the new top one falls from where the pan let go, lands with a bump)
   G.stack.forEach((c, k) => {
-    if (c.n === p.num) return;
-    const kb = p.before.findIndex((b) => b.n === c.n), b = p.before[kb];
-    draw1(c, xAt(b, kb) + (xAt(c, k) - xAt(b, kb)) * drop, yAt(kb) + (yAt(k) - yAt(kb)) * drop, "");
+    if (d && k === n - 1) {
+      const fromX = cx + d.from * BIGW - (wid(c) * BIGW) / 2, a = da * da;
+      const bump = da >= 1 ? Math.max(0, 1 - (t - d.at - 0.6) / 0.2) * 5 : 0;
+      return draw1(c, fromX + (xAt(c, k) - fromX) * ease(da), panY + 4 + (yAt(k) - panY - 4) * a - bump, C1, true);
+    }
+    draw1(c, xAt(c, k), yAt(k), k === weak ? "#ff5a5a" : "", k === n - 1 && !d);
   });
-  const b = p.before[p.from], c = G.stack[n - 1], bx = xAt(b, p.from), by = yAt(p.from), ox = bx + p.side * BIGW * 0.85;
-  let x, y;
-  if (pa < 0.3) { const a = ease(pa / 0.3); x = bx + (ox - bx) * a; y = by; }
-  else if (pa < 0.55) { x = ox; y = by; }
-  else { const a = ease((pa - 0.55) / 0.45), tx = xAt(c, n - 1), ty = yAt(n - 1); x = ox + (tx - ox) * a; y = by + (ty - by) * a - Math.sin(a * Math.PI) * 140; }
-  draw1(c, x, y, C1);
+  // (a turn: the pan over the stack, the next pancake on it)
+  if (G.turn && !d && G.state === "play") {
+    const c = G.turn.next, x = cx + panAt(t) * BIGW;
+    holdPan(x, panY, c, t);
+    cake(x - (wid(c) * BIGW) / 2, panY + 4, wid(c) * BIGW, lh - 2, n + 1, "", 0, false);
+  }
 }
 function box(x, y, w, h) { ctx.fillStyle = "rgba(10,8,24,.84)"; rr(x, y, w, h, 20); ctx.fill(); ctx.strokeStyle = rgba(C1, 0.55); ctx.lineWidth = 2; ctx.stroke(); }
 function label(x, y, text) { ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(700, 20); ctx.textAlign = "left"; ctx.fillText(text, x, y); }
@@ -460,26 +464,28 @@ function blockTitle(x, y, w, t) {
 function blockTurn(x, y, w, t) {
   const h = 250; box(x, y, w, h);
   label(x + 26, y + 38, "WHO'S UP");
-  const p = G.pull;
-  if (p) {
-    ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(p.by, w - 52), x + 26, y + 92);
-    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText((p.auto ? "Out of time: pancake " : "Pulls pancake ") + p.num + "…", x + 26, y + 134);
-    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Risk: " + p.risk + "%", x + 26, y + 172);
-    if (p.luck) { ctx.fillStyle = p.luck === "clean" ? "#8dff8a" : "#ff8a6a"; ctx.font = font(800, 24); ctx.fillText(p.luck === "clean" ? "A clean pull!" : "A wobbly pull!", x + 26, y + 210); }
+  const d = G.drop;
+  if (d) {
+    ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(d.by, w - 52), x + 26, y + 92);
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText(d.auto ? "Out of time: it drops!" : "Drops it!", x + 26, y + 134);
+    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Risk: " + d.risk + "%", x + 26, y + 172);
+    if (d.luck) { ctx.fillStyle = d.luck === "clean" ? "#8dff8a" : "#ff8a6a"; ctx.font = font(800, 24); ctx.fillText(d.luck === "clean" ? "A clean drop!" : "A wobbly drop!", x + 26, y + 210); }
   } else if (G.turn) {
     const left = clamp((G.turn.until - t) / TURN, 0, 1);
     ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(G.turn.user, w - 52), x + 26, y + 92);
-    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText("Type a pancake's number", x + 26, y + 134);
-    if (t - G.turn.bad < 2) { ctx.fillStyle = "#ff8a8a"; ctx.font = font(700, 22); ctx.fillText("You can't pull that one. Try another.", x + 26, y + 168); }
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText("Type drop to let it go", x + 26, y + 134);
     ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 190, w - 52, 14, 7); ctx.fill();
     ctx.fillStyle = left < 0.3 ? "#ff6a6a" : C1; rr(x + 26, y + 190, (w - 52) * left, 14, 7); ctx.fill();
     ctx.textAlign = "right"; ctx.fillStyle = "#fff"; ctx.font = font(800, 24); ctx.fillText(Math.ceil(G.turn.until - t) + "s", x + w - 26, y + 236); ctx.textAlign = "left";
-  } else if (G.build && G.state === "play" && t < G.nextAt) {
-    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText("Flipping the pancakes…", x + 26, y + 92);
-    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Say anything in chat to be in the draw.", x + 26, y + 132);
+  } else if (G.state === "over") {
+    // (the result: who tumbled it, and how many share)
+    const loser = G.loser || "", share = G.order.length - (loser ? 1 : 0);
+    ctx.fillStyle = C1; ctx.font = font(900, 36); ctx.fillText(fit(loser ? loser + " gets nothing" : G.result === "empty" ? "Nobody played" : "The tower stands!", w - 52), x + 26, y + 92);
+    if (share > 0) { ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText(share === 1 ? "1 player keeps the winnings" : share + " players share the winnings", x + 26, y + 134); }
   } else {
-    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText(G.state === "over" ? "" : "Picking someone from chat…", x + 26, y + 92);
-    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Say anything in chat to be in the draw.", x + 26, y + 132);
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26);
+    ctx.fillText( G.build && t < G.nextAt ? "Flipping the pancakes…" : G.order.length ? "Next up…" : "Waiting for players…", x + 26, y + 92);
+    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Type join in chat to play.", x + 26, y + 132);
   }
   return h;
 }
@@ -489,26 +495,36 @@ function blockWobble(x, y, w) {
   ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 54, w - 52, 26, 13); ctx.fill();
   const g = ctx.createLinearGradient(x + 26, 0, x + w - 26, 0); g.addColorStop(0, "#8dff8a"); g.addColorStop(0.5, "#ffd45f"); g.addColorStop(1, "#ff5a5a");
   ctx.fillStyle = g; rr(x + 26, y + 54, Math.max(26, (w - 52) * clamp(G.lean, 0, 1)), 26, 13); ctx.fill();
-  // (the last pull's luck)
+  // (the last drop's luck)
   const lk = G.luck || "";
   ctx.font = font(800, 24); ctx.fillStyle = lk === "clean" ? "#8dff8a" : lk === "wobbly" ? "#ff8a6a" : "rgba(255,255,255,.8)";
-  ctx.fillText(lk ? "Last pull: " + (lk === "clean" ? "Clean" : lk === "wobbly" ? "Wobbly" : "Normal") : "No pulls yet", x + 26, y + 124);
-  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = font(600, 18); ctx.fillText("Luck decides how much each pull slides", x + 26, y + 154);
+  ctx.fillText(lk ? "Last drop: " + (lk === "clean" ? "Clean" : lk === "wobbly" ? "Wobbly" : "Normal") : "No drops yet", x + 26, y + 124);
+  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = font(600, 18); ctx.fillText("The pan swings wider as it grows", x + 26, y + 154);
   if (OPT.syrup !== false && OPT.syrup !== "0") { ctx.textAlign = "right"; ctx.fillStyle = G.t - G.syrupAt < 3 ? "#ffb84a" : "rgba(255,184,74,.75)"; ctx.fillText(G.pours ? "Syrup: " + G.pours + (G.pours === 1 ? " pour" : " pours") : "Subs add syrup", x + w - 26, y + 154); ctx.textAlign = "left"; }
   return h;
 }
-function blockTop(x, y, w) {
-  const top = Object.values(G.players).filter((p) => p.pulls > 0).sort((a, b) => b.pulls - a.pulls).slice(0, 5), h = 70 + Math.max(1, top.length) * 34;
-  box(x, y, w, h); label(x + 26, y + 38, "MOST PULLS");
-  top.forEach((p, i) => { ctx.fillStyle = i ? "#fff" : C1; ctx.font = font(700, 22); ctx.fillText(fit(p.user, w - 140), x + 26, y + 76 + i * 34); ctx.textAlign = "right"; ctx.fillText(String(p.pulls), x + w - 26, y + 76 + i * 34); ctx.textAlign = "left"; });
-  if (!top.length) { ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = font(500, 22); ctx.fillText("Nobody has pulled one yet.", x + 26, y + 76); }
+function blockTop(x, y, w, t) {
+  // (who's playing, in turn order: the one up now marked; the last few to join flash in)
+  const all = G.order.map((k) => [k, G.players[k]]), show = all.slice(0, 8), h = 70 + Math.max(1, show.length) * 34 + (all.length > 8 ? 30 : 0);
+  box(x, y, w, h); label(x + 26, y + 38, "PLAYERS · " + all.length + " · LOSER GETS NOTHING");
+  show.forEach(([k, p], i) => {
+    const up = G.turn && G.turn.key === k, fresh = t - p.at < 2;
+    ctx.fillStyle = up ? C1 : fresh ? "#8dff8a" : "#fff"; ctx.font = font(up ? 800 : 700, 22);
+    ctx.fillText((up ? "▶ " : "") + fit(p.user, w - 140), x + 26, y + 76 + i * 34);
+    ctx.textAlign = "right"; ctx.fillText(String(p.drops), x + w - 26, y + 76 + i * 34); ctx.textAlign = "left";
+  });
+  if (all.length > 8) { ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = font(600, 20); ctx.fillText("and " + (all.length - 8) + " more", x + 26, y + 76 + 8 * 34); }
+  if (!all.length) { ctx.fillStyle = "rgba(255,255,255,.5)"; ctx.font = font(500, 22); ctx.fillText("Type join in chat to play.", x + 26, y + 76); }
   return h;
 }
 function banner(t) {
   const b = G.banner; if (!b) return;
   const age = t - b.at, long = G.state === "over" ? 9 : 3.5; if (age > long) return;
   const a = clamp(Math.min(age * 4, long - age), 0, 1);
-  ctx.save(); ctx.globalAlpha = a; ctx.font = font(900, TALL ? 60 : 72);
+  // (smaller type for a long one, so a long name still fits whole)
+  let px = TALL ? 60 : 72;
+  ctx.save(); ctx.globalAlpha = a; ctx.font = font(900, px);
+  while (px > 30 && ctx.measureText(b.text).width > W - 160) ctx.font = font(900, (px -= 4));
   const w = Math.min(W - 80, ctx.measureText(b.text).width + 80), x = TALL ? W / 2 : 620, y = TALL ? 640 : 470;
   ctx.fillStyle = "rgba(10,8,24,.88)"; rr(x - w / 2, y - 70, w, 120, 26); ctx.fill(); ctx.strokeStyle = C2; ctx.lineWidth = 3; ctx.stroke();
   ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.shadowColor = C2; ctx.shadowBlur = 24; ctx.fillText(fit(b.text, w - 60), x, y + 14); ctx.restore();
