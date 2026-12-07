@@ -262,16 +262,18 @@ function reply(to, text, platform) {
 
 // What you type in the Chat Dock: said as you (your channel's own account, never the bot's), and taken as
 // yours, so your commands run as if you'd typed them in chat
-function sayAsMe(text, platform) {
+// (replyTo: a message's id, on that one platform: what's sent is a reply to it, its first line)
+function sayAsMe(text, platform, replyTo) {
+  const re = (i) => (replyTo && i === 0 ? replyTo : "");
   const lines = String(text).split("\n").map((l) => l.trim()).filter(Boolean);
   // (Co-Stream: from a guest's own account, in that guest's own chat)
   if (String(platform).startsWith("twitch:")) {
     const g = guestByChannel(platform.slice(7)), c = g && guestConns.get(String(g.login).toLowerCase());
     if (!g || !c || !c.chat) return;
     const glogin = String(g.login).toLowerCase();
-    lines.forEach((line) => {
+    lines.forEach((line, i) => {
       line = line.slice(0, 480);
-      c.chat.send("PRIVMSG #" + g.login + " :" + line);
+      c.chat.send((re(i) ? "@reply-parent-msg-id=" + re(i) + " " : "") + "PRIVMSG #" + g.login + " :" + line);
       onChat({ command: "PRIVMSG", platform: "twitch", channel: glogin, nick: glogin, text: line, tags: { "display-name": g.login, badges: "broadcaster/1", mod: "0", "user-id": String(g.userId || ""), id: "" } });
     });
     return;
@@ -279,19 +281,19 @@ function sayAsMe(text, platform) {
   if (String(platform).startsWith("kick:")) {
     const g = kickGuestBySlug(platform.slice(5));
     if (!g || !g.token || !g.userId) return;
-    lines.forEach((line) => kickApi("POST", "chat", { content: kickEmotesIn(line).slice(0, 500), type: "user", broadcaster_user_id: Number(g.userId) }, false, "kickguest:" + g.slug).catch((e) => OmniPulse.log("kick chat (guest): " + e.message)));
+    lines.forEach((line, i) => kickApi("POST", "chat", Object.assign({ content: kickEmotesIn(line).slice(0, 500), type: "user", broadcaster_user_id: Number(g.userId) }, re(i) ? { reply_to_message_id: re(i) } : {}), false, "kickguest:" + g.slug).catch((e) => OmniPulse.log("kick chat (guest): " + e.message)));
     return;
   }
   // (Kick sends it back, and as it's not one of the bot's own, it's taken as yours then)
   if ((platform === "kick" || platform === "all") && kick && S().kickToken) {
     const channel = Number(S().kickUserId || 0);
-    lines.forEach((line) => kickApi("POST", "chat", { content: kickEmotesIn(line).slice(0, 500), type: "user", broadcaster_user_id: channel }, false, "channel").catch((e) => OmniPulse.log("kick chat: " + e.message)));
+    lines.forEach((line, i) => kickApi("POST", "chat", Object.assign({ content: kickEmotesIn(line).slice(0, 500), type: "user", broadcaster_user_id: channel }, platform === "kick" && re(i) ? { reply_to_message_id: re(i) } : {}), false, "channel").catch((e) => OmniPulse.log("kick chat: " + e.message)));
   }
   if (platform === "kick" || !chat) return;
   const login = String(S().login || "").toLowerCase();
-  lines.forEach((line) => {
+  lines.forEach((line, i) => {
     line = line.slice(0, 480);
-    chat.send("PRIVMSG #" + S().login + " :" + line);
+    chat.send((platform === "twitch" && re(i) ? "@reply-parent-msg-id=" + re(i) + " " : "") + "PRIVMSG #" + S().login + " :" + line);
     // (Twitch never sends your own message back to you: shown and run here, as heard)
     onChat({ command: "PRIVMSG", platform: "twitch", nick: login, text: line, tags: { "display-name": myName || S().login, badges: "broadcaster/1", mod: "0", "user-id": String(S().userId || ""), id: "" } });
   });
@@ -3538,7 +3540,60 @@ function cgType() {
   return { game: "type", name: "Typing Race", how: "Type it exactly. First wins", text, answer: text, show: text.toUpperCase() };
 }
 // (What Comes Next: five numbers that follow a rule, and the sixth to find; the rule is said at the end)
+// (its level: Easy, the plain rules; Hard, two rules at once, cubes, primes and the like; Mixed, either)
+const CG_PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113];
+function cgNextHard() {
+  const kind = cgRnd(8), seq = [];
+  let rule = "";
+  if (kind === 0) {
+    // (add, then times, in turn)
+    const a = 1 + cgRnd(6), m = 2 + cgRnd(2); let v = 1 + cgRnd(9);
+    for (let i = 0; i < 6; i++) { seq.push(v); v = i % 2 ? v * m : v + a; }
+    rule = "add " + a + ", then times " + m + ", in turn";
+  } else if (kind === 1) {
+    // (two lists, taking turns)
+    const a = 1 + cgRnd(20), da = 2 + cgRnd(7), b = 30 + cgRnd(40), db = 2 + cgRnd(7);
+    for (let i = 0; i < 6; i++) seq.push(i % 2 ? b - db * ((i - 1) / 2) : a + da * (i / 2));
+    rule = "two lists in turn: one adds " + da + ", the other takes " + db + " away";
+  } else if (kind === 2) {
+    // (double it, take some away)
+    const c = 1 + cgRnd(5); let v = c + 2 + cgRnd(6);
+    for (let i = 0; i < 6; i++) { seq.push(v); v = v * 2 - c; }
+    rule = "double it, then take " + c + " away";
+  } else if (kind === 3) {
+    // (cube numbers, plus a bit)
+    const s = 1 + cgRnd(3), c = cgRnd(6);
+    for (let i = 0; i < 6; i++) seq.push((s + i) ** 3 + c);
+    rule = "cube numbers" + (c ? ", plus " + c : "");
+  } else if (kind === 4) {
+    // (prime numbers, from somewhere along)
+    const s = 2 + cgRnd(18);
+    for (let i = 0; i < 6; i++) seq.push(CG_PRIMES[s + i]);
+    rule = "prime numbers";
+  } else if (kind === 5) {
+    // (the step doubles each time)
+    let v = 1 + cgRnd(10), d = 1 + cgRnd(4);
+    for (let i = 0; i < 6; i++) { seq.push(v); v += d; d *= 2; }
+    rule = "the step doubles each time";
+  } else if (kind === 6) {
+    // (each is the three before it, added)
+    seq.push(cgRnd(3), 1 + cgRnd(3), 1 + cgRnd(4));
+    while (seq.length < 6) seq.push(seq[seq.length - 1] + seq[seq.length - 2] + seq[seq.length - 3]);
+    rule = "each is the three before it, added";
+  } else {
+    // (a number times the next one up)
+    const s = 1 + cgRnd(6), k = 1 + cgRnd(3);
+    for (let i = 0; i < 6; i++) seq.push((s + i) * (s + i + k));
+    rule = "n times n + " + k;
+  }
+  return { seq, rule };
+}
 function cgNext() {
+  const lvl = String(S().gamesNextLevel || "hard");
+  if (lvl === "hard" || (lvl === "mixed" && cgRnd(2))) {
+    const { seq, rule } = cgNextHard();
+    return { game: "next", name: "What Comes Next", how: "Type the next number", text: seq.slice(0, 5).join(", ") + ", ?", answer: String(seq[5]), show: seq[5] + " (" + rule + ")", seq, rule };
+  }
   const kind = cgRnd(6), seq = [];
   let rule = "";
   if (kind === 0) { const a = 1 + cgRnd(20), d = 2 + cgRnd(11); for (let i = 0; i < 6; i++) seq.push(a + d * i); rule = "add " + d + " each time"; }
@@ -3737,7 +3792,7 @@ const CG_RULES = {
   pinball: "Every message flips a flipper, left or right. Type !nudge to shake the table, but not too often. Everyone who plays shares the score.",
   rally: "Type the join command on screen to race. When the boost window opens, type the boost command. First over the line wins.",
   plunge: "Chat is the plunger. Every 5 seconds it plunges, as hard as chat is busy. The screen says how hard the next plunge should be: GENTLE (only a few messages), STEADY (chat like normal) or HARD (spam it). Too hard when it wants gentle and it splashes. Three splashes floods it. Clear the clog in time and everyone who plunged wins.",
-  pancake: "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides a little, and it goes back on top. Everyone else can type steady to help or shake to make it slide more. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins.",
+  pancake: "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides, and it goes back on top. Luck decides each pull: a clean one hardly moves the stack, a wobbly one slides it a lot. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins.",
 };
 // (each game's title: yours, or its own name. It's the Chat Games screen's title while that game's on, and its
 // name on the card, the wheel and the Up Next screen)
@@ -4708,7 +4763,7 @@ async function dockDo(cmd) {
     }
     case "say": {
       const text = String(cmd.text || "").trim().slice(0, 500);
-      if (text) sayAsMe(text, cmd.platform === "kick" || cmd.platform === "twitch" || /^(twitch|kick):./.test(String(cmd.platform || "")) ? cmd.platform : "all");
+      if (text) sayAsMe(text, cmd.platform === "kick" || cmd.platform === "twitch" || /^(twitch|kick):./.test(String(cmd.platform || "")) ? cmd.platform : "all", String(cmd.replyTo || "").slice(0, 100));
       return "";
     }
     // (Bumper Rally, the race game's page: its lobby open and boost window said in chat (with Say It in Chat on),

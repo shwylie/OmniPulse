@@ -8410,6 +8410,8 @@ thread_local! {
     /// what's been tried in its chat, and the sheet's and step's lines as last drawn (not drawn again unchanged)
     static BOT_STATUS: RefCell<serde_json::Value> = const { RefCell::new(serde_json::Value::Null) };
     static BOT_SHEET: RefCell<String> = const { RefCell::new(String::new()) };
+    /// a game's own page open: its preview's address (see bot_paint)
+    static BOT_GAME_PREV: RefCell<Option<String>> = const { RefCell::new(None) };
     static BOT_FOCUS: RefCell<String> = const { RefCell::new(String::new()) };
     static BOT_RESTART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BOT_TRIED: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
@@ -8469,6 +8471,13 @@ fn suite_inner(shared: &Shared, to: &str) -> bool {
         BOT_WIDGETS.with(|w| w.borrow_mut().clear());
         if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_bot_widgets("".into()); }
         bot_sheet_crumbs(shared, "");
+        bot_paint(shared);
+        return true;
+    }
+    // (from a game's own page, back to Games)
+    if let Some(id) = target.strip_prefix("botsheet:") {
+        BOT_SHEET.with(|b| *b.borrow_mut() = id.to_string());
+        bot_sheet_crumbs(shared, id);
         bot_paint(shared);
         return true;
     }
@@ -8628,7 +8637,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (a row of choices: its extra, as "id=Name|id=Name", for the page to draw)
     let strs = |v: Vec<String>| ModelRc::from(Rc::new(VecModel::from(v.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     let rows = list.into_iter().map(|x| {
-        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "wiznav" | "colourpair" | "toggle") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
+        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "wiznav" | "colourpair" | "toggle" | "togglepage") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
             // (a list: its items, from what's kept, or the default in extra)
             // (the goals' preview: each goal shown, its name, and its target as its id)
             // (Emote Rain's: its size and spin, after its way in the label)
@@ -8687,7 +8696,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
         let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else if x.kind == "qr" { qr_image(&x.value) }
             // (a quote's GIF or picture, small, beside it)
             else if x.kind == "quoterow" && x.value == "pic" { x.extra.split_once('\t').and_then(|e| overlay_pic(e.0)).unwrap_or_default() } else { Default::default() };
-        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic }
+        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), sub: x.sub, key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic }
     }).collect();
     (rows, sig)
 }
@@ -8874,7 +8883,20 @@ fn bot_paint(shared: &Shared) {
         g.set_c1(c1);
         g.set_c2(c2);
     }
-    let split = sheet != "panels" && sheet != "cam" && lines.iter().any(|l| l.kind == "suiteprev");
+    let split = sheet != "panels" && sheet != "cam" && lines.iter().any(|l| l.kind == "suiteprev" || l.kind == "gameprev");
+    // (a game's own page: its preview's address, with its title, rules and Up Next as the page has them now)
+    let game_prev = lines.iter().find(|l| l.kind == "gameprev").map(|l| {
+        let id = l.value.as_str();
+        let s = |k: &str| match cur.get(k) { Some(serde_json::Value::String(x)) => x.trim().to_string(), Some(serde_json::Value::Number(x)) => x.to_string(), Some(serde_json::Value::Bool(b)) => b.to_string(), _ => String::new() };
+        let enc = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+        let title = Some(s(&format!("gamesTitle_{id}"))).filter(|t| !t.is_empty()).unwrap_or_else(|| l.label.clone());
+        let rules = Some(s(&format!("gamesRules_{id}"))).filter(|t| !t.is_empty()).unwrap_or_else(|| botpage::GAME_RULES.iter().find(|g| g.0 == id).map(|g| g.2.to_string()).unwrap_or_default());
+        let up = if cur.contains_key("gamesIntro") { s("gamesIntro") } else { "8".into() };
+        let mut url = format!("/games/full?preview=1&game={id}&t={}&r={}&a={}&u={}", enc(&title), enc(&rules), enc(&s("gamesIntroAnim")), enc(&up));
+        for (k, o) in [("gamesPlungeClog", "o_clog"), ("gamesPancakeHeight", "o_height"), ("gamesPancakeSyrup", "o_syrup")] { let v = s(k); if !v.is_empty() { url.push_str(&format!("&{o}={}", enc(if v == "false" { "0" } else { &v }))); } }
+        url
+    });
+    BOT_GAME_PREV.with(|g| *g.borrow_mut() = game_prev);
     let (rows, sig) = bot_fields(lines);
     let (srows, ssig) = bot_fields(if setup { botpage::step_fields(&now, &cur) } else { Vec::new() });
     let (was, swas) = BOT_DRAWN.with(|d| d.borrow().clone());
@@ -9841,6 +9863,13 @@ fn crumbs_set(ui: &AppWindow, path: Vec<(String, String)>) {
 /// A part of the panel's path clicked: back to it
 fn crumb_go(shared: &Shared, i: usize) {
     let Some(to) = PF_CRUMBS.with(|c| c.borrow().get(i).cloned()) else { return };
+    // (Games, from a game's own page: the Suite's page, then that one)
+    if let Some(id) = to.strip_prefix("botsheet:") {
+        if suite_inner(shared, &to) { return; }
+        PF_EDIT.with(|e| e.borrow_mut().take());
+        pf_open(shared, botpage::BOT);
+        return bot_act(shared, &format!("sheet:{id}"));
+    }
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     if let Some(n) = to.strip_prefix("panel:") { panel_open(shared, n); return; }
     // (the Suite's Widgets or Docks: its page, then that one)
@@ -9971,6 +10000,40 @@ fn set_hit(shared: &Shared, i: usize) {
     });
 }
 
+/// A page's chatbot settings ("bot:" keys: Song Requests', a Chat Games round's on Chat Pinball's and Bumper Rally's
+/// pages), kept as the Suite's own, and given to it
+fn bot_keys_save(shared: &Shared, vals: &serde_json::Map<String, serde_json::Value>) {
+    if vals.keys().any(|k| k.starts_with("bot:")) {
+        let all = {
+            let mut a = shared.borrow_mut();
+            let mut all = a.web.prefs["pluginSettings"].as_object().cloned().unwrap_or_default();
+            let mut mine = all.get(botpage::BOT).and_then(|v| v.as_object()).cloned().unwrap_or_default();
+            let mut changed = serde_json::Map::new();
+            for (k, v) in vals.iter().filter_map(|(k, v)| k.strip_prefix("bot:").map(|k| (k, v))) {
+                // (numbers typed as text: kept as numbers, as the chatbot's own page keeps them)
+                let v = match (k, v) { ("srCooldown" | "srCost", serde_json::Value::String(t)) => serde_json::json!(t.trim().parse::<u64>().unwrap_or(0)), _ => v.clone() };
+                if mine.get(k) != Some(&v) { mine.insert(k.into(), v.clone()); changed.insert(k.into(), v); }
+            }
+            all.insert(botpage::BOT.into(), serde_json::Value::Object(mine));
+            let all = serde_json::Value::Object(all);
+            if let Some(o) = a.web.prefs.as_object_mut() { o.insert("pluginSettings".into(), all.clone()); }
+            (!changed.is_empty()).then_some((all, changed))
+        };
+        if let Some((all, changed)) = all {
+            if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref("pluginSettings", all); }
+            if let Some(p) = plugrun::get(botpage::BOT) {
+                // (only how things look or behave changed: given to the running Suite, nothing restarted; an
+                // account, a connection or a command changed: restarted, so it connects with them)
+                if changed.keys().all(|k| botpage::live_key(k)) {
+                    let rt = shared.borrow().rt.clone();
+                    let vals = serde_json::Value::Object(changed);
+                    rt.spawn(async move { let _ = p.call("applySettings", vec![vals]).await; });
+                } else { plugrun::stop(botpage::BOT); plugins_start(shared); }
+            }
+        }
+    }
+}
+
 fn panel_open(shared: &Shared, name: &str) {
     panel_keys(shared);
     if name == "plugins" { panels::PLUG_PENDING.with(|p| p.borrow_mut().take()); }
@@ -9999,7 +10062,9 @@ fn panel_open(shared: &Shared, name: &str) {
         if widgety && plugin_on(&shared.borrow().web.prefs, botpage::BOT) {
             if let Some(m) = bot_manifest() { path.push((place_label(&m), format!("plugin:{}", botpage::BOT))); }
             let which = BOT_WIDGETS.with(|w| w.borrow().clone());
-            if !which.is_empty() && name != "requests" && name != "replies" { path.push((widgets_title(&which).into(), format!("bot{which}"))); }
+            // (Chat Pinball and Bumper Rally: games, under Games; the rest under Widgets, if that's where they were opened)
+            if name == "pinball" || name == "rally" { path.push((botpage::sheet("games", &bot_current(shared)).0, "botsheet:games".into())); }
+            else if !which.is_empty() && name != "requests" && name != "replies" { path.push((widgets_title(&which).into(), format!("bot{which}"))); }
         }
         match name {
             // (Alerts is a page of its own, beside Now Playing, not under it)
@@ -11116,6 +11181,8 @@ thread_local! {
 /// Social Plug): served as OBS gets it, with what's on the page before you save
 fn live_path(ui: &AppWindow) -> Option<String> {
     let q = "preview=1&inline=1";
+    // (a Chat Game's own page: made-up rounds of it on the full screen)
+    if ui.get_bot_page() { return BOT_GAME_PREV.with(|g| g.borrow().clone()); }
     Some(match ui.get_pf_preview().as_str() {
         "widget" => format!("/?{q}"),
         "alerts" => format!("{}?{q}", if ui.get_pf_alert().in_widget { "/" } else { "/alerts" }),
@@ -11200,6 +11267,8 @@ fn live_widget(shared: &Shared) {
     // (Bumper Rally's: the size its source has on stream, 1920 by 1080, so the race looks as it will there)
     let (vw, vh) = if ui.get_pf_preview() == "lyrics" { (1280.0, 400.0) }
         else if ui.get_pf_preview() == "rally" || ui.get_pf_preview() == "pinball" { if pf_tall() { (1080.0, 1920.0) } else { (1920.0, 1080.0) } }
+        // (a Chat Game's: the full screen at the size it has on stream)
+        else if ui.get_bot_page() { (1920.0, 1080.0) }
         else if ui.get_pf_preview() == "multichat" { let k = (720.0 / w as f64).max(1.0); (w as f64 * k, h as f64 * k) }
         else { (w as f64, h as f64) };
     let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(-vw - 400.0, 0.0).into(), size: wry::dpi::LogicalSize::new(vw, vh).into() };
@@ -11309,7 +11378,7 @@ fn live_png(data: &str) -> Option<slint::Image> {
     if let Some(dir) = std::env::var_os("OMNIPULSE_SELFTEST") {
         thread_local! { static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
         let n = N.with(|n| { n.set(n.get() + 1); n.get() });
-        if n == 12 || n == 40 { let _ = std::fs::write(std::path::Path::new(&dir).join(format!("live-shot-{n}.png")), &png); println!("selftest: live picture {n}: {} bytes", png.len()); }
+        if matches!(n, 12 | 40 | 120 | 200) { let _ = std::fs::write(std::path::Path::new(&dir).join(format!("live-shot-{n}.png")), &png); println!("selftest: live picture {n}: {} bytes", png.len()); }
     }
     let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()?.to_rgba8();
     let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(img.as_raw(), img.width(), img.height());
@@ -11828,6 +11897,7 @@ fn panel_save(shared: &Shared, name: &str, vals: serde_json::Map<String, serde_j
         pref_put(shared, "socialList", all);
     }
     if docksets::page_of(name).is_some() {
+        bot_keys_save(shared, &vals);
         let all = docksets::saved(&shared.borrow().web.prefs, name, &vals);
         omnipulse_core::docks::page_settings_set(all.clone());
         pref_put(shared, "dockSet", all);
@@ -11909,35 +11979,7 @@ fn panel_save(shared: &Shared, name: &str, vals: serde_json::Map<String, serde_j
     for k in panels::keys_of(name) {
         if let Some(v) = vals.get(k) { pref_put(shared, k, v.clone()); }
     }
-    if name == "requests" && vals.keys().any(|k| k.starts_with("bot:")) {
-        let all = {
-            let mut a = shared.borrow_mut();
-            let mut all = a.web.prefs["pluginSettings"].as_object().cloned().unwrap_or_default();
-            let mut mine = all.get(botpage::BOT).and_then(|v| v.as_object()).cloned().unwrap_or_default();
-            let mut changed = serde_json::Map::new();
-            for (k, v) in vals.iter().filter_map(|(k, v)| k.strip_prefix("bot:").map(|k| (k, v))) {
-                // (numbers typed as text: kept as numbers, as the chatbot's own page keeps them)
-                let v = match (k, v) { ("srCooldown" | "srCost", serde_json::Value::String(t)) => serde_json::json!(t.trim().parse::<u64>().unwrap_or(0)), _ => v.clone() };
-                if mine.get(k) != Some(&v) { mine.insert(k.into(), v.clone()); changed.insert(k.into(), v); }
-            }
-            all.insert(botpage::BOT.into(), serde_json::Value::Object(mine));
-            let all = serde_json::Value::Object(all);
-            if let Some(o) = a.web.prefs.as_object_mut() { o.insert("pluginSettings".into(), all.clone()); }
-            (!changed.is_empty()).then_some((all, changed))
-        };
-        if let Some((all, changed)) = all {
-            if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref("pluginSettings", all); }
-            if let Some(p) = plugrun::get(botpage::BOT) {
-                // (only how things look or behave changed: given to the running Suite, nothing restarted; an
-                // account, a connection or a command changed: restarted, so it connects with them)
-                if changed.keys().all(|k| botpage::live_key(k)) {
-                    let rt = shared.borrow().rt.clone();
-                    let vals = serde_json::Value::Object(changed);
-                    rt.spawn(async move { let _ = p.call("applySettings", vec![vals]).await; });
-                } else { plugrun::stop(botpage::BOT); plugins_start(shared); }
-            }
-        }
-    }
+    if name == "requests" { bot_keys_save(shared, &vals); }
     panel_keys(shared);
     match name {
         "requests" => { omnipulse_core::requests::requests_stop(); outside_start(shared); }
@@ -16585,6 +16627,8 @@ fn bot_sheet_crumbs(shared: &Shared, id: &str) {
     }
     let mut path = vec![("Settings".to_string(), "root".to_string()), ("Streaming".into(), "cat:Streaming".into()), (label, format!("plugin:{}", botpage::BOT))];
     if !which.is_empty() { path.push((widgets_title(&which).into(), format!("bot{which}"))); }
+    // (a game's own page: under Games)
+    if id.starts_with("game:") { path.push((botpage::sheet("games", &bot_current(shared)).0, "botsheet:games".into())); }
     crumbs_set(&ui, path);
     ui.set_pf_head(botpage::sheet(id, &bot_current(shared)).0.into());
 }

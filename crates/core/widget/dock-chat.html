@@ -119,10 +119,27 @@
   #more { position: absolute; left: 50%; transform: translateX(-50%); bottom: 64px; display: none; border: 0; border-radius: 999px; padding: 4px 12px; background: var(--accent); color: #111; font-weight: 600; font-size: 12px; box-shadow: 0 4px 14px #0008; }
   #more.show { display: block; }
 
+  /* a message clicked: lit, and what you send next replies to it */
+  .msg.picked, .line.picked { background: color-mix(in srgb, var(--accent) 26%, transparent) !important; box-shadow: inset 3px 0 0 var(--accent); }
+  .msg, .line { cursor: pointer; }
+  #replyBar { display: none; align-items: center; gap: 8px; padding: 5px 10px; background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-top: 1px solid var(--line); font-size: 12px; color: var(--dim); flex: none; }
+  #replyBar.open { display: flex; }
+  #replyBar b { color: var(--text); font-weight: 700; white-space: nowrap; }
+  #replyBar .rt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #replyBar button { border: 0; background: transparent; color: var(--dim); font-size: 15px; line-height: 1; padding: 0 4px; cursor: pointer; }
+  #replyBar button:hover { color: var(--text); }
   form { display: flex; gap: 6px; padding: 6px 8px; background: var(--panel); border-top: 1px solid var(--line); flex: none; }
   form select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 0 4px; }
-  form input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
-  form input:focus, form select:focus { outline: none; border-color: var(--accent); }
+  form input ,
+  form #text { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  form input:focus,
+  form #text:focus, form select:focus { outline: none; border-color: var(--accent); }
+  /* the message box: one line of words, each emote you can use shown as its picture as you type */
+  #text { white-space: pre; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; line-height: 1.45; outline: none; cursor: text; }
+  #text::-webkit-scrollbar { display: none; }
+  #text:focus { border-color: var(--accent); }
+  #text:empty::before { content: attr(data-placeholder); color: var(--dim); pointer-events: none; }
+  #text img.emo { height: 1.5em; width: auto; vertical-align: middle; margin: -0.25em 1px; }
   form button { border: 0; border-radius: 6px; padding: 0 12px; background: var(--accent); color: #111; font-weight: 600; }
   #empty { color: var(--dim); text-align: center; padding: 24px 16px; font-size: 12px; }
   /* Moderation: its panel, under the header while it's shown */
@@ -171,7 +188,8 @@
   body.st-glass .mod { background: #000a; border: 1px solid #ffffff26; border-radius: 999px; padding: 1px 4px; opacity: 1; }
   body.st-glass .mod .ib { border: 0; background: none; }
   body.st-glass .notice { margin: 4px 0; padding: 6px 10px; border-radius: 10px; color: var(--text); border: 1px solid transparent; background-image: linear-gradient(var(--panel), var(--panel)), var(--grad); background-origin: border-box; background-clip: padding-box, border-box; }
-  body.st-glass form input, body.st-glass form select { border-radius: 999px; background: color-mix(in srgb, var(--bg) 70%, transparent); padding-left: 12px; }
+  body.st-glass form input,
+  body.st-glass form #text, body.st-glass form select { border-radius: 999px; background: color-mix(in srgb, var(--bg) 70%, transparent); padding-left: 12px; }
   body.st-glass select { border-radius: 999px; padding-left: 10px; background: color-mix(in srgb, var(--bg) 70%, transparent); border-color: #ffffff26; }
   body.st-glass form button[type="submit"], body.st-glass #more { background: var(--grad); border-radius: 999px; }
   body.st-glass #mod { background: color-mix(in srgb, var(--panel) 80%, transparent); border-color: #ffffff1c; }
@@ -191,7 +209,8 @@
   body.st-bubbles .msg.twitch { border-left-color: #a970ff; } body.st-bubbles .msg.kick { border-left-color: #53fc18; } body.st-bubbles .msg.youtube { border-left-color: #ff3355; } body.st-bubbles .msg.tiktok { border-left-color: #25f4ee; }
   body.st-bubbles .notice { align-self: center; background: var(--panel); border-radius: 999px; padding: 3px 12px; margin: 4px 0 8px; font-style: normal; font-size: 0.9em; }
   body.st-bubbles form { background: none; border: 0; padding: 8px 10px; }
-  body.st-bubbles form input, body.st-bubbles form select { border-radius: 999px; background: var(--panel); padding-left: 12px; }
+  body.st-bubbles form input,
+  body.st-bubbles form #text, body.st-bubbles form select { border-radius: 999px; background: var(--panel); padding-left: 12px; }
   body.st-bubbles select { border-radius: 999px; padding-left: 10px; background: var(--panel); }
   body.st-bubbles form button[type="submit"], body.st-bubbles #more { background: var(--grad); border-radius: 999px; }
   body.st-bubbles #mod { background: none; border: 0; }
@@ -215,13 +234,14 @@
   body.st-neon .msg.tiktok { border-left-color: #25f4ee; box-shadow: -6px 0 12px -8px #25f4ee; }
   body.st-neon .name { text-shadow: 0 0 8px currentColor; }
   body.st-neon .time { color: color-mix(in srgb, var(--accent) 60%, var(--dim)); }
-  body.st-neon .mod .ib, body.st-neon .sw, body.st-neon form input, body.st-neon form select, body.st-neon form button, body.st-neon #mod select, body.st-neon .chip { border-radius: 3px; }
+  body.st-neon .mod .ib, body.st-neon .sw, body.st-neon form input, body.st-neon form #text, body.st-neon form select, body.st-neon form button, body.st-neon #mod select, body.st-neon .chip { border-radius: 3px; }
   body.st-neon .mod { opacity: 1; }
   body.st-neon.modhover .mod { background: linear-gradient(90deg, transparent, #010402 12px); }
   body.st-neon .mod .ib { background: none; border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--accent); }
   body.st-neon .notice { color: var(--accent2); border: 1px dashed color-mix(in srgb, var(--accent2) 60%, transparent); padding: 5px 9px; margin: 6px 0; font-style: normal; }
   body.st-neon .notice::before { content: "> "; }
-  body.st-neon form input, body.st-neon form select { background: color-mix(in srgb, var(--accent) 6%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  body.st-neon form input,
+  body.st-neon form #text, body.st-neon form select { background: color-mix(in srgb, var(--accent) 6%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
   body.st-neon select { border-radius: 3px; background: color-mix(in srgb, var(--accent) 6%, #010402); border-color: color-mix(in srgb, var(--accent) 50%, transparent); color: var(--text); }
   body.st-neon select option { background: #010402; }
   body.st-neon #settings label { color: color-mix(in srgb, var(--accent) 55%, var(--dim)); }
@@ -452,9 +472,10 @@
   <div class="col cmds"><div class="colhead">Commands</div><div id="cmdlog"></div></div>
 </div>
 <button id="more" type="button">New messages &#8595;</button>
+<div id="replyBar" role="status"><span class="rt"></span><button type="button" id="replyX" title="Stop replying (Esc)" aria-label="Stop replying">&#10005;</button></div>
 <form id="send" autocomplete="off">
   <select id="to" title="Where it goes"><option value="all">Both</option><option value="twitch">Twitch</option><option value="kick">Kick</option></select>
-  <input id="text" maxlength="500" placeholder="Send a message, or type / for commands">
+  <div id="text" contenteditable="true" role="textbox" aria-multiline="false" aria-label="Your message" spellcheck="true" data-placeholder="Send a message, or type / for commands"></div>
   <button type="button" id="emoBtn" data-tip="Emotes" aria-label="Emotes" aria-expanded="false">&#128578;</button>
   <div id="emo" role="dialog" aria-label="Emotes"><input id="emoFind" placeholder="Find an emote" autocomplete="off"><div id="emoList"></div></div>
   <div id="sugg" role="listbox"></div>
@@ -477,6 +498,90 @@
   // (Mod View's (?suite=mod): the channel you're moderating, its chat and its state from Mod View, not the
   // chatbot's; one channel, so no platform filters, and no Auto-Ban (the streamer's chatbot has that))
   const SUITE = /[?&]suite=mod\b/.test(location.search);
+
+  // ---------- the message box: your words, with each emote you can use shown as its picture as you type. To the
+  // rest of the page it's a text box (value, selectionStart and End, setSelectionRange, focus), an emote counting
+  // as its name; at most 500 characters; Enter sends ----------
+  (() => {
+    const box = $("text");
+    const len = (n) => (n.nodeType === 3 ? n.nodeValue.length : n.nodeName === "IMG" ? (n.alt || "").length : n.nodeName === "BR" ? 0 : (n.textContent || "").length);
+    const read = () => { let s = ""; box.childNodes.forEach((n) => { s += n.nodeType === 3 ? n.nodeValue : n.nodeName === "IMG" ? n.alt : n.nodeName === "BR" ? "" : n.textContent; }); return s.replace(/\u00a0/g, " ").replace(/\n/g, " "); };
+    // (a point in the box, counted in characters of the words)
+    function offsetOf(node, off) {
+      let n = 0;
+      if (node === box) { for (let i = 0; i < off && i < box.childNodes.length; i++) n += len(box.childNodes[i]); return n; }
+      for (const c of box.childNodes) { if (c === node || c.contains(node)) return n + (c.nodeType === 3 ? off : off > 0 ? len(c) : 0); n += len(c); }
+      return n;
+    }
+    function caret() {
+      const s = getSelection();
+      if (!s.rangeCount || !box.contains(s.anchorNode)) return null;
+      const r = s.getRangeAt(0);
+      return [offsetOf(r.startContainer, r.startOffset), offsetOf(r.endContainer, r.endOffset)];
+    }
+    function place(a, b) {
+      const at = (n) => {
+        let i = 0;
+        for (const c of box.childNodes) {
+          const l = len(c);
+          if (c.nodeType === 3 && n <= l) return [c, n];
+          if (c.nodeType !== 3 && n === 0) return [box, i];
+          if (c.nodeType !== 3 && n < l) return [box, i + 1];
+          n -= l; i++;
+        }
+        return [box, box.childNodes.length];
+      };
+      const r = document.createRange(), [sn, so] = at(Math.max(0, a)), [en, eo] = at(Math.max(0, b ?? a));
+      r.setStart(sn, so); r.setEnd(en, eo);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    }
+    // (the emotes you can use where it goes, by name: looked up again every few seconds)
+    let map = new Map(), mapAt = 0, mapTo = "";
+    const emoteMap = () => {
+      const to = $("to").value;
+      if (Date.now() - mapAt > 3000 || to !== mapTo) { try { map = new Map(usable().map((e) => [e.c, e.u])); } catch (e) {} mapAt = Date.now(); mapTo = to; }
+      return map;
+    };
+    function draw(v, keep) {
+      const m = emoteMap(), want = [];
+      for (const p of v.split(/(\s+)/)) {
+        if (!p) continue;
+        if (!/\s/.test(p) && m.has(p)) want.push(["i", p]);
+        else if (want.length && want[want.length - 1][0] === "t") want[want.length - 1][1] += p;
+        else want.push(["t", p]);
+      }
+      const have = [...box.childNodes].map((n) => (n.nodeType === 3 ? ["t", n.nodeValue] : n.nodeName === "IMG" ? ["i", n.alt] : ["x", ""]));
+      if (JSON.stringify(want) === JSON.stringify(have)) return;
+      const c = keep ? caret() : null;
+      box.textContent = "";
+      for (const [k, s] of want) {
+        if (k === "t") { box.append(document.createTextNode(s)); continue; }
+        const im = document.createElement("img"); im.className = "emo"; im.src = m.get(s); im.alt = s; im.title = s; im.draggable = false; box.append(im);
+      }
+      if (c) place(c[0], c[1]);
+    }
+    Object.defineProperty(box, "value", { get: read, set: (v) => draw(String(v ?? "").replace(/\s*\n\s*/g, " ").slice(0, 500), false) });
+    Object.defineProperty(box, "selectionStart", { get: () => { const c = caret(); return c ? c[0] : read().length; } });
+    Object.defineProperty(box, "selectionEnd", { get: () => { const c = caret(); return c ? c[1] : read().length; } });
+    box.setSelectionRange = (a, b) => place(a, b);
+    // (focused from elsewhere: the caret at the end of what's there, not the start)
+    const focus0 = HTMLElement.prototype.focus;
+    box.focus = function () { const had = caret(); focus0.call(box); if (!had) place(read().length); };
+    box.addEventListener("input", (e) => {
+      if (e.isComposing) return;
+      const v = read();
+      if (!v) { box.textContent = ""; return; }
+      if (v.length > 500) { const c = caret(); draw(v.slice(0, 500), false); place(Math.min(500, c ? c[0] : 500)); return; }
+      draw(v, true);
+    });
+    // (pasted: as plain words, on one line)
+    box.addEventListener("paste", (e) => { e.preventDefault(); const t = ((e.clipboardData && e.clipboardData.getData("text")) || "").replace(/\s*\n\s*/g, " "); document.execCommand("insertText", false, t); });
+    box.addEventListener("drop", (e) => e.preventDefault());
+    // (Enter sends, unless something on the page took it first: a command or a suggestion being picked)
+    $("send").addEventListener("keydown", (e) => { if (e.target === box && e.key === "Enter" && !e.shiftKey && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); $("send").requestSubmit(); } });
+    // (the emotes came in or changed: the box drawn again with them)
+    setInterval(() => { if (read()) { mapAt = 0; draw(read(), document.activeElement === box); } }, 5000);
+  })();
   const BASE = SUITE ? "/mod" : "/dock";
   if (SUITE) document.documentElement.classList.add("suite");
   // (this dock's own choices: kept in OBS's browser, never needed)
@@ -881,6 +986,7 @@
     if (tail) r.insertBefore(line, tail); else r.append(line);
     r.dataset.at = String(Date.now());
     rows.set(m.n, line);
+    line._m = m;
     show(line);
     onceNote(m, pl, col, line);
     if (stay) col.scrollTop = col.scrollHeight; else if (col === log) $("more").classList.add("show");
@@ -1062,6 +1168,7 @@
     if (m.first) { const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = "first message"; r.append(tag); }
     if (mod && narrow) r.append(mod);
     rows.set(m.n, r);
+    r._m = m;
     show(r);
     onceNote(m, pl, col, r);
     if (!foldTake(m, r, col)) place(r, m);
@@ -1226,7 +1333,7 @@
       x.onmousedown = (e) => { e.preventDefault(); comp.at = k; compPut(); suggClose(); };
       s.append(x);
     });
-    const how = document.createElement("div"); how.className = "how"; how.textContent = (comp.list.length > 12 ? comp.list.length + " match. " : "") + "Tab for the next, Shift+Tab for the one before."; s.append(how);
+    const how = document.createElement("div"); how.className = "how"; how.textContent = (comp.list.length > 12 ? comp.list.length + " match. " : "") + (comp.typed ? "Click one, or press Tab. Up and Down choose, Enter puts it in." : "Tab for the next, Shift+Tab for the one before."); s.append(how);
     s.classList.add("open");
   }
   function compPut() {
@@ -1246,14 +1353,14 @@
   const mode = (k, on, tell, extra) => act(Object.assign({ do: "chatmode", mode: k, on, tell }, extra || {}));
   const CMDS = [
     { c: "clear", t: "Clear Chat", d: "Clears chat on Twitch and Kick. YouTube and TikTok don't let other apps clear theirs.", sure: "clear chat", run: () => act({ do: "clearchat" }) },
-    { c: "raid", a: "[channel]", t: "Raid a Channel", d: "Opens the raid box, with a channel to pick for each platform.", run: (a) => raidOpen(nameOf(a)) },
-    { c: "unraid", t: "Cancel the Raid", d: "Stops a Twitch raid that hasn't left yet.", run: () => act({ do: "unraid" }) },
+    { c: "raid", streamer: true, a: "[channel]", t: "Raid a Channel", d: "Opens the raid box, with a channel to pick for each platform.", run: (a) => raidOpen(nameOf(a)) },
+    { c: "unraid", streamer: true, t: "Cancel the Raid", d: "Stops a Twitch raid that hasn't left yet.", run: () => act({ do: "unraid" }) },
     { c: "shoutout", a: "<name>", t: "Shout Out a Channel", d: "Twitch's shoutout, for the channel you name.", need: "a channel's name", run: (a) => act({ do: "shoutout", user: nameOf(a) }) },
     { c: "announce", a: "<message>", t: "Announce", d: "Posts your message as a Twitch announcement.", need: "your message", run: (a) => act({ do: "announce", text: a }) },
-    { c: "title", a: "<title>", t: "Change the Title", d: "Sets your stream's title on Twitch and Kick.", need: "the new title", run: (a) => act({ do: "setinfo", title: a, category: "", twitch: true, kick: true, tell: true }) },
-    { c: "game", a: "<category>", t: "Change the Category", d: "Sets your category on Twitch and Kick.", need: "the category's name", run: (a) => act({ do: "setinfo", title: "", category: a, twitch: true, kick: true, tell: true }) },
-    { c: "marker", a: "[note]", t: "Add a Stream Marker", d: "Marks this moment in your Twitch video, to find it later.", run: (a) => act({ do: "marker", text: a }) },
-    { c: "ad", a: "[seconds]", t: "Run an Ad", d: "Starts a Twitch ad break: 30 to 180 seconds, 60 if you don't say.", sure: "run an ad", run: (a) => act({ do: "ad", seconds: Number(a) || 60 }) },
+    { c: "title", streamer: true, a: "<title>", t: "Change the Title", d: "Sets your stream's title on Twitch and Kick.", need: "the new title", run: (a) => act({ do: "setinfo", title: a, category: "", twitch: true, kick: true, tell: true }) },
+    { c: "game", streamer: true, a: "<category>", t: "Change the Category", d: "Sets your category on Twitch and Kick.", need: "the category's name", run: (a) => act({ do: "setinfo", title: "", category: a, twitch: true, kick: true, tell: true }) },
+    { c: "marker", streamer: true, a: "[note]", t: "Add a Stream Marker", d: "Marks this moment in your Twitch video, to find it later.", run: (a) => act({ do: "marker", text: a }) },
+    { c: "ad", streamer: true, a: "[seconds]", t: "Run an Ad", d: "Starts a Twitch ad break: 30 to 180 seconds, 60 if you don't say.", sure: "run an ad", run: (a) => act({ do: "ad", seconds: Number(a) || 60 }) },
     { c: "timeout", a: "<name> [seconds]", t: "Time Someone Out", d: "For as long as you say, or your usual time-out.", need: "their name", run: (a) => act(Object.assign({ do: "timeout", seconds: Number(a.split(/\s+/)[1]) || Number(opt.secs) || 600 }, whoIs(nameOf(a)))) },
     { c: "ban", a: "<name> [reason]", t: "Ban Someone", d: "Bans them where they chatted.", need: "their name", run: (a) => act(Object.assign({ do: "ban", reason: a.trim().split(/\s+/).slice(1).join(" ") }, whoIs(nameOf(a)))) },
     { c: "unban", a: "<name>", t: "Let Someone Back In", d: "Lifts a ban or a time-out.", need: "their name", run: (a) => act(Object.assign({ do: "unban" }, whoIs(nameOf(a)))) },
@@ -1270,8 +1377,11 @@
     { c: "shield", t: "Shield Mode On", d: "Twitch's Shield Mode, for a hate raid.", run: () => act({ do: "shield", on: true, tell: "Shield Mode is on." }) },
     { c: "shieldoff", t: "Shield Mode Off", run: () => act({ do: "shield", on: false, tell: "Shield Mode is off." }) },
   ];
+  // (Mod View: only what a moderator can do in someone else's channel. Raids, ads, the title, the category and
+  // markers are the streamer's own: Twitch only lets their account do those)
+  const MINE = SUITE ? CMDS.filter((x) => !x.streamer) : CMDS;
   const ALIAS = { so: "shoutout", host: "raid", commercial: "ad", category: "game", to: "timeout", untimeout: "unban", clearchat: "clear" };
-  const cmdFind = (name) => CMDS.find((x) => x.c === (ALIAS[name] || name));
+  const cmdFind = (name) => MINE.find((x) => x.c === (ALIAS[name] || name));
   let cmdList = [], cmdAt = 0, cmdAll = false;
   function cmdsClose() { $("cmds").classList.remove("open"); $("cmdBtn").setAttribute("aria-expanded", "false"); cmdList = []; cmdAll = false; }
   // (the list drawn: all of them by what they do (the bolt), or the ones that match what's typed, by their "/")
@@ -1308,17 +1418,17 @@
     i.value = ""; cmdsClose(); x.run("");
   }
   function cmdTyped() {
-    if (SUITE) return;
     const m = /^\/(\S*)(\s?)/.exec($("text").value);
     if (!m) { if (!cmdAll) cmdsClose(); return; }
     suggClose(); emoOpen(false);
     const p = m[1].toLowerCase();
     // (its name finished: just that one, as a reminder of what goes after it)
     if (m[2]) { const x = cmdFind(p); cmdAt = 0; cmdsShow(x ? [x] : [], false); return; }
-    cmdsShow(CMDS.filter((x) => x.c.startsWith(p) || (p && Object.keys(ALIAS).some((k) => ALIAS[k] === x.c && k.startsWith(p)))), false);
+    cmdsShow(MINE.filter((x) => x.c.startsWith(p) || (p && Object.keys(ALIAS).some((k) => ALIAS[k] === x.c && k.startsWith(p)))), false);
   }
   function cmdRun(text) {
     const m = /^\/(\S*)\s*([\s\S]*)$/.exec(text), name = (m[1] || "").toLowerCase(), arg = (m[2] || "").trim(), x = cmdFind(name);
+    if (!x && SUITE && CMDS.some((c) => c.c === (ALIAS[name] || name))) { addNotice("Only the streamer can do /" + name + ": Twitch doesn't let moderators do it from an app.", true); return; }
     if (!x) { addNotice(name ? "There's no /" + name + " command. Type / to see them all." : "Type / and a command's name, like /clear.", true); return; }
     if (x.need && !arg) { addNotice("Type /" + x.c + " and then " + x.need + "."); return; }
     x.run(arg);
@@ -1329,10 +1439,10 @@
     cmdsClose();
     if (was) return;
     emoOpen(false); suggClose(); raidShut();
-    cmdAt = -1; cmdsShow(CMDS, true);
+    cmdAt = -1; cmdsShow(MINE, true);
     $("cmdBtn").setAttribute("aria-expanded", "true");
   };
-  if (SUITE) $("cmdBtn").hidden = true;
+  if (SUITE) $("cmdBtn").dataset.tip = "Quick actions: clear chat, shout out, time out and more. You can also type / in the box";
   document.addEventListener("mousedown", (e) => { if (!e.target.closest("#cmds, #cmdBtn, #text")) cmdsClose(); });
   // (while the typed list is up: Up and Down choose, Tab fills the name in, Enter runs it or fills it in)
   $("text").addEventListener("keydown", (e) => {
@@ -1403,28 +1513,38 @@
   $("raidShut").onclick = () => { raidShut(); $("text").focus(); };
   for (const id of ["raidTw", "raidKk"]) $(id).onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); $("raidGo").click(); } if (e.key === "Escape") { raidShut(); $("text").focus(); } };
 
+  // (what the word before the caret could be: "@" and a name from chat, else an emote you can use. As you type,
+  // from two letters (or an "@"), nothing picked yet; with Tab, the first picked)
+  function compFind(typed) {
+    const i = $("text"), at = i.selectionStart ?? i.value.length, before = i.value.slice(0, at), word = (before.match(/\S+$/) || [""])[0];
+    if (!word || word.startsWith("/") || (typed && !word.startsWith("@") && word.length < 2)) return null;
+    let list;
+    if (word.startsWith("@")) {
+      const p = word.slice(1).toLowerCase(), to = $("to").value;
+      list = [...chatters.values()].reverse().filter((c) => c.name.toLowerCase().startsWith(p) && (to === "all" || c.platform === to)).map((c) => ({ word: "@" + c.name }));
+    } else {
+      const p = word.toLowerCase(), seen = new Set();
+      list = usable().filter((x) => x.c.toLowerCase().startsWith(p) && !seen.has(x.c) && seen.add(x.c)).sort((a, b) => a.c.length - b.c.length).map((x) => ({ word: x.c, u: x.u }));
+    }
+    if (!list.length || (typed && list.length === 1 && list[0].word === word)) return null;
+    return { start: at - word.length, rest: i.value.slice(at).replace(/^\s+/, ""), list, at: typed ? -1 : 0, typed };
+  }
+  $("text").addEventListener("input", (e) => { if (e.isComposing || $("cmds").classList.contains("open")) return; comp = compFind(true); suggDraw(); });
   $("text").addEventListener("keydown", (e) => {
     if (e.key === "Escape") { suggClose(); return; }
-    if (e.key !== "Tab") { if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) suggClose(); return; }
-    const i = $("text");
+    // (the suggestions up as you type: Up and Down choose one, Enter puts it in)
+    if (comp && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); const n = comp.list.length; comp.at = comp.at < 0 ? (e.key === "ArrowDown" ? 0 : n - 1) : (comp.at + (e.key === "ArrowDown" ? 1 : -1) + n) % n; suggDraw(); return; }
+    if (comp && e.key === "Enter" && comp.at >= 0 && comp.typed) { e.preventDefault(); e.stopImmediatePropagation(); compPut(); suggClose(); return; }
+    if (e.key !== "Tab") { if (!["Shift", "Control", "Alt", "Meta", "ArrowLeft", "ArrowRight"].includes(e.key)) suggClose(); return; }
     if (!comp) {
-      const at = i.selectionStart ?? i.value.length, before = i.value.slice(0, at), word = (before.match(/\S+$/) || [""])[0];
-      if (!word) return;
+      comp = compFind(false);
+      if (!comp) return;
       e.preventDefault();
-      const start = at - word.length, rest = i.value.slice(at).replace(/^\s+/, "");
-      let list;
-      if (word.startsWith("@")) {
-        const p = word.slice(1).toLowerCase(), to = $("to").value;
-        list = [...chatters.values()].reverse().filter((c) => c.name.toLowerCase().startsWith(p) && (to === "all" || c.platform === to)).map((c) => ({ word: "@" + c.name }));
-      } else {
-        const p = word.toLowerCase(), seen = new Set();
-        list = usable().filter((x) => x.c.toLowerCase().startsWith(p) && !seen.has(x.c) && seen.add(x.c)).sort((a, b) => a.c.length - b.c.length).map((x) => ({ word: x.c, u: x.u }));
-      }
-      if (!list.length) return;
-      comp = { start, rest, list, at: 0 };
     } else {
       e.preventDefault();
-      comp.at = (comp.at + (e.shiftKey ? -1 : 1) + comp.list.length) % comp.list.length;
+      const n = comp.list.length;
+      comp.at = comp.at < 0 ? (e.shiftKey ? n - 1 : 0) : (comp.at + (e.shiftKey ? -1 : 1) + n) % n;
+      comp.typed = false;
     }
     compPut();
     suggDraw();
@@ -1435,10 +1555,54 @@
     const text = $("text").value.trim();
     if (!text) return;
     // (a "/" command: run here, never sent to chat as words. /me goes on to chat, where Twitch knows it)
-    if (!SUITE && text.startsWith("/") && !/^\/me\s/i.test(text)) { $("text").value = ""; cmdsClose(); cmdRun(text); return; }
-    act({ do: "say", text, platform: $("to").value });
+    if (text.startsWith("/") && !/^\/me\s/i.test(text)) { $("text").value = ""; cmdsClose(); cmdRun(text); return; }
+    const re = picked && picked.to === $("to").value ? picked.m.id : "";
+    act(Object.assign({ do: "say", text, platform: $("to").value }, re ? { replyTo: re } : {}));
     $("text").value = "";
+    unpick();
   };
+
+  // ---------- a message clicked: lit, and a bar over the box says who you're replying to. What you send next is
+  // a reply to it (Twitch and Kick show it as one). Click it again, the cross or Esc to stop ----------
+  let picked = null;
+  function unpick() {
+    if (picked && picked.el) picked.el.classList.remove("picked");
+    picked = null;
+    $("replyBar").classList.remove("open");
+  }
+  function pick(el) {
+    const m = el._m;
+    if (!m) return;
+    if (picked && picked.el === el) { unpick(); return; }
+    unpick();
+    el.classList.add("picked");
+    const pl = ["kick", "youtube", "tiktok"].includes(m.platform) ? m.platform : "twitch";
+    const who = m.user || m.login || "them", bar = $("replyBar"), rt = bar.querySelector(".rt");
+    rt.textContent = "";
+    // (a Co-Stream guest's chat: from their account, if it's one you can send as)
+    const guest = m.shared && m.sharedFrom ? pl + ":" + String(m.sharedFrom).toLowerCase() : "";
+    const to = guest ? ([...$("to").options].some((o) => o.value === guest) ? guest : "") : pl;
+    if (READ_ONLY.includes(pl) || !m.id || !to) {
+      const b = document.createElement("b"); b.textContent = who;
+      rt.append(b, document.createTextNode(READ_ONLY.includes(pl) ? ": " + PNAME[pl] + " chat can't be replied to from here." : ": this message can't be replied to."));
+      picked = { el, m, to: null };
+    } else {
+      const b = document.createElement("b"); b.textContent = "Replying to " + who;
+      rt.append(b, document.createTextNode(": " + String(m.text || "").replace(/\[emote:\d+:([^\]]*)\]/g, "$1")));
+      $("to").value = to;
+      picked = { el, m, to };
+      $("text").focus();
+    }
+    bar.classList.add("open");
+  }
+  $("logs").addEventListener("click", (e) => {
+    // (not a button, a name, a link, or words being selected)
+    if (e.target.closest("button, a, .name, input, select, .mod") || String(getSelection() || "")) return;
+    const el = e.target.closest(".line, .msg");
+    if (el && el._m) pick(el);
+  });
+  $("replyX").onclick = () => { unpick(); $("text").focus(); };
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && picked && !$("cmds").classList.contains("open")) unpick(); });
 
   let failing = false;
   async function poll() {

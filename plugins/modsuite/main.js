@@ -741,11 +741,13 @@ async function act(cmd) {
         const w = watching[p];
         if (!w) continue;
         try {
-          if (p === "kick") await kickApi("POST", "chat", { content: text, type: "user", broadcaster_user_id: Number(w.id) });
+          // (a reply to a message, on its one platform: Twitch and Kick show it as a reply)
+          const re = to.length === 1 && cmd.replyTo ? String(cmd.replyTo).slice(0, 100) : "";
+          if (p === "kick") await kickApi("POST", "chat", Object.assign({ content: text, type: "user", broadcaster_user_id: Number(w.id) }, re ? { reply_to_message_id: re } : {}));
           else {
             if (!conn.twitch.irc || !w.up) throw new Error("not in the chat yet");
             // (shown when Twitch sends it back, on the reading connection: delivered, with its emotes)
-            conn.twitch.irc.send("PRIVMSG #" + w.login + " :" + text.slice(0, 480));
+            conn.twitch.irc.send((re ? "@reply-parent-msg-id=" + re + " " : "") + "PRIVMSG #" + w.login + " :" + text.slice(0, 480));
           }
         } catch (e) { failed.push(PNAME[p] + ": " + e.message); }
       }
@@ -796,6 +798,25 @@ async function act(cmd) {
         const on = " on " + PNAME[plat] + ".";
         return cmd.do === "timeout" ? "Timed out " + who + " for " + long(secs) + on : cmd.do === "ban" ? "Banned " + who + on : "Let " + who + " back in" + on;
       });
+    }
+    // (a Twitch shoutout for the channel named, from the streamer's channel, as you, a moderator there)
+    case "shoutout": {
+      twitchOnly();
+      const name = String(cmd.user || "").trim().replace(/^@/, "").toLowerCase();
+      if (!name) throw new Error("say whose channel to shout out");
+      return asMod("twitch", async (w) => {
+        const id = (((await helix("GET", "users?login=" + encodeURIComponent(name))).data || [])[0] || {}).id;
+        if (!id) throw new Error("Twitch doesn't know a channel called " + name);
+        await helix("POST", "chat/shoutouts?from_broadcaster_id=" + w.id + "&to_broadcaster_id=" + id + "&moderator_id=" + S().userId);
+        return "Shouted out " + name + " in " + w.name + "'s chat.";
+      });
+    }
+    // (a Twitch announcement in their chat, as you)
+    case "announce": {
+      twitchOnly();
+      const text = String(cmd.text || "").trim().slice(0, 500);
+      if (!text) throw new Error("type the announcement after /announce");
+      return asMod("twitch", async () => { await helix("POST", "chat/announcements?" + twitchMod(), { message: text, color: "primary" }); return ""; });
     }
     case "chatmode":
       twitchOnly();

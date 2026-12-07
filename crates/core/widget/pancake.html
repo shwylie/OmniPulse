@@ -4,8 +4,10 @@
   Pancake Tower: a Chat Games round, played like a block-stacking tower game. The tower is one stack of numbered
   pancakes, big and small in turn. Each turn a viewer from chat is picked and has 18 seconds to type the number of
   a pancake to pull out; everything above it drops down, sliding a little, and it goes back on top. The stack
-  stands while the weight above each pancake sits over it; the further it leans, the riskier each pull. Everyone
-  else can type "steady" (less slide) or "shake" (more). Whoever topples it loses; whoever pulled the most wins.
+  stands while the weight above each pancake sits over it; the further it leans, the riskier each pull. Luck
+  decides how each pull goes: clean (hardly a slide), normal, or wobbly (a big slide). The pancakes are flipped
+  onto the plate at the start, each a little different in size and landing a little off centre. Whoever topples
+  it loses; whoever pulled the most wins.
   If it's still up when time runs out, the tower stands. Subs pour syrup on it: sticky pancakes slide less and
   hold on further over an edge (from /dock/activity.json; Syrup From Subs, on unless switched off).
   Started by Chat Games (/play/state.json?g=pancake); the copy that runs it sends its state to /play/live; the
@@ -47,6 +49,8 @@ async function nowPoll() {
     OFF = !PREVIEW && Array.isArray(su.off) && su.off.includes("games");
     OPT = (g.play && g.play[GAME]) || {};
     if (g.titles && g.titles[GAME]) TITLE = String(g.titles[GAME]);
+    // (a settings page's preview: its settings as the page has them now, saved or not)
+    if (PREVIEW) { OPT = { ...OPT }; for (const k of ["clog", "height", "syrup"]) if (Q.has("o_" + k)) OPT[k] = Q.get("o_" + k); if (Q.get("t")) TITLE = Q.get("t"); }
     if (!LOOK && su.colors && su.colors.c1) { C1 = hexOk(su.colors.c1, C1); C2 = hexOk(su.colors.c2, C2); }
     if (OFF && G.state !== "idle" && role === "host") stop();
   } catch (e) {}
@@ -55,7 +59,7 @@ async function nowPoll() {
 
 // ---------------- the game ----------------
 const TURN = 18, LIMIT = 420, RECENT = 90, NOBODY = 40;
-function fresh(state) { return { id: "", state, t: 0, stack: [], lean: 0, weak: -1, turn: null, pull: null, players: {}, shake: 0, steady: 0, pours: 0, syrupAt: -9, nextAt: 0, banner: null, result: "", fall: null, overAt: 0, n: 0, last: "" }; }
+function fresh(state) { return { id: "", state, t: 0, stack: [], lean: 0, weak: -1, turn: null, pull: null, players: {}, pours: 0, build: null, syrupAt: -9, nextAt: 0, banner: null, result: "", fall: null, overAt: 0, n: 0, last: "" }; }
 let G = fresh("idle");
 const SMALL = 0.66, SLIDE = 0.04;
 const rnd2 = () => Math.random() * 2 - 1;
@@ -63,13 +67,20 @@ function start() {
   const h = [12, 16, 20].includes(+OPT.height) ? +OPT.height : 16;
   G = fresh("play");
   G.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-  // (bottom to top: big, small, big, small…, each a touch off centre)
-  for (let i = 0; i < h; i++) G.stack.push({ n: i + 1, big: i % 2 === 0, x: rnd2() * 0.03 });
+  // (bottom to top: big, small, big, small…, each its own size, near enough, and landing where it lands off the
+  // pan. Never so crooked that it's nearly over before anyone's pulled)
+  for (let tries = 0; tries < 30; tries++) {
+    G.stack = [];
+    for (let i = 0; i < h; i++) G.stack.push({ n: i + 1, big: i % 2 === 0, k: 0.9 + Math.random() * 0.2, x: rnd2() * 0.06 });
+    if (balance() > 0.5) break;
+  }
   balance();
-  G.nextAt = 3; G.banner = { text: TITLE + "!", at: 0 };
+  // (flipped onto the plate one at a time, then the first turn)
+  G.build = { at: 0.8, gap: 0.3, fly: 0.6 };
+  G.nextAt = G.build.at + (h - 1) * G.build.gap + G.build.fly + 1.2; G.banner = { text: TITLE + "!", at: 0 };
   tell("start", {});
 }
-const wid = (c) => (c.big ? 1 : SMALL);
+const wid = (c) => (c.big ? 1 : SMALL) * (c.k || 1);
 // (syrup: each level (up to 3) lets the weight above hang further over a pancake's edge, and makes it slide less)
 const GRIP = 0.07, sticky = (c) => c.s || 0;
 // (how it balances: for each pancake, where the weight of everything above it sits, against its own edge.
@@ -98,8 +109,6 @@ function heard(key, user, login, platform, text) {
   const s = text.trim().toLowerCase();
   if (G.turn && !G.pull) {
     if (key === G.turn.key) { const m = /^#?(\d{1,3})$/.exec(s); if (m) { const num = +m[1]; if (canPull(num)) return pull(num, false); G.turn.bad = G.t; } return; }
-    if (/\bshake\b/.test(s)) G.shake = Math.min(10, G.shake + 1);
-    else if (/\bsteady\b/.test(s)) G.steady = Math.min(10, G.steady + 1);
   }
 }
 function nextTurn() {
@@ -113,13 +122,15 @@ function nextTurn() {
   const pool = near.length > 1 ? near.filter(([k]) => k !== G.last) : near;
   const [key, p] = pool[Math.floor(Math.random() * pool.length)];
   G.turn = { key, user: p.user, at: G.t, until: G.t + TURN, bad: -9 };
-  G.shake = 0; G.steady = 0; G.last = key;
+  G.last = key;
 }
 function pull(num, auto) {
   const i = find(num), before = G.stack.map((c) => Object.assign({}, c));
   const [c] = G.stack.splice(i, 1);
-  // (everything above drops onto the one below, each sliding a little: more for shakes, less for steadies)
-  const slide = SLIDE * (1 + G.shake * 0.06 - G.steady * 0.05);
+  // (luck: a clean pull hardly moves the rest, a wobbly one slides them a lot; most are in between)
+  const roll = Math.random(), luck = roll < 0.2 ? "clean" : roll > 0.8 ? "wobbly" : "";
+  const slide = SLIDE * (luck === "clean" ? 0.3 : luck === "wobbly" ? 1.8 + Math.random() * 0.6 : 0.7 + Math.random() * 0.6);
+  // (everything above drops onto the one below, each sliding a little)
   for (let j = i; j < G.stack.length; j++) G.stack[j].x += rnd2() * slide * (1 - sticky(G.stack[j]) * 0.25);
   // (and on top it goes, never quite square)
   c.x = G.stack[G.stack.length - 1].x + rnd2() * slide * 1.5;
@@ -129,7 +140,8 @@ function pull(num, auto) {
   const risk = s < 0 ? 1 : clamp(0.005 + Math.pow(1 - s, 3) * 0.4, 0, 0.9);
   const falls = Math.random() < risk;
   G.n++;
-  G.pull = { n: G.n, num, from: i, side: c.x - before[i].x < 0 ? -1 : 1, before, at: G.t, auto, falls, risk: Math.round(risk * 100), by: G.turn.user };
+  G.pull = { n: G.n, num, from: i, side: c.x - before[i].x < 0 ? -1 : 1, before, at: G.t, auto, falls, risk: Math.round(risk * 100), by: G.turn.user, luck };
+  G.luck = luck || "normal";
   if (!falls) { const pl = G.players[G.turn.key]; if (pl) pl.pulls++; }
 }
 // (a sub: syrup poured over the top, soaking into the four highest pancakes that can take more; gifted subs, a
@@ -178,7 +190,7 @@ const FAKE = ["PixelPanda", "Moth_Lamp", "CaptainCrunch", "SirLurksALot", "Zippy
 let fakeSubAt = 20;
 function fakeChat(dt) {
   if (G.t > fakeSubAt) { fakeSubAt = G.t + 25 + Math.random() * 20; syrup(FAKE[Math.floor(Math.random() * FAKE.length)], Math.random() < 0.3 ? 3 : 1); }
-  if (Math.random() < dt * 0.8) { const u = FAKE[Math.floor(Math.random() * FAKE.length)]; heard("x:" + u, u, u.toLowerCase(), "twitch", Math.random() < 0.5 ? "steady" : "shake"); }
+  if (Math.random() < dt * 0.8) { const u = FAKE[Math.floor(Math.random() * FAKE.length)]; heard("x:" + u, u, u.toLowerCase(), "twitch", "gg"); }
   if (G.turn && !G.pull && G.t - G.turn.at > 3 && Math.random() < dt * 0.4) {
     const all = pullable(); if (all.length) heard(G.turn.key, G.turn.user, G.turn.user.toLowerCase(), "twitch", String(all[Math.floor(Math.random() * all.length)]));
   }
@@ -275,23 +287,100 @@ function draw() {
   banner(t);
 }
 const BIGW = 360;
-function cake(x, y, w, h, num, edge, syr) {
-  // (a pancake, side on: golden edge, darker rim; outlined when it's the one moving, red where the stack's weakest)
-  const g = ctx.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, "#f6c36a"); g.addColorStop(0.5, "#d9953f"); g.addColorStop(1, "#a8692a");
-  ctx.fillStyle = g; rr(x, y, w, h, h / 2); ctx.fill();
-  ctx.strokeStyle = edge || "rgba(80,40,10,.55)"; ctx.lineWidth = edge ? 4 : 2; ctx.stroke();
-  ctx.fillStyle = "rgba(255,235,190,.5)"; rr(x + h * 0.4, y + 2, w - h * 0.8, Math.max(3, h * 0.18), 3); ctx.fill();
+// (a pancake's outline, side on: rounded ends, its top and bottom a little uneven, the same every time for its number)
+function cakePath(c, x, y, w, h, num) {
+  const r = srand(num * 7 + 3), e = Math.min(w / 2, h * 0.45), steps = 7, top = [], bot = [];
+  for (let i = 0; i <= steps; i++) { top.push((r() - 0.5) * h * 0.12); bot.push((r() - 0.5) * h * 0.05); }
+  c.beginPath();
+  c.moveTo(x + e, y + top[0]);
+  for (let i = 1; i <= steps; i++) c.lineTo(x + e + ((w - 2 * e) * i) / steps, y + top[i]);
+  c.bezierCurveTo(x + w - e * 0.1, y, x + w + e * 0.12, y + h * 0.3, x + w, y + h * 0.55);
+  c.bezierCurveTo(x + w - e * 0.05, y + h * 0.9, x + w - e * 0.5, y + h, x + w - e, y + h + bot[steps]);
+  for (let i = steps - 1; i >= 0; i--) c.lineTo(x + e + ((w - 2 * e) * i) / steps, y + h + bot[i]);
+  c.bezierCurveTo(x + e * 0.5, y + h, x + e * 0.05, y + h * 0.9, x, y + h * 0.55);
+  c.bezierCurveTo(x - e * 0.12, y + h * 0.3, x + e * 0.1, y, x + e, y + top[0]);
+  c.closePath();
+}
+// (each pancake drawn once, at its size, and kept: its crust, crumb and air holes stay put as it moves)
+const cakeCache = new Map();
+function cakeBody(w, h, num) {
+  const k = Math.round(w) + "," + Math.round(h) + "," + num;
+  let cv = cakeCache.get(k);
+  if (cv) return cv;
+  if (cakeCache.size > 200) cakeCache.clear();
+  const pad = 6;
+  cv = document.createElement("canvas"); cv.width = Math.ceil(w + pad * 2); cv.height = Math.ceil(h + pad * 2);
+  const c = cv.getContext("2d"), x = pad, y = pad, r = srand(num * 31 + 11);
+  cakePath(c, x, y, w, h, num);
+  c.save(); c.clip();
+  // (the side: browned crust at the top and bottom, the pale, fluffy middle between)
+  const g = c.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, "#6f3912"); g.addColorStop(0.1, "#a3601f"); g.addColorStop(0.24, "#d8963f"); g.addColorStop(0.42, "#efc06a");
+  g.addColorStop(0.6, "#e9b45c"); g.addColorStop(0.76, "#c98535"); g.addColorStop(0.9, "#96541b"); g.addColorStop(1, "#633110");
+  c.fillStyle = g; c.fillRect(x - 4, y - 4, w + 8, h + 8);
+  // (rounder at the ends: shaded towards both sides)
+  const s = c.createLinearGradient(x, 0, x + w, 0);
+  s.addColorStop(0, "rgba(110,60,20,.45)"); s.addColorStop(0.12, "rgba(110,60,20,0)"); s.addColorStop(0.88, "rgba(110,60,20,0)"); s.addColorStop(1, "rgba(110,60,20,.5)");
+  c.fillStyle = s; c.fillRect(x - 4, y - 4, w + 8, h + 8);
+  // (the crumb: little air holes and specks in the pale middle)
+  const holes = Math.round(w / 16);
+  for (let i = 0; i < holes; i++) {
+    const hx = x + 8 + r() * (w - 16), hy = y + h * (0.34 + r() * 0.32), hr = 0.7 + r() * Math.max(0.8, h * 0.035);
+    c.fillStyle = "rgba(150,88,30," + (0.3 + r() * 0.25).toFixed(2) + ")"; c.beginPath(); c.ellipse(hx, hy, hr * 1.5, hr, 0, 0, Math.PI * 2); c.fill();
+    c.fillStyle = "rgba(255,232,170,.45)"; c.beginPath(); c.ellipse(hx, hy + hr * 0.7, hr * 1.2, hr * 0.4, 0, 0, Math.PI * 2); c.fill();
+  }
+  // (browning in patches along the crusts)
+  for (let i = 0; i < Math.round(w / 30); i++) {
+    const bx = x + r() * w, top = r() < 0.5;
+    c.fillStyle = "rgba(120,62,18," + (0.18 + r() * 0.2).toFixed(2) + ")";
+    c.beginPath(); c.ellipse(bx, top ? y + h * 0.08 : y + h * 0.93, 10 + r() * 24, h * (0.1 + r() * 0.08), 0, 0, Math.PI * 2); c.fill();
+  }
+  // (a soft shine along the top edge)
+  c.fillStyle = "rgba(255,226,150,.3)"; c.fillRect(x + w * 0.1, y + h * 0.38, w * 0.55, Math.max(1.5, h * 0.07));
+  c.restore();
+  cakePath(c, x, y, w, h, num); c.strokeStyle = "rgba(92,48,14,.7)"; c.lineWidth = 1.5; c.stroke();
+  cakeCache.set(k, cv);
+  return cv;
+}
+function cake(x, y, w, h, num, edge, syr, top) {
+  // (a pancake, side on; outlined when it's the one moving, red where the stack's weakest)
+  ctx.drawImage(cakeBody(w, h, num), x - 6, y - 6);
+  if (edge) { cakePath(ctx, x, y, w, h, num); ctx.strokeStyle = edge; ctx.lineWidth = 4; ctx.stroke(); }
+  // (the top one: its browned top seen from just above it, and a pat of butter, melting)
+  if (top) {
+    const fh = Math.max(6, h * 0.36), tg = ctx.createRadialGradient(x + w / 2, y, 2, x + w / 2, y, w / 2);
+    tg.addColorStop(0, "#8a4a17"); tg.addColorStop(0.55, "#b06a25"); tg.addColorStop(0.9, "#d39243"); tg.addColorStop(1, "#e2a85a");
+    ctx.fillStyle = tg; ctx.beginPath(); ctx.ellipse(x + w / 2, y + fh * 0.25, w / 2 - h * 0.12, fh / 2, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  if (top && !syr) {
+    const bw = Math.min(w * 0.22, 64), bh = Math.max(8, h * 0.42), bx = x + w * 0.42, by = y - bh + 3;
+    ctx.fillStyle = "rgba(255,226,120,.55)"; ctx.beginPath(); ctx.ellipse(bx + bw / 2, y + 2, bw * 0.9, 4, 0, 0, Math.PI * 2); ctx.fill();
+    const bg = ctx.createLinearGradient(0, by, 0, by + bh); bg.addColorStop(0, "#fff6c4"); bg.addColorStop(1, "#f4d466");
+    ctx.fillStyle = bg; rr(bx, by, bw, bh, 4); ctx.fill(); ctx.strokeStyle = "rgba(190,150,40,.6)"; ctx.lineWidth = 1.2; ctx.stroke();
+  }
   // (syrup: a glossy amber coat on top, thicker and dripping further down the sides the more it has)
   if (syr > 0) {
     const r = srand(num * 13), th = 4 + syr * 3;
-    ctx.fillStyle = "#b9560c"; rr(x + h * 0.12, y - 2, w - h * 0.24, th, th / 2); ctx.fill();
-    // (drips: over the front, and down both ends)
+    ctx.fillStyle = "rgba(150,62,8,.92)"; rr(x + h * 0.12, y - 2, w - h * 0.24, th, th / 2); ctx.fill();
     for (let d = 0; d < 2 + syr * 2; d++) { const dx = x + h * 0.5 + r() * (w - h), dl = th + 4 + syr * 4 + r() * 10; rr(dx - 4, y - 2, 8, dl, 4); ctx.fill(); ctx.beginPath(); ctx.arc(dx, y - 2 + dl - 1, 5, 0, Math.PI * 2); ctx.fill(); }
     rr(x + h * 0.08, y - 2, 9, th + 6 + syr * 4, 4.5); ctx.fill(); rr(x + w - h * 0.08 - 9, y - 2, 9, th + 4 + syr * 5, 4.5); ctx.fill();
-    ctx.fillStyle = "rgba(255,220,150,.75)"; rr(x + h * 0.6, y - 1, (w - h) * 0.35, 2.5, 1.25); ctx.fill();
+    ctx.fillStyle = "rgba(255,214,140,.8)"; rr(x + h * 0.6, y - 1, (w - h) * 0.35, 2.5, 1.25); ctx.fill();
   }
-  ctx.fillStyle = "#3b1d06"; ctx.font = font(900, Math.round(h * 0.56)); ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(num, x + w / 2, y + h / 2 + 1); ctx.textBaseline = "alphabetic";
+  // (its number, on the pale middle)
+  ctx.font = font(900, Math.round(h * 0.5)); ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(255,248,230,.7)"; ctx.fillText(num, x + w / 2, y + h / 2 + 2);
+  ctx.fillStyle = "#4a2408"; ctx.fillText(num, x + w / 2, y + h / 2 + 1); ctx.textBaseline = "alphabetic";
+}
+// (the pan the pancakes are flipped from, at the start: it fades once the last one's landed, and kicks up as each goes)
+function pan(x, y, alpha, t) {
+  if (alpha <= 0) return;
+  const B = G.build, since = B ? (t - B.at) % B.gap : 1, kick = B && t > B.at - 0.1 && since < 0.15 ? Math.sin((since / 0.15) * Math.PI) * 0.22 : 0;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.translate(x, y + 30); ctx.rotate(-0.12 - kick);
+  ctx.fillStyle = "#2b2b31"; rr(-250, -8, 120, 16, 8); ctx.fill();
+  ctx.fillStyle = "#3a3a42"; ctx.beginPath(); ctx.ellipse(0, 0, 130, 26, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#1c1c22"; ctx.beginPath(); ctx.ellipse(0, -4, 116, 18, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.18)"; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(0, 0, 130, 26, 0, Math.PI * 1.05, Math.PI * 1.6); ctx.stroke();
+  ctx.restore();
 }
 const ease = (a) => a * a * (3 - 2 * a);
 function tower([sx, sy, sw, sh], t) {
@@ -303,8 +392,27 @@ function tower([sx, sy, sw, sh], t) {
   // (it sways as far as it leans; just before a fall, it shudders)
   const sway = (k) => Math.sin(t * 1.8) * G.lean * k * 1.2 + (p && p.falls && pa > 0.7 ? Math.sin(t * 22) * k * 0.8 : 0);
   const yAt = (k) => base - (k + 1) * lh, xAt = (c, k) => cx + c.x * BIGW - (wid(c) * BIGW) / 2 + sway(k);
-  const draw1 = (c, x, y, edge) => cake(x, y + 1, wid(c) * BIGW, lh - 2, c.n, edge, sticky(c));
+  const draw1 = (c, x, y, edge, top) => cake(x, y + 1, wid(c) * BIGW, lh - 2, c.n, edge, sticky(c), top);
   const weak = G.lean > 0.5 && !G.fall ? G.weak : -1;
+  // (the start: each pancake tossed off the pan, flipping over in the air, and landing on the stack with a bump)
+  const B = G.build;
+  if (B && !G.fall && !p) {
+    const land = (k) => B.at + k * B.gap + B.fly, done = land(n - 1);
+    if (t < done + 0.3) {
+      const px = sx + (TALL ? 250 : 290), py = sy + (TALL ? 240 : 190);
+      pan(px, py, clamp((done + 0.3 - t) / 0.3, 0, 1), t);
+      G.stack.forEach((c, k) => {
+        const tl = land(k), a = (t - (tl - B.fly)) / B.fly, w = wid(c) * BIGW;
+        if (a < 0) return;
+        if (a >= 1) { const bump = Math.max(0, 1 - (t - tl) / 0.2); return draw1(c, xAt(c, k), yAt(k) - bump * 5, "", k === n - 1 && t >= done); }
+        const tx = xAt(c, k) + w / 2, ty = yAt(k) + lh / 2, e = ease(a);
+        const x = px + (tx - px) * e, y = py + (ty - py) * a - Math.sin(a * Math.PI) * (180 + (n - k) * 6);
+        ctx.save(); ctx.translate(x, y); ctx.rotate(Math.sin(a * Math.PI) * 0.25 * (k % 2 ? 1 : -1)); ctx.scale(1, Math.cos(a * Math.PI * 2) || 0.02);
+        cake(-w / 2, -lh / 2 + 1, w, lh - 2, c.n, "", 0); ctx.restore();
+      });
+      return;
+    }
+  }
   if (G.fall) {
     // (the topple: everything above the weakest pancake goes over, the way it leaned, the same in every copy)
     const a = Math.max(0, t - G.fall.at), rnd = srand(G.fall.seed), dir = G.fall.dir;
@@ -317,7 +425,7 @@ function tower([sx, sy, sw, sh], t) {
     });
     return;
   }
-  if (!p) { G.stack.forEach((c, k) => draw1(c, xAt(c, k), yAt(k), k === weak ? "#ff5a5a" : "")); return; }
+  if (!p) { G.stack.forEach((c, k) => draw1(c, xAt(c, k), yAt(k), k === weak ? "#ff5a5a" : "", k === n - 1)); return; }
   // (a pull: out to its side, the ones above drop and slide, and it goes up onto the top)
   const drop = ease(clamp((pa - 0.3) / 0.25, 0, 1));
   G.stack.forEach((c, k) => {
@@ -357,6 +465,7 @@ function blockTurn(x, y, w, t) {
     ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(p.by, w - 52), x + 26, y + 92);
     ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText((p.auto ? "Out of time: pancake " : "Pulls pancake ") + p.num + "…", x + 26, y + 134);
     ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Risk: " + p.risk + "%", x + 26, y + 172);
+    if (p.luck) { ctx.fillStyle = p.luck === "clean" ? "#8dff8a" : "#ff8a6a"; ctx.font = font(800, 24); ctx.fillText(p.luck === "clean" ? "A clean pull!" : "A wobbly pull!", x + 26, y + 210); }
   } else if (G.turn) {
     const left = clamp((G.turn.until - t) / TURN, 0, 1);
     ctx.fillStyle = C1; ctx.font = font(900, 40); ctx.fillText(fit(G.turn.user, w - 52), x + 26, y + 92);
@@ -365,6 +474,9 @@ function blockTurn(x, y, w, t) {
     ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 190, w - 52, 14, 7); ctx.fill();
     ctx.fillStyle = left < 0.3 ? "#ff6a6a" : C1; rr(x + 26, y + 190, (w - 52) * left, 14, 7); ctx.fill();
     ctx.textAlign = "right"; ctx.fillStyle = "#fff"; ctx.font = font(800, 24); ctx.fillText(Math.ceil(G.turn.until - t) + "s", x + w - 26, y + 236); ctx.textAlign = "left";
+  } else if (G.build && G.state === "play" && t < G.nextAt) {
+    ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText("Flipping the pancakes…", x + 26, y + 92);
+    ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Say anything in chat to be in the draw.", x + 26, y + 132);
   } else {
     ctx.fillStyle = "#fff"; ctx.font = font(700, 26); ctx.fillText(G.state === "over" ? "" : "Picking someone from chat…", x + 26, y + 92);
     ctx.fillStyle = "rgba(255,255,255,.6)"; ctx.font = font(600, 22); ctx.fillText("Say anything in chat to be in the draw.", x + 26, y + 132);
@@ -377,9 +489,11 @@ function blockWobble(x, y, w) {
   ctx.fillStyle = "rgba(255,255,255,.12)"; rr(x + 26, y + 54, w - 52, 26, 13); ctx.fill();
   const g = ctx.createLinearGradient(x + 26, 0, x + w - 26, 0); g.addColorStop(0, "#8dff8a"); g.addColorStop(0.5, "#ffd45f"); g.addColorStop(1, "#ff5a5a");
   ctx.fillStyle = g; rr(x + 26, y + 54, Math.max(26, (w - 52) * clamp(G.lean, 0, 1)), 26, 13); ctx.fill();
-  ctx.font = font(800, 24); ctx.fillStyle = "#8dff8a"; ctx.fillText("steady  " + G.steady, x + 26, y + 124);
-  ctx.textAlign = "right"; ctx.fillStyle = "#ff8a6a"; ctx.fillText(G.shake + "  shake", x + w - 26, y + 124); ctx.textAlign = "left";
-  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = font(600, 18); ctx.fillText("Everyone else: type steady or shake", x + 26, y + 154);
+  // (the last pull's luck)
+  const lk = G.luck || "";
+  ctx.font = font(800, 24); ctx.fillStyle = lk === "clean" ? "#8dff8a" : lk === "wobbly" ? "#ff8a6a" : "rgba(255,255,255,.8)";
+  ctx.fillText(lk ? "Last pull: " + (lk === "clean" ? "Clean" : lk === "wobbly" ? "Wobbly" : "Normal") : "No pulls yet", x + 26, y + 124);
+  ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.font = font(600, 18); ctx.fillText("Luck decides how much each pull slides", x + 26, y + 154);
   if (OPT.syrup !== false && OPT.syrup !== "0") { ctx.textAlign = "right"; ctx.fillStyle = G.t - G.syrupAt < 3 ? "#ffb84a" : "rgba(255,184,74,.75)"; ctx.fillText(G.pours ? "Syrup: " + G.pours + (G.pours === 1 ? " pour" : " pours") : "Subs add syrup", x + w - 26, y + 154); ctx.textAlign = "left"; }
   return h;
 }

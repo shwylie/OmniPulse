@@ -203,7 +203,21 @@ pub fn values(name: &str, prefs: &Value) -> Map<String, Value> {
     }
     if name == "alertlist" { return crate::alerts::list_values(prefs); }
     if name == "playfrom" { return crate::playfrom::list_values(prefs); }
-    if crate::docksets::page_of(name).is_some() { return crate::docksets::values(prefs, name); }
+    if crate::docksets::page_of(name).is_some() {
+        let mut m = crate::docksets::values(prefs, name);
+        // (Chat Pinball's and Bumper Rally's pages: their Chat Games round too, as the Suite keeps it)
+        if name == "pinball" || name == "rally" {
+            let bot = &prefs["pluginSettings"][crate::botpage::BOT];
+            let cap = if name == "pinball" { "Pinball" } else { "Rally" };
+            let rules = crate::botpage::GAME_RULES.iter().find(|g| g.0 == name).map(|g| g.2).unwrap_or("");
+            let text = |k: &str, d: &str| if bot[k].is_null() { json!(d) } else { bot[k].clone() };
+            m.insert(format!("bot:games{cap}"), json!(bot[&format!("games{cap}")].as_bool().unwrap_or(bot[&format!("games{cap}")] == "true")));
+            m.insert(format!("bot:gamesTitle_{name}"), text(&format!("gamesTitle_{name}"), ""));
+            m.insert(format!("bot:gamesRules_{name}"), text(&format!("gamesRules_{name}"), rules));
+            m.insert("bot:gamesFullLook".into(), json!(if bot["gamesFullLook"] == "own" { "own" } else { "theme" }));
+        }
+        return m;
+    }
     if name == "safe" { return crate::streamsafe::panel_values(prefs); }
     if let Some(k) = name.strip_prefix("alert:") { return crate::alerts::edit_values(prefs, k); }
     if let Some(id) = name.strip_prefix("social:") { return crate::socials::edit_values(prefs, id); }

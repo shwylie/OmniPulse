@@ -46,6 +46,8 @@ async function nowPoll() {
     OFF = !PREVIEW && Array.isArray(su.off) && su.off.includes("games");
     OPT = (g.play && g.play[GAME]) || {};
     if (g.titles && g.titles[GAME]) TITLE = String(g.titles[GAME]);
+    // (a settings page's preview: its settings as the page has them now, saved or not)
+    if (PREVIEW) { OPT = { ...OPT }; for (const k of ["clog", "height", "syrup"]) if (Q.has("o_" + k)) OPT[k] = Q.get("o_" + k); if (Q.get("t")) TITLE = Q.get("t"); }
     if (!LOOK && su.colors && su.colors.c1) { C1 = hexOk(su.colors.c1, C1); C2 = hexOk(su.colors.c2, C2); }
     if (OFF && G.state !== "idle" && role === "host") stop();
   } catch (e) {}

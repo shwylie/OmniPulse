@@ -163,6 +163,18 @@ fn sel(key: &str, label: &str, n: &str, opts: &[(Value, &str)]) -> Value {
     json!({ "key": key, "label": label, "note": n, "type": "select", "options": opts.iter().map(|o| o.0.clone()).collect::<Vec<_>>(), "labels": opts.iter().map(|o| o.1).collect::<Vec<_>>() })
 }
 
+/// Chat Pinball's and Bumper Rally's Chat Games round, at the top of their pages: the Suite's own settings ("bot:")
+fn round_fields(kind: &str, cap: &str) -> Vec<Value> {
+    let name = if kind == "pinball" { "Chat Pinball" } else { "Bumper Rally" };
+    vec![
+        note("In Chat Games"),
+        tog(&format!("bot:games{cap}"), "A Round in Your Breaks", "The Chat Games wheel can land on it, like any other game. A game takes a few minutes."),
+        typed(&format!("bot:gamesTitle_{kind}"), "Title", &format!("At the top of the Chat Games full screen while it's on, and on the card, the wheel and the Up Next screen. Leave it empty for its own name, {name}.")),
+        typed(&format!("bot:gamesRules_{kind}"), "Rules", "On the Up Next screen before it starts."),
+        sel("bot:gamesFullLook", "On the Chat Games Full Screen", "Chat Pinball and Bumper Rally both follow this.", &[(json!("theme"), "In Your Chat Games Colours"), (json!("own"), "Its Own Look")]),
+    ]
+}
+
 /// Bumper Rally's page: where it goes, starting a race, the track, what they race in, the viewers, the race,
 /// the boost window and the winner
 fn rally_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
@@ -497,8 +509,8 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             let _ = vals;
             f
         }
-        "rally" => rally_fields(vals, &base),
-        "pinball" => pinball_fields(vals, &base),
+        "rally" => [round_fields("rally", "Rally"), rally_fields(vals, &base)].concat(),
+        "pinball" => [round_fields("pinball", "Pinball"), pinball_fields(vals, &base)].concat(),
         _ => {
             let plain = vals.get("style").and_then(|v| v.as_str()).unwrap_or("plain") == "plain";
             let mut f = vec![
@@ -689,7 +701,8 @@ mod tests {
         // (every setting on its page is one that's kept, whatever's picked)
         let mut v = values(&json!({}), "pinball");
         for (k, x) in [("scheme", "own"), ("room", "pic"), ("field", "pic")] { v.insert(k.into(), json!(x)); }
-        for x in fields("pinball", &v, 7878).iter().filter(|x| x["key"] != "" && x["type"] != "button") { assert!(v.contains_key(x["key"].as_str().unwrap()), "{}", x["key"]); }
+        // (its "In Chat Games" settings are the chatbot's, loaded with the page's by panels::values)
+        for x in fields("pinball", &v, 7878).iter().filter(|x| x["key"] != "" && x["type"] != "button" && !x["key"].as_str().unwrap_or("").starts_with("bot:")) { assert!(v.contains_key(x["key"].as_str().unwrap()), "{}", x["key"]); }
         let all = from_page(&json!({}), "pinball", &json!({ "layout": "corner", "nonsense": 1 }));
         assert_eq!(all["pinball"]["layout"], json!("corner"));
         assert!(all["pinball"].get("nonsense").is_none());

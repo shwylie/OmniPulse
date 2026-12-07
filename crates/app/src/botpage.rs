@@ -207,14 +207,14 @@ mod live_tests {
 
 /// One line of a sheet or a step, as the page draws it (BotField)
 #[derive(Clone)]
-pub struct Field { pub key: String, pub kind: &'static str, pub label: String, pub note: String, pub value: String, pub extra: String, pub n: i32, pub cols: Vec<String> }
+pub struct Field { pub key: String, pub kind: &'static str, pub label: String, pub note: String, pub value: String, pub extra: String, pub n: i32, pub cols: Vec<String>, pub sub: bool }
 
 fn f(kind: &'static str, key: &str, label: &str, note: &str, value: &str, extra: &str) -> Field {
-    Field { key: key.into(), kind, label: label.into(), note: note.into(), value: value.into(), extra: extra.into(), n: 0, cols: Vec::new() }
+    Field { key: key.into(), kind, label: label.into(), note: note.into(), value: value.into(), extra: extra.into(), n: 0, cols: Vec::new(), sub: false }
 }
 
 /// Chat Games' rules for the Up Next screen, each game's own until you change them (as the chatbot's CG_RULES)
-const GAME_RULES: [(&str, &str, &str); 15] = [
+pub const GAME_RULES: [(&str, &str, &str); 15] = [
     ("unscramble", "Unscramble", "The letters of a word, mixed up. Type the word in chat. The first right answer wins. Halfway through, you get its first letter."),
     ("letters", "Longest Word", "Nine letters. Type the longest real word you can make from them, using each letter once. The longest word when time runs out wins."),
     ("missing", "Missing Letters", "A hidden word. Type one letter at a time, or the whole word. Six wrong letters and it's over."),
@@ -229,8 +229,115 @@ const GAME_RULES: [(&str, &str, &str); 15] = [
     ("pinball", "Chat Pinball", "Every message flips a flipper, left or right. Type !nudge to shake the table, but not too often. Everyone who plays shares the score."),
     ("rally", "Bumper Rally", "Type the join command on screen to race. When the boost window opens, type the boost command. First over the line wins."),
     ("plunge", "Plunge It!", "Chat is the plunger. Every 5 seconds it plunges, as hard as chat is busy. The screen says how hard the next plunge should be: GENTLE (only a few messages), STEADY (chat like normal) or HARD (spam it). Too hard when it wants gentle and it splashes. Three splashes floods it. Clear the clog in time and everyone who plunged wins."),
-    ("pancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides a little, and it goes back on top. Everyone else can type steady to help or shake to make it slide more. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins."),
+    ("pancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Say anything in chat to be in the draw. When you're picked, type a pancake's number to pull it out: everything above drops down and slides, and it goes back on top. Luck decides each pull: a clean one hardly moves the stack, a wobbly one slides it a lot. Subs pour syrup on it: sticky pancakes slide less and hold on longer. Topple the stack and you lose. Most pulls wins."),
 ];
+
+/// A game's own page (Suite > Games > its name): its switch, and everything that's its alone. What's shared by
+/// all of them (the look, the full screen, rounds and prizes) stays on the Games page
+fn game_sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
+    let yes = |k: &str| if on(cur, k, true) { "true" } else { "false" };
+    let mut v = Vec::new();
+    // (a game on points: its switch, its command and its amounts; the rest in its action)
+    if let Some(kind) = id.strip_prefix("pg_") {
+        let Some((kind, name, note)) = PGAMES.iter().find(|g| g.0 == kind).copied() else { return ("Games".into(), v) };
+        let actions = pgames_actions();
+        let at = pgame_at(&actions, kind);
+        let live = at.is_some_and(|i| actions[i]["on"].as_bool() != Some(false));
+        v.push(f("toggle", &format!("pg_{kind}"), name, &format!("{note} Switched on, it makes its own action, with its command."), if live { "true" } else { "false" }, ""));
+        if !on(cur, "pointsOn", false) { v.push(f("status", "", "It needs Points and Ranks switched on (Suite > Points and Ranks).", "", "warn", "")); }
+        if let (Some(i), true) = (at, live) {
+            v.push(f("text", &format!("pgc_{kind}"), "Command", "", actions[i]["trigger"]["command"].as_str().unwrap_or(""), ""));
+            let step = actions[i]["steps"].as_array().and_then(|st| st.iter().find(|x| x["type"] == *kind)).cloned().unwrap_or(Value::Null);
+            for fl in crate::flows::kind_of(crate::flows::STEPS, kind).map(|k| k.fields).unwrap_or(&[]).iter().filter(|fl| fl.kind == "number") {
+                let val = match &step[fl.key] {
+                    Value::Number(x) => num_text(x),
+                    Value::String(x) => x.clone(),
+                    _ => String::new(),
+                };
+                v.push(f("number", &format!("pgf_{kind}_{}", fl.key), fl.label, fl.note, &val, fl.default));
+            }
+        } else {
+            v.push(f("note", "", "Switch it on to set its command and amounts.", "", "", ""));
+        }
+        v.push(f("link", "", "Open Actions", "Its messages, cooldown and who can use it are in its action.", "", "actions"));
+        return (name.into(), v);
+    }
+    let name = GAME_RULES.iter().find(|g| g.0 == id).map(|g| g.1).unwrap_or("Games");
+    match id {
+        "unscramble" => {
+            v.push(f("toggle", "gamesUnscramble", "Unscramble", "A word with its letters mixed up. Halfway through, its first letter is given.", yes("gamesUnscramble"), "call:suiteTest:gamesunscramble=Try"));
+            game_words(&mut v, cur, "unscramble", "Unscramble");
+        v.push(f("text", "gamesWords", "Your Own Words", "Added to the words it has: your in-jokes, the games you play. Commas between, letters only, 4 to 12 long.", s(cur, "gamesWords"), "speedrun, checkpoint"));
+        }
+        "letters" => {
+            v.push(f("toggle", "gamesLetters", "Longest Word", "Nine letters. The longest real word made from them wins. Words are checked with a free online dictionary: only the word is sent, never who typed it.", yes("gamesLetters"), "call:suiteTest:gamesletters=Try"));
+            game_words(&mut v, cur, "letters", "Longest Word");
+        }
+        "missing" => {
+            v.push(f("toggle", "gamesMissing", "Missing Letters", "A hidden word. Chat finds it a letter at a time, with six misses to spare.", yes("gamesMissing"), "call:suiteTest:gamesmissing=Try"));
+            game_words(&mut v, cur, "missing", "Missing Letters");
+        }
+        "vowels" => {
+            v.push(f("toggle", "gamesVowels", "Missing Vowels", "A word with its vowels taken out. Halfway through, one is put back.", yes("gamesVowels"), "call:suiteTest:gamesvowels=Try"));
+            game_words(&mut v, cur, "vowels", "Missing Vowels");
+        }
+        "type" => {
+            v.push(f("toggle", "gamesType", "Typing Race", "Three words to type exactly. They're only on stream, never in chat.", yes("gamesType"), "call:suiteTest:gamestype=Try"));
+            game_words(&mut v, cur, "type", "Typing Race");
+        }
+        "numbers" => {
+            v.push(f("toggle", "gamesNumbers", "Numbers Game", "Six numbers and a target. Chat types a sum like (100 + 4) x 7 - 3, using each number once at most.", yes("gamesNumbers"), "call:suiteTest:gamesnumbers=Try"));
+            game_words(&mut v, cur, "numbers", "Numbers Game");
+        }
+        "maths" => {
+            v.push(f("toggle", "gamesMaths", "Quick Maths", "A sum to work out.", yes("gamesMaths"), "call:suiteTest:gamesmaths=Try"));
+            game_words(&mut v, cur, "maths", "Quick Maths");
+        }
+        "next" => {
+            v.push(f("toggle", "gamesNext", "What Comes Next", "Five numbers that follow a rule. Chat types the sixth.", yes("gamesNext"), "call:suiteTest:gamesnext=Try"));
+            game_words(&mut v, cur, "next", "What Comes Next");
+        v.push(f("chips", "gamesNextLevel", "How Hard", "Easy: one plain rule, like add 3 each time. Hard: two rules at once, cubes, primes and the like. Mixed: some of each.", match s(cur, "gamesNextLevel") { "easy" => "easy", "mixed" => "mixed", _ => "hard" }, "easy=Easy|mixed=Mixed|hard=Hard"));
+        }
+        "hilo" => {
+            v.push(f("toggle", "gamesHilo", "Higher or Lower", "A hidden number from 1 to 100. Each guess narrows where it can be.", yes("gamesHilo"), "call:suiteTest:gameshilo=Try"));
+            game_words(&mut v, cur, "hilo", "Higher or Lower");
+        }
+        "count" => {
+            v.push(f("toggle", "gamesCount", "Quick Count", "Circles, squares and triangles. Chat counts one kind. One guess each.", yes("gamesCount"), "call:suiteTest:gamescount=Try"));
+            game_words(&mut v, cur, "count", "Quick Count");
+        }
+        "trivia" => {
+            v.push(f("toggle", "gamesTrivia", "Trivia", "A question and four answers on stream, from the Open Trivia Database. One guess each. Halfway through, two wrong answers go. It needs the internet.", yes("gamesTrivia"), "call:suiteTest:gamestrivia=Try"));
+            game_words(&mut v, cur, "trivia", "Trivia");
+        v.push(f("chips", "gamesTriviaLevel", "Trivia Questions", "How hard they are.", match s(cur, "gamesTriviaLevel") { "easy" => "easy", "medium" => "medium", "hard" => "hard", _ => "any" }, "any=Any|easy=Easy|medium=Medium|hard=Hard"));
+        }
+        "plunge" => {
+            v.push(f("toggle", "gamesPlunge", "Plunge It!", "Chat is the plunger: every 5 seconds it plunges, as hard as chat is busy. The screen asks for gentle, steady or hard. Clear the clog before it floods. A game takes up to 3 minutes.", if on(cur, "gamesPlunge", false) { "true" } else { "false" }, "call:suiteTest:gamesplunge=Try"));
+            game_words(&mut v, cur, "plunge", "Plunge It!");
+        v.push(f("chips", "gamesPlungeClog", "The Clog", "What's stuck. Each one is harder than the last. The Ancient Evil fights back.", match s(cur, "gamesPlungeClog") { "hair" => "hair", "toy" => "toy", "evil" => "evil", _ => "random" }, "random=Any|hair=The Hairball|toy=The Mystery Toy|evil=The Ancient Evil"));
+        }
+        "pancake" => {
+            v.push(f("toggle", "gamesPancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Viewers are picked in turn to pull one out and put it on top, and the stack leans more each time. Whoever topples it loses. A game takes up to 7 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try"));
+            game_words(&mut v, cur, "pancake", "Pancake Tower");
+        v.push(f("chips", "gamesPancakeHeight", "How Many Pancakes", "A taller stack has more weight to lean.", match s(cur, "gamesPancakeHeight") { "12" => "12", "20" => "20", _ => "16" }, "12=12 Pancakes|16=16 Pancakes|20=20 Pancakes"));
+        v.push(f("toggle", "gamesPancakeSyrup", "Syrup From Subs", "A sub pours syrup over the top of the stack. Gifted subs pour once each. Sticky pancakes slide less and can hang further over an edge, so the stack stands longer.", if on(cur, "gamesPancakeSyrup", true) { "true" } else { "false" }, ""));
+        }
+        _ => {}
+    }
+    // (its preview, on the right: made-up rounds of it on the full screen, as the page has it now)
+    if !v.is_empty() { v.insert(0, f("gameprev", "", name, "Made-up chat playing it on the full screen, with your title and rules. It changes as you change them.", id, "")); }
+    (name.into(), v)
+}
+
+/// A Chat Game's title and rules, on its own page: the game's own until changed; emptied, the game's own again
+fn game_words(v: &mut Vec<Field>, cur: &serde_json::Map<String, Value>, kind: &str, name: &str) {
+    let own = GAME_RULES.iter().find(|g| g.0 == kind).map(|g| g.2).unwrap_or("");
+    let tkey = format!("gamesTitle_{kind}");
+    v.push(f("text", &tkey, "Title", "At the top of the full screen while it's on, and on the card, the wheel and the Up Next screen.", s(cur, &tkey), name));
+    let key = format!("gamesRules_{kind}");
+    let val = if cur.get(&key).is_some() { s(cur, &key).to_string() } else { own.to_string() };
+    v.push(f("text", &key, "Rules", "On the Up Next screen. Leave it empty for the game's own.", &val, own));
+}
 
 /// A widget's address in OBS, copied with its icon (the widget server's port, as set)
 fn addr(path: &str, note: &str) -> Field {
@@ -1549,7 +1656,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(addr("/hype", "About 1040 × 260."));
             v
         }),
-        "games" => ("Games".into(), {
+        "games" => ("Games (WIP)".into(), {
             let yes = |k: &str| if on(cur, k, true) { "true" } else { "false" };
             let mut v = vec![
                 f("suiteprev", "", "", "", "games", &theme_of(cur)),
@@ -1565,7 +1672,6 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("note", "", "For a vertical stream (TikTok, YouTube Shorts) or a vertical scene, add the portrait version as well, or instead. It shows the same games, so you can use both at once.", "", "", ""),
                 addr("/games/full?tall=1", "1080 × 1920. The portrait version."),
                 f("link", "", "See It in a Window", "The full-screen page in a window of its own. Click Full Screen in it, or press F, to fill your screen.", "", "realprev:games"),
-                f("chips", "gamesFullLook", "Chat Pinball and Bumper Rally", "How they look on the full screen. Their own look is what you set on their own pages.", if s(cur, "gamesFullLook") == "own" { "own" } else { "theme" }, "theme=In Your Chat Games Colours|own=Their Own Look"),
                 f("chips", "gamesFullBg", "Backdrop", "See-Through shows only the games, over your scene.", match s(cur, "gamesFullBg") { "dark" => "dark", "clear" => "clear", _ => "glow" }, "glow=Your Colours, Glowing|dark=Dark|clear=See-Through"),
                 f("text", "gamesFullTitle", "Title Between Games", "At the top while no game's on. While one is, its own title shows there (set them under Titles and Rules). Leave it empty for none.", s(cur, "gamesFullTitle"), "Back Soon"),
                 f("chips", "gamesFullSize", "Size", "How big the games are.", match s(cur, "gamesFullSize") { "s" => "s", "l" => "l", _ => "m" }, "s=Small|m=Normal|l=Large"),
@@ -1582,35 +1688,30 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("head", "", "Which Game Is Next", "", "", ""),
                 f("chips", "gamesOrder", "The Order", "Shuffled plays every game once before any comes round again.", if s(cur, "gamesOrder") == "turn" { "turn" } else { "shuffle" }, "shuffle=Shuffled|turn=In Turn"),
                 f("toggle", "gamesWheel", "Spin a Wheel for the Next Game", "Before each shuffled round, a wheel of your games spins and lands on the next one.", yes("gamesWheel"), "call:suiteTest:gameswheel=Try"),
-                f("head", "", "The Games", "", "", ""),
-                f("note", "", "Switch on the ones you want. Try plays one round: type in your own chat to play it.", "", "", ""),
-                f("toggle", "gamesUnscramble", "Unscramble", "A word with its letters mixed up. Halfway through, its first letter is given.", yes("gamesUnscramble"), "call:suiteTest:gamesunscramble=Try"),
-                f("toggle", "gamesLetters", "Longest Word", "Nine letters. The longest real word made from them wins. Words are checked with a free online dictionary: only the word is sent, never who typed it.", yes("gamesLetters"), "call:suiteTest:gamesletters=Try"),
-                f("toggle", "gamesMissing", "Missing Letters", "A hidden word. Chat finds it a letter at a time, with six misses to spare.", yes("gamesMissing"), "call:suiteTest:gamesmissing=Try"),
-                f("toggle", "gamesVowels", "Missing Vowels", "A word with its vowels taken out. Halfway through, one is put back.", yes("gamesVowels"), "call:suiteTest:gamesvowels=Try"),
-                f("toggle", "gamesType", "Typing Race", "Three words to type exactly. They're only on stream, never in chat.", yes("gamesType"), "call:suiteTest:gamestype=Try"),
-                f("toggle", "gamesNumbers", "Numbers Game", "Six numbers and a target. Chat types a sum like (100 + 4) x 7 - 3, using each number once at most.", yes("gamesNumbers"), "call:suiteTest:gamesnumbers=Try"),
-                f("toggle", "gamesMaths", "Quick Maths", "A sum to work out.", yes("gamesMaths"), "call:suiteTest:gamesmaths=Try"),
-                f("toggle", "gamesNext", "What Comes Next", "Five numbers that follow a rule. Chat types the sixth.", yes("gamesNext"), "call:suiteTest:gamesnext=Try"),
-                f("toggle", "gamesHilo", "Higher or Lower", "A hidden number from 1 to 100. Each guess narrows where it can be.", yes("gamesHilo"), "call:suiteTest:gameshilo=Try"),
-                f("toggle", "gamesCount", "Quick Count", "Circles, squares and triangles. Chat counts one kind. One guess each.", yes("gamesCount"), "call:suiteTest:gamescount=Try"),
-                f("toggle", "gamesTrivia", "Trivia", "A question and four answers on stream, from the Open Trivia Database. One guess each. Halfway through, two wrong answers go. It needs the internet.", yes("gamesTrivia"), "call:suiteTest:gamestrivia=Try"),
-                f("toggle", "gamesPinball", "Chat Pinball", "Every message flips a flipper, and everyone who plays shares the score. A game takes a few minutes. In a break its balls launch by themselves, so you can step away.", if on(cur, "gamesPinball", false) { "true" } else { "false" }, "call:suiteTest:gamespinball=Try"),
-                f("link", "", "Chat Pinball Settings", "Its tables, its look, balls for supporters, and points.", "", "dockset:pinball"),
-                f("toggle", "gamesRally", "Bumper Rally", "Chat joins a bumper-car race, then boosts when the window opens. A race takes a few minutes.", if on(cur, "gamesRally", false) { "true" } else { "false" }, "call:suiteTest:gamesrally=Try"),
-                f("link", "", "Bumper Rally Settings", "Its track, racers, commands and prize.", "", "dockset:rally"),
-                f("toggle", "gamesPlunge", "Plunge It!", "Chat is the plunger: every 5 seconds it plunges, as hard as chat is busy. The screen asks for gentle, steady or hard. Clear the clog before it floods. A game takes up to 3 minutes.", if on(cur, "gamesPlunge", false) { "true" } else { "false" }, "call:suiteTest:gamesplunge=Try"),
-                f("chips", "gamesPlungeClog", "The Clog", "What's stuck. Each one is harder than the last. The Ancient Evil fights back.", match s(cur, "gamesPlungeClog") { "hair" => "hair", "toy" => "toy", "evil" => "evil", _ => "random" }, "random=Any|hair=The Hairball|toy=The Mystery Toy|evil=The Ancient Evil"),
-                f("toggle", "gamesPancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Viewers are picked in turn to pull one out and put it on top, and the stack leans more each time. Whoever topples it loses. A game takes up to 7 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try"),
-                f("chips", "gamesPancakeHeight", "How Many Pancakes", "A taller stack has more weight to lean.", match s(cur, "gamesPancakeHeight") { "12" => "12", "20" => "20", _ => "16" }, "12=12 Pancakes|16=16 Pancakes|20=20 Pancakes"),
-                f("toggle", "gamesPancakeSyrup", "Syrup From Subs", "A sub pours syrup over the top of the stack. Gifted subs pour once each. Sticky pancakes slide less and can hang further over an edge, so the stack stands longer.", if on(cur, "gamesPancakeSyrup", true) { "true" } else { "false" }, ""),
-                f("chips", "gamesTriviaLevel", "Trivia Questions", "How hard they are.", match s(cur, "gamesTriviaLevel") { "easy" => "easy", "medium" => "medium", "hard" => "hard", _ => "any" }, "any=Any|easy=Easy|medium=Medium|hard=Hard"),
+            ];
+            v.push(f("head", "", "The Games", "", "", ""));
+            v.push(f("note", "", "Switch on the ones you want. Click a game for its own page: its title, its rules and anything of its own. Try plays one round: type in your own chat to play it.", "", "", ""));
+            v.push(f("togglepage", "gamesUnscramble", "Unscramble", "A word with its letters mixed up. Halfway through, its first letter is given.", yes("gamesUnscramble"), "call:suiteTest:gamesunscramble=Try|sheet:game:unscramble=Settings"));
+            v.push(f("togglepage", "gamesLetters", "Longest Word", "Nine letters. The longest real word made from them wins. Words are checked with a free online dictionary: only the word is sent, never who typed it.", yes("gamesLetters"), "call:suiteTest:gamesletters=Try|sheet:game:letters=Settings"));
+            v.push(f("togglepage", "gamesMissing", "Missing Letters", "A hidden word. Chat finds it a letter at a time, with six misses to spare.", yes("gamesMissing"), "call:suiteTest:gamesmissing=Try|sheet:game:missing=Settings"));
+            v.push(f("togglepage", "gamesVowels", "Missing Vowels", "A word with its vowels taken out. Halfway through, one is put back.", yes("gamesVowels"), "call:suiteTest:gamesvowels=Try|sheet:game:vowels=Settings"));
+            v.push(f("togglepage", "gamesType", "Typing Race", "Three words to type exactly. They're only on stream, never in chat.", yes("gamesType"), "call:suiteTest:gamestype=Try|sheet:game:type=Settings"));
+            v.push(f("togglepage", "gamesNumbers", "Numbers Game", "Six numbers and a target. Chat types a sum like (100 + 4) x 7 - 3, using each number once at most.", yes("gamesNumbers"), "call:suiteTest:gamesnumbers=Try|sheet:game:numbers=Settings"));
+            v.push(f("togglepage", "gamesMaths", "Quick Maths", "A sum to work out.", yes("gamesMaths"), "call:suiteTest:gamesmaths=Try|sheet:game:maths=Settings"));
+            v.push(f("togglepage", "gamesNext", "What Comes Next", "Five numbers that follow a rule. Chat types the sixth.", yes("gamesNext"), "call:suiteTest:gamesnext=Try|sheet:game:next=Settings"));
+            v.push(f("togglepage", "gamesHilo", "Higher or Lower", "A hidden number from 1 to 100. Each guess narrows where it can be.", yes("gamesHilo"), "call:suiteTest:gameshilo=Try|sheet:game:hilo=Settings"));
+            v.push(f("togglepage", "gamesCount", "Quick Count", "Circles, squares and triangles. Chat counts one kind. One guess each.", yes("gamesCount"), "call:suiteTest:gamescount=Try|sheet:game:count=Settings"));
+            v.push(f("togglepage", "gamesTrivia", "Trivia", "A question and four answers on stream, from the Open Trivia Database. One guess each. Halfway through, two wrong answers go. It needs the internet.", yes("gamesTrivia"), "call:suiteTest:gamestrivia=Try|sheet:game:trivia=Settings"));
+            v.push(f("togglepage", "gamesPinball", "Chat Pinball", "Every message flips a flipper, and everyone who plays shares the score. A game takes a few minutes. In a break its balls launch by themselves, so you can step away.", if on(cur, "gamesPinball", false) { "true" } else { "false" }, "call:suiteTest:gamespinball=Try|dockset:pinball=Settings"));
+            v.push(f("togglepage", "gamesRally", "Bumper Rally", "Chat joins a bumper-car race, then boosts when the window opens. A race takes a few minutes.", if on(cur, "gamesRally", false) { "true" } else { "false" }, "call:suiteTest:gamesrally=Try|dockset:rally=Settings"));
+            v.push(f("togglepage", "gamesPlunge", "Plunge It!", "Chat is the plunger: every 5 seconds it plunges, as hard as chat is busy. The screen asks for gentle, steady or hard. Clear the clog before it floods. A game takes up to 3 minutes.", if on(cur, "gamesPlunge", false) { "true" } else { "false" }, "call:suiteTest:gamesplunge=Try|sheet:game:plunge=Settings"));
+            v.push(f("togglepage", "gamesPancake", "Pancake Tower", "A stack of numbered pancakes, big and small. Viewers are picked in turn to pull one out and put it on top, and the stack leans more each time. Whoever topples it loses. A game takes up to 7 minutes.", if on(cur, "gamesPancake", false) { "true" } else { "false" }, "call:suiteTest:gamespancake=Try|sheet:game:pancake=Settings"));
+            v.extend([
                 f("head", "", "Rounds and Prizes", "", "", ""),
                 f("number", "gamesSecs", "A round lasts", "Seconds.", &n(cur, "gamesSecs"), "45"),
                 f("number", "gamesGap", "Between rounds", "Seconds. The break's wins show meanwhile.", &n(cur, "gamesGap"), "15"),
                 f("number", "gamesPrize", "Points for a win", "Given when Points and Ranks is on. 0 for none.", &n(cur, "gamesPrize"), "25"),
                 f("text", "gamesCommand", "Break command", "For you and your mods. It starts a break, or stops the one running.", s(cur, "gamesCommand"), "!break"),
-                f("text", "gamesWords", "Your own words", "For Unscramble, added to the words it has: your in-jokes, the games you play. Commas between, letters only, 4 to 12 long.", s(cur, "gamesWords"), "speedrun, checkpoint"),
                 f("chips", "gamesTalk", "In Chat", "What the games post in your chat. Nothing keeps them on screen only.", match s(cur, "gamesTalk") { "all" => "all", "wins" => "wins", "none" => "none", _ => if on(cur, "gamesChat", true) { "all" } else { "none" } }, "all=Rounds and Results|wins=Only Who Won|none=Nothing"),
                 f("note", "", "Actions can run on a win: Fun > A Chat Game Won. In it, %user% is the winner and %message% is the game.", "", "", ""),
                 f("head", "", "Games on Points", "", "", ""),
@@ -1618,46 +1719,18 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("toggle", "gamesFx", "Show Them on Stream", "A slot machine for slots, a wheel for gamble, a face-off for duels, a vault for heists, on a screen of their own (not the Chat Games screen). Add the address below as a Browser source. The games play the same in chat with this off, or with no source.", if on(cur, "gamesFx", true) { "true" } else { "false" }, ""),
                 addr("/games/fx", "1920 × 1080, or 1080 × 1920 for a vertical stream. It only shows while one's playing, so you can leave it in your scene."),
                 f("link", "", "Try Them", "Shows one of each with pretend players. Nobody's points change.", "", "call:suiteTest:fxall"),
-            ];
-            // (the rules the Up Next screen shows, for each game switched on: the game's own until changed; emptied, the game's own again)
-            if let Some(at) = v.iter().position(|x| x.extra == "call:suiteTest:gamesnextup") {
-                let mut rules = vec![
-                    f("head", "", "Titles and Rules", "", "", ""),
-                    f("note", "", "For each game you've switched on. Its title shows at the top of the full screen while it's on, and on the card, the wheel and the Up Next screen. Its rules show on the Up Next screen. Leave one empty for the game's own.", "", "", ""),
-                ];
-                for (kind, name, own) in GAME_RULES {
-                    let switch = format!("games{}{}", kind[..1].to_uppercase(), &kind[1..]);
-                    if !on(cur, &switch, !matches!(kind, "pinball" | "rally" | "plunge" | "pancake")) { continue; }
-                    let tkey = format!("gamesTitle_{kind}");
-                    rules.push(f("text", &tkey, &format!("Title: {name}"), "", s(cur, &tkey), name));
-                    let key = format!("gamesRules_{kind}");
-                    let val = if cur.get(&key).is_some() { s(cur, &key).to_string() } else { own.to_string() };
-                    rules.push(f("text", &key, &format!("Rules: {name}"), "", &val, own));
-                }
-                v.splice(at + 1..at + 1, rules);
-            }
+            ]);
             if !on(cur, "pointsOn", false) { v.push(f("status", "", "These need Points and Ranks switched on (Suite > Points and Ranks).", "", "warn", "")); }
             let actions = pgames_actions();
             for (kind, name, note) in PGAMES {
-                let at = pgame_at(&actions, kind);
-                let live = at.is_some_and(|i| actions[i]["on"].as_bool() != Some(false));
-                v.push(f("toggle", &format!("pg_{kind}"), name, note, if live { "true" } else { "false" }, ""));
-                let (Some(i), true) = (at, live) else { continue };
-                v.push(f("text", &format!("pgc_{kind}"), &format!("{name}: command"), "", actions[i]["trigger"]["command"].as_str().unwrap_or(""), ""));
-                let step = actions[i]["steps"].as_array().and_then(|st| st.iter().find(|x| x["type"] == *kind)).cloned().unwrap_or(Value::Null);
-                for fl in crate::flows::kind_of(crate::flows::STEPS, kind).map(|k| k.fields).unwrap_or(&[]).iter().filter(|fl| fl.kind == "number") {
-                    let val = match &step[fl.key] {
-                        Value::Number(x) => num_text(x),
-                        Value::String(x) => x.clone(),
-                        _ => String::new(),
-                    };
-                    v.push(f("number", &format!("pgf_{kind}_{}", fl.key), &format!("{name}: {}", fl.label.to_lowercase()), fl.note, &val, fl.default));
-                }
+                let live = pgame_at(&actions, kind).is_some_and(|i| actions[i]["on"].as_bool() != Some(false));
+                v.push(f("togglepage", &format!("pg_{kind}"), name, note, if live { "true" } else { "false" }, &format!("sheet:game:pg_{kind}=Settings")));
             }
             v.push(f("link", "", "Open Actions", "Each game's messages, cooldowns and who can use it are in its action.", "", "actions"));
             v.push(theme_field(cur));
             v
         }),
+        x if x.starts_with("game:") => game_sheet(&x[5..], cur),
         // (Quotes: !addquote keeps one, !quote says one, !quote 549 that one; each can have a sound, video or GIF)
         "quotes" => ("Quotes".into(), {
             let list = quotes_of(cur);
@@ -2040,10 +2113,11 @@ pub fn feats(cur: &Map<String, Value>, st: &Value) -> Vec<(&'static str, String,
             let own = s(cur, "abTerms").split(['|', '\n']).filter(|x| !x.trim().is_empty()).count();
             format!("Auto-Ban on: {own} of your terms{}", if on(cur, "abPack", true) { ", and common spam" } else { "" })
         } else { "Auto-Ban spam and anything you name".into() }, on(cur, "abOn", false), true),
-        ("games", "Games".into(), {
+        ("games", "Games (WIP)".into(), {
             let on = pgames_on(&pgames_actions());
             if on.is_empty() { "Chat games on stream for your breaks, and games on points".into() } else { format!("Chat games on stream, and on points: {}", on.join(", ")) }
-        }, false, true),
+        // (its switch is Chat Games' own, as on its tile in Widgets)
+        }, !s(cur, "widgetsOff").split('|').any(|x| x.trim() == "games"), true),
         ("actions", "Actions".into(), match (all, live) { (Some(a), Some(l)) => format!("{a} made, {l} on"), _ => "Commands, timers, events".into() }, true, false),
     ]
 }

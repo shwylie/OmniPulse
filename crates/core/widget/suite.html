@@ -467,6 +467,9 @@
   // (the points games' pictures on a source of their own)
   const FXP = PATH === "/games/fx";
   const WIN = FULL && /[?&]window=1/.test(location.search);
+  // (a game's own settings page: its preview plays made-up rounds of that one game, on a loop)
+  const DQ = new URLSearchParams(location.search);
+  const DEMO = PREVIEW && DQ.get("game") ? DQ.get("game") : "";
   if (FULL) {
     document.body.classList.add("full");
     document.body.classList.remove("preview");
@@ -1388,6 +1391,50 @@
     card.insertBefore(res, crewAt);
     setTimeout(() => { card.classList.add("out"); setTimeout(() => { card.remove(); fxBusy = false; fxNext(); }, 400); }, life);
   }
+  // (a game's preview: the wheel landing on it, its Up Next screen, a round with made-up chat, the result; again.
+  // Its title, rules and how it comes in as the page has them now, saved or not)
+  const DEMO_ROUNDS = {
+    unscramble: { how: "Type the word in chat", tiles: ["L", "X", "P", "I", "E"], half: { hint: "It starts with P" }, answer: "PIXEL", winner: "Glitch_Gremlin" },
+    letters: { how: "Type the longest word you can make", tiles: ["R", "A", "T", "S", "E", "L", "O", "N", "D"], half: { best: { user: "NoScopeNana", len: 6 } }, answer: "LODESTAR (8 letters)", winner: "CritCrumpet" },
+    missing: { how: "Type a letter, or the whole word", tiles: ["J", "", "M", "P", "", ""], view: { wrong: ["T", "S"], lives: 4 }, half: { tiles: ["J", "U", "M", "P", "E", ""], view: { wrong: ["T", "S", "A"], lives: 3 } }, foot: "Six misses and it's over", answer: "JUMPER", winner: "LagLordLarry" },
+    vowels: { how: "Type the word in chat", tiles: ["R", "", "S", "P", "", "W", "N"], half: { tiles: ["R", "E", "S", "P", "", "W", "N"] }, answer: "RESPAWN", winner: "Glitch_Gremlin" },
+    type: { how: "Type it exactly. First wins", text: "lag spike combo", answer: "LAG SPIKE COMBO", winner: "TeaBagTina" },
+    numbers: { how: "Type a sum that makes the target", tiles: ["100", "6", "3", "8", "2", "7"], target: 532, half: { best: { user: "NoScopeNana", off: 4 } }, answer: "(100 − 8 × 3) × 7 = 532", winner: "CritCrumpet" },
+    maths: { how: "Type the answer in chat", text: "17 × 6 − 38", answer: "17 × 6 − 38 = 64", winner: "LagLordLarry" },
+    next: { how: "Type the next number", text: "2, 6, 12, 20, 30, ?", answer: "42 (n × (n + 1))", winner: "TeaBagTina" },
+    hilo: { how: "Guess the number, 1 to 100", view: { min: 1, max: 100, lo: 1, hi: 100 }, half: { view: { min: 1, max: 100, lo: 38, hi: 61 } }, foot: "Each guess narrows it down", answer: "It was 52", winner: "Glitch_Gremlin" },
+    count: { how: "How many triangles?", foot: "One guess each", answer: "9 triangles", winner: "NoScopeNana" },
+    trivia: { how: "Type A, B, C or D", view: { cat: "Video Games", q: "In video games, what does NPC stand for?", opts: ["New Player Class", "Non-Player Character", "Network Packet Code", "Next Power Cell"], gone: [] }, half: { view: { cat: "Video Games", q: "In video games, what does NPC stand for?", opts: ["New Player Class", "Non-Player Character", "Network Packet Code", "Next Power Cell"], gone: [0, 3] } }, foot: "One guess each", answer: "B: Non-Player Character", winner: "CritCrumpet" },
+    plunge: { how: "Chat is the plunger. Match the force on screen: GENTLE, STEADY or HARD.", big: true },
+    pancake: { how: "When you're picked, type a pancake's number to pull it out. Don't topple the stack.", big: true },
+  };
+  // (Quick Count's shapes: the same made-up field every time, 9 triangles among them)
+  const DEMO_DOTS = (() => { const k = "tcsttcsctstcsttcctsts", d = []; for (let i = 0; i < 21; i++) d.push([Math.round((((i % 7) + 0.5) / 7) * 1000) / 10, Math.round(((Math.floor(i / 7) + 0.5) / 3) * 1000) / 10, k[i], i % 2]); return d; })();
+  const demoStart = Date.now();
+  function demoGames(g) {
+    const s = DEMO_ROUNDS[DEMO];
+    if (!s) return g;
+    const name = DQ.get("t") || (g.titles && g.titles[DEMO]) || DEMO;
+    const anim = ["slide", "zoom", "flip", "glitch", "type"].includes(DQ.get("a")) ? DQ.get("a") : "slide";
+    const upMs = Math.max(0, +(DQ.get("u") || 8)) * 1000;
+    const spin = 4500, play = s.big ? 600000 : 14000, end = 5000, lap = spin + upMs + play + end;
+    const el = Date.now() - demoStart, n = Math.floor(el / lap) + 1, at = el % lap, base = demoStart + (n - 1) * lap;
+    const names = [name, "Unscramble", "Quick Maths", "Trivia", "Typing Race", "Quick Count"].filter((x, i, a) => a.indexOf(x) === i).slice(0, 6);
+    const out = { ...g, on: true, brk: true, round: null, pick: null, intro: null, done: null, scores: [["Glitch_Gremlin", 2], ["CritCrumpet", 1], ["NoScopeNana", 1]] };
+    if (at < spin) { out.pick = { names, to: 0, at: base, ms: spin, n }; out.now = base; return out; }
+    if (at < spin + upMs) { out.intro = { kind: DEMO, name, rules: DQ.get("r") || "", at: base + spin, ms: upMs, anim, n }; out.now = base + spin; return out; }
+    const from = base + spin + upMs;
+    if (at < spin + upMs + play) {
+      const half = !s.big && at - spin - upMs > play / 2;
+      const r = { game: DEMO, name, how: s.how, big: !!s.big, tiles: s.tiles || [], target: s.target || 0, text: s.text || "", hint: "", best: null, secs: play / 1000, endsAt: from + play, n, view: s.view || null, foot: s.foot || "", rev: half ? 1 : 0 };
+      if (DEMO === "count") r.view = { dots: DEMO_DOTS, ask: "triangle" };
+      if (half && s.half) Object.assign(r, s.half);
+      out.round = r; out.now = from; return out;
+    }
+    out.done = { game: DEMO, name, n, at: from + play, winner: s.winner || "", exact: true, answer: s.answer || "", prize: 0 };
+    out.now = from + play;
+    return out;
+  }
   function fullOpt() { return (suite && suite.games && suite.games.full) || {}; }
   function fullFit() {
     const o = fullOpt(), q = new URLSearchParams(location.search).get("tall");
@@ -1410,7 +1457,9 @@
     const cs = getComputedStyle(document.body), hex = (v) => (/^#[0-9a-f]{6}$/i.test(v.trim()) ? v.trim().slice(1) : "");
     const c1 = hex(cs.getPropertyValue("--c1")) || "8e9bff", c2 = hex(cs.getPropertyValue("--c2")) || "b48eff";
     const look = o.look === "own" ? "" : game === "rally" ? "&look=1" : "&look=" + c1 + "," + c2;
-    const key = game ? "/" + game + "?stage=1" + (tall ? "&tall=1" : "") + look : "";
+    // (a game's preview: the game's own preview, with its settings as the page has them now)
+    const demo = DEMO ? "&preview=1" + ["t", "o_clog", "o_height", "o_syrup"].filter((k) => DQ.get(k)).map((k) => "&" + k + "=" + encodeURIComponent(DQ.get(k))).join("") : "";
+    const key = game ? "/" + game + "?stage=1" + (tall ? "&tall=1" : "") + look + demo : "";
     document.body.classList.toggle("big", !!game);
     if (key === bigKey) return;
     bigKey = key;
@@ -1442,7 +1491,7 @@
     // (how to play, along the bottom)
     const how = $("fhow");
     how.hidden = o.how === false;
-    how.innerHTML = "Type your answer in chat. <b>The first right answer wins</b>" + (g.round && g.round.how ? " &middot; " + esc(g.round.how) : "") + ".";
+    how.innerHTML = "Type your answer in chat. <b>The first right answer wins</b>" + (g.round && g.round.how ? " &middot; " + esc(g.round.how) : "") + (g.round && /[.!?]$/.test(g.round.how || "") ? "" : ".");
   }
 
   function draw() {
@@ -1487,6 +1536,7 @@
     try {
       const s = await (await fetch("/now.json" + (PREVIEW ? "?preview=1" : ""), { cache: "no-store" })).json();
       if (!PREVIEW && offIn(s, WID)) { sig = ""; return; }
+      if (DEMO) { s.suite = s.suite || {}; s.suite.games = demoGames(s.suite.games || {}); }
       // (in your accent colours, as the Stream Widget is)
       if (s.accent) accent = [s.accent, s.accent2 || s.accent];
       if (accent && !(s.suite && s.suite.colors)) { document.body.style.setProperty("--c1", accent[0]); document.body.style.setProperty("--c2", accent[1]); }
