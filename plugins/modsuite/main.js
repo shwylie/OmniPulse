@@ -831,10 +831,12 @@ async function act(cmd) {
     case "clearchat": {
       need();
       const done = [], failed = [];
-      for (const p of ["twitch", "kick"]) {
+      // (Twitch only: Kick's public API can't clear chat, and "/clear" sent through it is posted as a message)
+      if (!watching.twitch && watching.kick) throw new Error("Kick doesn't let other apps clear its chat yet: type /clear in Kick's own chat");
+      for (const p of ["twitch"]) {
         if (!watching[p]) continue;
         try {
-          await asMod(p, (w) => p === "kick" ? kickApi("POST", "chat", { content: "/clear", type: "user", broadcaster_user_id: Number(w.id) }) : helix("DELETE", "moderation/chat?" + twitchMod()));
+          await asMod(p, () => helix("DELETE", "moderation/chat?" + twitchMod()));
           done.push(PNAME[p]);
         } catch (e) { failed.push(e.message); }
       }

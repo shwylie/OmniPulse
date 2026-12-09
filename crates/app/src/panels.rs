@@ -438,7 +438,7 @@ pub fn about(name: &str) -> Option<&'static str> {
         "lyricsw" => "Shows the playing song's lyrics on stream, karaoke style. The line being sung lights up, with the next lines below it.",
         "socials" => "Your handles on other platforms, shown on stream one at a time or all together.",
         "multichat" => "Your Twitch and Kick chat together on your stream.",
-        "rally" => "A race chat plays: viewers type a command to join, then race as bumper cars (or your own pictures) round a track that moves to your music.",
+        "rally" => "A race chat plays: viewers type a command to join, then race as bumper cars (or your own pictures) around a track that moves to your music.",
         "pinball" => "A pinball table chat plays: every message flips a flipper, you launch each ball, and everyone who plays shares the score. Subs, gifts and bits toss in extra balls.",
         "alerts" => "Follows, subs, bits, raids and more, shown on stream as they happen.",
         "dockchat" => "Twitch and Kick chat beside your stream, with delete, time-out and ban on every message, and a box to chat back. The Moderation Dock's settings are here too.",
@@ -833,7 +833,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             if on("lyricsTextGrad") || (on("lyricsOwnHi") && on("lyricsHiGrad")) { f.push(sel("lyricsGradDir", "Gradient Direction", "For the text's and the highlight's.", &dirs)); }
             f.push(range("lyricsDim", "Other Lines", "How bright the lines not being sung are.", 0.0, 1.0, 0.05, "%", false));
             f.push(tog("lyricsShadow", "Shadow", "Keeps it readable over the game."));
-            f.push(tog("lyricsOutline", "Outline", "A line round each letter."));
+            f.push(tog("lyricsOutline", "Outline", "A line around each letter."));
             if on("lyricsOutline") {
                 f.push(stepper("lyricsOutlineSize", "Outline Size", "", (1..=20).map(|x| (json!(x), format!("{x}px"))).collect()));
                 f.push(color("lyricsOutlineColor", "Outline Colour", ""));

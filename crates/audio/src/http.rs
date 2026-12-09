@@ -18,11 +18,20 @@ pub type Refresh = Box<dyn FnMut() -> Result<String, String> + Send + Sync>;
 /// (to measure it), is ridden out
 const AHEAD: u64 = 32;
 
+/// Pieces fetched at once: a server slow to answer each ask (one that fetches or unlocks the file as it's
+/// asked) still keeps well ahead of the sound
+const WORKERS: usize = 3;
+
+/// Tries in a row a piece can fail before the fetcher gives up (each a little longer after the last)
+const TRIES: u32 = 8;
+
 /// What's fetched, by piece (PIECE bytes from piece * PIECE), shared with the fetcher that runs ahead
 struct Pieces {
     have: std::collections::HashMap<u64, Vec<u8>>,
-    /// the one being fetched ahead right now
-    busy: Option<u64>,
+    /// the ones being fetched ahead right now
+    busy: std::collections::HashSet<u64>,
+    /// fetches that failed in a row (tried again, after a short wait, until there've been TRIES)
+    errs: u32,
     /// the piece being read (the fetcher keeps AHEAD pieces past it)
     want: u64,
     url: String,
@@ -30,7 +39,7 @@ struct Pieces {
     /// the asking): gone back to for a new one if `url` stops being accepted
     origin: Option<String>,
     refreshed: u32,
-    /// the fetcher gave up (reading fetches what it needs itself, as it did before)
+    /// the fetcher gave up, after TRIES failures in a row (reading fetches what it needs itself)
     failed: bool,
     stop: bool,
 }
@@ -67,12 +76,19 @@ fn fetch_piece(client: &reqwest::blocking::Client, ahead: &Ahead, refresh: &std:
         }
     }
     // turned down partway: a fresh address for the same sound, and on from where it was
-    if matches!(res.status().as_u16(), 403 | 410) {
+    if matches!(res.status().as_u16(), 401 | 403 | 404 | 410) {
         let can = ahead.0.lock().unwrap().refreshed < 3;
         if can {
-            if let Some(f) = refresh.lock().unwrap().as_mut() {
+            let mut g = refresh.lock().unwrap();
+            // (another fetcher got a fresh one while this was asking: that one used)
+            let now = ahead.0.lock().unwrap().url.clone();
+            let fresh = if now != url { Some(now) } else if let Some(f) = g.as_mut() {
                 let fresh = f().map_err(std::io::Error::other)?;
                 { let mut p = ahead.0.lock().unwrap(); p.url = fresh.clone(); p.refreshed += 1; }
+                Some(fresh)
+            } else { None };
+            drop(g);
+            if let Some(fresh) = fresh {
                 res = client.get(&fresh).header("Range", format!("bytes={at}-{end}")).send().map_err(std::io::Error::other)?;
             }
         }
@@ -80,7 +96,16 @@ fn fetch_piece(client: &reqwest::blocking::Client, ahead: &Ahead, refresh: &std:
     if !res.status().is_success() {
         return Err(std::io::Error::other(format!("the stream answered {}", res.status())));
     }
-    Ok(res.bytes().map_err(std::io::Error::other)?.to_vec())
+    let whole = res.status().as_u16() == 200;
+    let b = res.bytes().map_err(std::io::Error::other)?;
+    // (a server that sent the whole file, not the range: the range taken from it)
+    let b = if whole && b.len() as u64 > end { b.slice(at as usize..=end as usize) } else { b };
+    // (cut short: not the end of the song, a failure, so it's fetched again; before, the song ended there)
+    let want = end + 1 - at;
+    if (b.len() as u64) < want && len.is_some() {
+        return Err(std::io::Error::other(format!("piece {k} came short ({} of {want} bytes)", b.len())));
+    }
+    Ok(b.to_vec())
 }
 
 impl HttpStream {
@@ -102,7 +127,7 @@ impl HttpStream {
             .send()
             .map_err(|e| format!("Couldn't reach the stream: {e}"))?;
         // (turned down: a fresh address, once)
-        if matches!(res.status().as_u16(), 403 | 410) {
+        if matches!(res.status().as_u16(), 401 | 403 | 404 | 410) {
             if let Some(f) = refresh.as_mut() {
                 url = f()?;
                 refreshed += 1;
@@ -133,42 +158,61 @@ impl HttpStream {
         if ranges && len.is_none() {
             len = client.get(&url).header("Range", "bytes=0-").send().ok().filter(|r| r.status().as_u16() == 206).and_then(|r| r.content_length()).filter(|l| *l > 0);
         }
-        let ahead: Ahead = std::sync::Arc::new((std::sync::Mutex::new(Pieces { have: Default::default(), busy: None, want: 0, url, origin, refreshed, failed: false, stop: false }), std::sync::Condvar::new()));
+        let ahead: Ahead = std::sync::Arc::new((std::sync::Mutex::new(Pieces { have: Default::default(), busy: Default::default(), errs: 0, want: 0, url, origin, refreshed, failed: false, stop: false }), std::sync::Condvar::new()));
         let refresh = std::sync::Arc::new(std::sync::Mutex::new(refresh));
         let mut s = Self { client, len, ranges, pos: 0, whole: None, ahead, refresh };
         if ranges {
             let first = res.bytes().map_err(|e| e.to_string())?.to_vec();
             s.ahead.0.lock().unwrap().have.insert(0, first);
-            // the fetcher: the pieces after the one being read, in order, kept AHEAD in front
+            // the fetchers: the pieces after the one being read, in order, kept AHEAD in front, a few at once. A
+            // piece that fails is tried again after a short wait; only many failures in a row stop them (before,
+            // one failure stopped them for the rest of the song, and every piece after it was fetched as it was
+            // needed, the sound stopping for each)
             if let Some(len) = len {
                 let last = len.saturating_sub(1) / PIECE;
-                let (client, ahead, refresh) = (s.client.clone(), s.ahead.clone(), s.refresh.clone());
-                std::thread::Builder::new().name("stream ahead".into()).spawn(move || loop {
-                    let k = {
+                for _ in 0..WORKERS {
+                    let (client, ahead, refresh) = (s.client.clone(), s.ahead.clone(), s.refresh.clone());
+                    std::thread::Builder::new().name("stream ahead".into()).spawn(move || loop {
+                        let k = {
+                            let (m, cv) = &*ahead;
+                            let mut p = m.lock().unwrap();
+                            loop {
+                                if p.stop || p.failed { return; }
+                                let to = (p.want + AHEAD).min(last);
+                                if let Some(k) = (p.want..=to).find(|k| !p.have.contains_key(k) && !p.busy.contains(k)) { p.busy.insert(k); break k; }
+                                p = cv.wait_timeout(p, Duration::from_millis(500)).unwrap().0;
+                            }
+                        };
+                        let got = fetch_piece(&client, &ahead, &refresh, k, Some(len));
                         let (m, cv) = &*ahead;
                         let mut p = m.lock().unwrap();
-                        loop {
-                            if p.stop || p.failed { return; }
-                            let to = (p.want + AHEAD).min(last);
-                            if let Some(k) = (p.want..=to).find(|k| !p.have.contains_key(k)) { p.busy = Some(k); break k; }
-                            p = cv.wait_timeout(p, Duration::from_millis(500)).unwrap().0;
-                        }
-                    };
-                    let got = fetch_piece(&client, &ahead, &refresh, k, Some(len));
-                    let (m, cv) = &*ahead;
-                    let mut p = m.lock().unwrap();
-                    p.busy = None;
-                    match got {
-                        Ok(b) => {
-                            p.have.insert(k, b);
-                            // (only what's near: a piece or two behind, and what's ahead)
-                            let want = p.want;
-                            p.have.retain(|&i, _| i + 2 >= want && i <= want + AHEAD + 2);
-                        }
-                        Err(_) => p.failed = true,
-                    }
-                    cv.notify_all();
-                }).map_err(|e| e.to_string())?;
+                        p.busy.remove(&k);
+                        let wait = match got {
+                            Ok(b) => {
+                                p.have.insert(k, b);
+                                p.errs = 0;
+                                // (only what's near: a piece or two behind, and what's ahead)
+                                let want = p.want;
+                                p.have.retain(|&i, _| i + 2 >= want && i <= want + AHEAD + 2);
+                                None
+                            }
+                            Err(e) => {
+                                p.errs += 1;
+                                if p.errs >= TRIES {
+                                    p.failed = true;
+                                    eprintln!("stream ahead: gave up after {TRIES} failures in a row (the last at piece {k} of {last}: {e}); pieces are fetched as they're played now");
+                                    None
+                                } else {
+                                    if p.errs == 1 { eprintln!("stream ahead: piece {k} of {last} failed ({e}); trying again"); }
+                                    Some(Duration::from_millis((250u64 << p.errs.min(4)).min(4000)))
+                                }
+                            }
+                        };
+                        drop(p);
+                        cv.notify_all();
+                        if let Some(w) = wait { std::thread::sleep(w); }
+                    }).map_err(|e| e.to_string())?;
+                }
             }
         } else {
             s.whole = Some(res);
@@ -185,13 +229,27 @@ impl HttpStream {
             cv.notify_all();
             loop {
                 if let Some(b) = p.have.get(&k) { return Ok(b.clone()); }
-                if p.busy != Some(k) { break; }
+                if !p.busy.contains(&k) { break; }
                 let (q, t) = cv.wait_timeout(p, Duration::from_secs(30)).unwrap();
                 p = q;
                 if t.timed_out() { break; }
             }
         }
-        let b = fetch_piece(&self.client, &self.ahead, &self.refresh, k, self.len)?;
+        let mut tries = 0;
+        let b = loop {
+            match fetch_piece(&self.client, &self.ahead, &self.refresh, k, self.len) {
+                Ok(b) => break b,
+                Err(e) if tries < 4 => {
+                    tries += 1;
+                    eprintln!("stream: piece {k} failed as it was needed ({e}); trying again ({tries})");
+                    std::thread::sleep(Duration::from_millis(300 * tries));
+                }
+                Err(e) => {
+                    eprintln!("stream: piece {k} failed {} times as it was needed ({e}); the song stops here", tries + 1);
+                    return Err(e);
+                }
+            }
+        };
         self.ahead.0.lock().unwrap().have.insert(k, b.clone());
         Ok(b)
     }
@@ -329,5 +387,39 @@ mod tests {
         st.read_to_end(&mut tail).unwrap();
         assert!(tail == data[600_000..]);
         assert!(links.load(Ordering::SeqCst) <= 2, "asked for a link {} times", links.load(Ordering::SeqCst));
+    }
+
+    /// A piece the server fails once (as a busy one can): fetched again after a short wait, and the pieces
+    /// after it still fetched ahead, so the sound doesn't wait on every one for the rest of the song
+    #[test]
+    fn one_failed_piece_doesnt_stop_the_fetching_ahead() {
+        let data: Arc<Vec<u8>> = Arc::new((0..(PIECE as u32 * 12)).map(|i| (i % 251) as u8).collect());
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (failed, cut) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (d, f, c) = (data.clone(), failed.clone(), cut.clone());
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let r = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+                let (a, b) = r.trim_start_matches("bytes=").split_once('-').unwrap();
+                let a: usize = a.parse().unwrap();
+                let b: usize = b.parse::<usize>().unwrap_or(d.len() - 1).min(d.len() - 1);
+                // (the third piece: turned away the first time it's asked for; the fifth: cut short the first time)
+                if a == 2 * PIECE as usize && f.fetch_add(1, Ordering::SeqCst) == 0 { let _ = req.respond(tiny_http::Response::empty(503)); continue; }
+                let b = if a == 4 * PIECE as usize && c.fetch_add(1, Ordering::SeqCst) == 0 { a + 1000 } else { b };
+                let res = tiny_http::Response::from_data(d[a..=b].to_vec()).with_status_code(206)
+                    .with_header(tiny_http::Header::from_bytes("Content-Range", format!("bytes {a}-{b}/{}", d.len())).unwrap());
+                let _ = req.respond(res);
+            }
+        });
+        let mut st = HttpStream::open(&format!("http://127.0.0.1:{port}/a")).unwrap();
+        // (every piece there before it's read)
+        let t0 = std::time::Instant::now();
+        while st.ahead.0.lock().unwrap().have.len() < 12 && t0.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(20)); }
+        { let p = st.ahead.0.lock().unwrap(); assert_eq!(p.have.len(), 12); assert!(!p.failed); }
+        assert_eq!((failed.load(Ordering::SeqCst), cut.load(Ordering::SeqCst)), (2, 2));
+        let mut all = Vec::new();
+        st.read_to_end(&mut all).unwrap();
+        assert!(all == *data);
     }
 }

@@ -268,7 +268,10 @@ export global RainPics {
 
 /// The Scene Creator's scene: each thing in it, where it is and how big (as fractions of the scene), its picture
 /// if it's one of yours, and the picked one's box
-export struct SceneRect { x: float, y: float, w: float, h: float, name: string, pic: image, has-pic: bool, picked: bool, widget: bool, op: float }
+/// A thing in the Scene Creator's scene, as fractions of the scene; a HUD frame's look and lines too (as HudRect's)
+export struct SceneRect { x: float, y: float, w: float, h: float, name: string, kind: string, pic: image, has-pic: bool, picked: bool, widget: bool, op: float,
+    frame: bool, style: string, label: string, pulse: bool, px: float, py: float, d: string, di: string, db: string, vw: float, vh: float }
+export struct HudPt { x: float, y: float }
 /// How tall the open page is, all of it, and how much of it shows: for the self-test's measures
 export global PageSize {
     in-out property <length> h;
@@ -311,9 +314,19 @@ export global SceneLook {
     in-out property <float> sel-y;
     in-out property <float> sel-w;
     in-out property <float> sel-h;
+    // (the picked one's a HUD frame: sized freely, its corners fine-tuned (as fractions of the scene))
+    in-out property <bool> sel-frame;
+    in-out property <[HudPt]> sel-pts;
+    // (the guide: a screenshot of your game under the scene, in the editor only)
+    in-out property <image> guide;
+    in-out property <bool> has-guide;
+    in-out property <bool> guide-show: true;
+    // (the tall scene (9:16) being worked on, not the wide one (16:9))
+    in-out property <bool> tall;
+    // (there's a change to undo, one to redo)
+    in-out property <bool> can-undo;
+    in-out property <bool> can-redo;
 }
-
-export struct HudPt { x: float, y: float }
 export global HudLook {
     in-out property <image> shot;
     in-out property <float> ratio: 0.5625;
@@ -357,8 +370,17 @@ export global PanelLook {
 /// A webcam overlay's piece, for its preview: the camera, or a part (fractions of the canvas)
 export struct CamRect { id: string, label: string, x: float, y: float, w: float, h: float, clash: bool }
 /// The webcam overlay being set up: its layout and look (the app sets it as its page opens and changes)
+/// A part that can go round the camera, for the Webcam Overlay editor's list: switched on or not
+export struct CamPartRow { id: string, name: string, on: bool }
 export global CamLook {
     in-out property <[CamRect]> rects;
+    // (the camera's own box, as fractions of the overlay; the part picked (its id, "" for none); every part)
+    in-out property <float> cam-x;
+    in-out property <float> cam-y;
+    in-out property <float> cam-w;
+    in-out property <float> cam-h;
+    in-out property <string> sel;
+    in-out property <[CamPartRow]> list;
     // (the area shown's height for its width: the camera's and its parts', not the canvas's)
     in-out property <float> ratio: 0.5625;
     in-out property <string> shape;
@@ -4082,24 +4104,24 @@ component HudFrame inherits Rectangle {
     }
 }
 
-/// Game HUD Frames' editor: the screenshot, its frames drawn in their styles. Drag on it to draw a frame; drag
-/// the picked one to move it, or its white corner to size it; click one to pick it
-component HudEditor inherits Rectangle {
+/// The Scene Creator's editor (WIP), filling its page: a bar of tools over it, the list of what's in the scene on
+/// its left (the one on top first), and the stage: the scene, 16 by 9, zoomed in as far as you like, with the
+/// guide screenshot of your game under it. Pick something by clicking it (here or in the list), drag it to move it
+/// (it snaps to the scene's edges and middle), drag its white corner to size it (a picture, words or a widget keeps
+/// its shape; a HUD frame takes any). Frame a HUD Part: drag a box round a part of your game's HUD on the guide and
+/// the frame wraps round what's in it; Click Its Corners: click out any shape. Under the boxes is the real scene,
+/// as its page draws it (made at 1920 × 1080 out of sight), when that's come
+component SceneEditor inherits Rectangle {
     callback act(string);
-    // (big enough to draw round a minimap on: no taller than about half the window, so the picked frame's settings
-    // under it are in reach on a small window too)
-    property <length> stage-w: min(self.width, min(540px, max(240px, Win.h - 420px)) / HudLook.ratio);
-    // (over the screenshot: the tools, then what can be done now, on as many lines as it takes)
-    property <length> top: 40px + hint.preferred-height + 8px;
-    height: self.stage-w * HudLook.ratio + self.top;
-    // (how a part is marked: a box dragged round it ("box": wrapped round what's inside), or its corners clicked
-    // one by one ("corners": any shape, however odd, round one part or several)
-    property <string> tool: "box";
+    // (what a press on the stage does: "pick" pick, move and size; "box" drag a frame round a part of the HUD;
+    // "corners" click a frame's corners out one by one)
+    property <string> tool: "pick";
     // (fine-tuning the picked frame's outline: its corners shown as handles; which one's being dragged, and to where)
     property <bool> tune;
     property <int> drag: -1;
     property <length> drag-x;
     property <length> drag-y;
+    // (an outline being clicked out: how many corners, them as kept, and as drawn)
     property <int> count;
     property <string> poly;
     property <string> path-d;
@@ -4109,8 +4131,7 @@ component HudEditor inherits Rectangle {
     property <float> ox;
     property <float> oy;
     property <float> om;
-    // (zoomed in on the screenshot, to mark small parts: how far (1 shows all of it), and where the picture's top
-    // left sits; what both were before Fine-Tune zoomed in by itself)
+    // (zoomed in: how far (1 shows all of the scene), and where its top left sits on the stage)
     property <float> zoom: 1;
     property <float> nz;
     property <length> pan-x;
@@ -4129,434 +4150,412 @@ component HudEditor inherits Rectangle {
         root.pan-y = clamp(cy - (cy - canvas.y) * root.nz / root.zoom, stage.height - stage.height * root.nz, 0px);
         root.zoom = root.nz;
     }
-    // (zoomed in on the picked frame: it fills about half the stage, in the middle)
-    function zoom-frame() {
-        root.nz = clamp(min(0.5 / max(0.01, HudLook.sel-w), 0.5 / max(0.01, HudLook.sel-h)), 1, 8);
-        root.pan-x = clamp(stage.width / 2 - stage.width * root.nz * (HudLook.sel-x + HudLook.sel-w / 2), stage.width - stage.width * root.nz, 0px);
-        root.pan-y = clamp(stage.height / 2 - stage.height * root.nz * (HudLook.sel-y + HudLook.sel-h / 2), stage.height - stage.height * root.nz, 0px);
+    // (zoomed in on the picked thing: it fills about half the stage, in the middle)
+    function zoom-sel() {
+        root.nz = clamp(min(0.5 / max(0.01, SceneLook.sel-w), 0.5 / max(0.01, SceneLook.sel-h)), 1, 8);
+        root.pan-x = clamp(stage.width / 2 - stage.width * root.nz * (SceneLook.sel-x + SceneLook.sel-w / 2), stage.width - stage.width * root.nz, 0px);
+        root.pan-y = clamp(stage.height / 2 - stage.height * root.nz * (SceneLook.sel-y + SceneLook.sel-h / 2), stage.height - stage.height * root.nz, 0px);
         root.zoom = root.nz;
     }
     function drop-outline() { root.count = 0; root.poly = ""; root.path-d = ""; root.marks-d = ""; }
-    function finish-outline() { if (root.count >= 3) { root.act("hud:poly:" + root.poly); } root.drop-outline(); }
-    // (what a press there does: draw, move or size; where it started)
-    property <string> mode;
-    property <length> sx;
-    property <length> sy;
-    property <length> dx: ta.mouse-x - root.sx;
-    property <length> dy: ta.mouse-y - root.sy;
-    // (a box being drawn, moved or sized: not the screenshot being moved about)
-    property <bool> busy: root.mode == "draw" || root.mode == "move" || root.mode == "size";
-    // (the picked frame's box, on the stage)
-    property <length> bx: canvas.width * HudLook.sel-x;
-    property <length> by: canvas.height * HudLook.sel-y;
-    property <length> bw: canvas.width * HudLook.sel-w;
-    property <length> bh: canvas.height * HudLook.sel-h;
-    property <bool> over-corner: HudLook.has-sel && ta.has-hover && abs(ta.mouse-x - (root.bx + root.bw)) < 10px && abs(ta.mouse-y - (root.by + root.bh)) < 10px;
-    property <bool> over-sel: HudLook.has-sel && ta.has-hover && ta.mouse-x >= root.bx && ta.mouse-x <= root.bx + root.bw && ta.mouse-y >= root.by && ta.mouse-y <= root.by + root.bh;
-    // (the box shown while dragging: drawn from where it started, moved, or sized from its corner)
-    property <length> gx: root.mode == "draw" ? max(0px, min(root.sx, ta.mouse-x)) : root.mode == "move" ? clamp(root.bx + root.dx, 0px, canvas.width - root.bw) : root.bx;
-    property <length> gy: root.mode == "draw" ? max(0px, min(root.sy, ta.mouse-y)) : root.mode == "move" ? clamp(root.by + root.dy, 0px, canvas.height - root.bh) : root.by;
-    property <length> gw: root.mode == "draw" ? abs(clamp(ta.mouse-x, 0px, canvas.width) - root.sx) : root.mode == "size" ? clamp(root.bw + root.dx, 8px, canvas.width - root.bx) : root.bw;
-    property <length> gh: root.mode == "draw" ? abs(clamp(ta.mouse-y, 0px, canvas.height) - root.sy) : root.mode == "size" ? clamp(root.bh + root.dy, 8px, canvas.height - root.by) : root.bh;
-    // (what can be done now, over it (not on it: the HUD's parts are at its edges): draw the first; pick one or draw
-    // another; or what the picked one takes)
-    HorizontalLayout {
-        x: 0;
-        y: 0;
-        width: root.width;
-        height: 36px;
-        spacing: 8px;
-        alignment: start;
-        VerticalLayout { alignment: center; Pill { label: "Drag a Box"; on: root.tool == "box"; tip: "Drag a box round a part: the frame wraps round what's inside it"; clicked => { root.tool = "box"; root.drop-outline(); } } }
-        VerticalLayout { alignment: center; Pill { label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click round a part's corners yourself: for odd shapes, or a frame round several parts"; clicked => { root.tool = "corners"; root.drop-outline(); } } }
-        if root.tool == "corners" && root.count >= 3: VerticalLayout { alignment: center; Pill { label: "Finish"; clicked => { root.finish-outline(); } } }
-        if HudLook.has-sel: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one there, right-click a corner to take it away"; clicked => {
-            root.tune = !root.tune;
-            root.tool = "box";
-            root.drop-outline();
-            if (root.tune) { root.zoom-was = root.zoom; root.pan-was-x = canvas.x; root.pan-was-y = canvas.y; root.zoom-frame(); }
-            else { root.zoom = root.zoom-was; root.pan-x = root.pan-was-x; root.pan-y = root.pan-was-y; }
-        } } }
-        VerticalLayout { alignment: center; Pill { label: "−"; tip: "Zoom out"; clicked => { root.zoom-to(root.zoom-down(root.zoom), stage.width / 2, stage.height / 2); } } }
-        VerticalLayout { alignment: center; Text { text: round(root.zoom * 100) + "%"; color: root.zoom > 1 ? Theme.text : Theme.muted; font-size: 12px; font-weight: 700; horizontal-alignment: center; width: 40px; } }
-        VerticalLayout { alignment: center; Pill { label: "+"; tip: "Zoom in, to mark a small part. You can also hold Ctrl and scroll over the screenshot"; clicked => { root.zoom-to(root.zoom-up(root.zoom), stage.width / 2, stage.height / 2); } } }
-        if root.zoom > 1: VerticalLayout { alignment: center; Pill { label: "Fit"; tip: "Show the whole screenshot again"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; } } }
-        VerticalLayout { alignment: center; Text { text: root.zoom > 1 ? "Scroll, or drag with the right mouse button, to move around." : "Hold Ctrl and scroll to zoom in."; color: Theme.muted; font-size: 11px; } }
+    function finish-outline() { if (root.count >= 3) { root.act("scene:poly:" + root.poly); } root.drop-outline(); }
+    function use(t: string) {
+        root.tool = t;
+        root.drop-outline();
+        if (root.tune) { root.tune = false; root.zoom = root.zoom-was; root.pan-x = root.pan-was-x; root.pan-y = root.pan-was-y; }
     }
-    hint := Text {
-            x: 0;
-            y: 40px;
-            width: root.width;
-            text: (root.tune && HudLook.has-sel ? "Drag a corner to move it. Click a small dot on an edge to add a corner there. Right-click a corner to take it away. Click Fine-Tune again when you're done."
-                : root.tool == "corners" ? (root.count == 0 ? "Click each corner of the part, going round it. It can be any shape, round one part or several."
-                    : root.count < 3 ? "Keep going round it: click the next corner."
-                    : "Click the first corner again (or press Enter) to finish. Esc starts over.")
-                : HudLook.frames.length == 0 ? "Drag a box round a part of your HUD, like the minimap, health or ammo. It wraps round what's inside."
-                : HudLook.has-sel ? "Drag the frame to move it, or its white corner to resize it. Click its × to take it away (the Delete key does too). Arrow keys nudge it (Shift for 10). Esc puts it down."
-                : "Click a frame to change it, or drag a box round another part of your HUD. Where frames overlap, click again for the one under it.");
-            color: Theme.accent.mix(Theme.text, 0.5);
-            font-size: 12px;
-            font-weight: 600;
-            wrap: word-wrap;
-    }
-    stage := Rectangle {
-        y: root.top;
-        width: root.stage-w;
-        height: self.width * HudLook.ratio;
-        x: (parent.width - self.width) / 2;
-        border-radius: 10px;
-        clip: true;
-        background: #000000;
-        // (the screenshot and all that's on it: bigger than the stage when zoomed in, and moved about under it)
-        canvas := Rectangle {
-            x: clamp(root.pan-x, stage.width - self.width, 0px);
-            y: clamp(root.pan-y, stage.height - self.height, 0px);
-            width: stage.width * root.zoom;
-            height: stage.height * root.zoom;
-            Image { width: parent.width; height: parent.height; source: HudLook.shot; image-fit: fill; }
-            // (the frames as drawn here, until the real page's picture is in: then that, in their real styles and
-            // animations, made at the screenshot's own size, so zooming in shows them as they'll be on stream)
-            for f in HudLook.frames: HudFrame {
-                x: parent.width * (f.x - f.px);
-                y: parent.height * (f.y - f.py);
-                width: parent.width * (f.w + 2 * f.px);
-                height: parent.height * (f.h + 2 * f.py);
-                hidden: BLive.live && BLive.shot-of == "hud";
-                style: f.style;
-                label: f.label;
-                pulse: f.pulse;
-                d: f.d;
-                di: f.di;
-                db: f.db;
-                vw: f.vw;
-                vh: f.vh;
-            }
-            BotLiveSpot { which: "hud"; x: 0; y: 0; width: parent.width; height: parent.height; }
-            // (the picked one, while it isn't being moved: its box outlined, its corner to size it by)
-            for f in HudLook.frames: Rectangle {
-                x: parent.width * f.x;
-                y: parent.height * f.y;
-                width: parent.width * f.w;
-                height: parent.height * f.h;
-                if f.picked && !root.busy: Rectangle {
-                    border-width: 1px;
-                    border-color: #ffffffc0;
-                    Rectangle { x: parent.width - 6px; y: parent.height - 6px; width: 12px; height: 12px; border-radius: 2px; background: #ffffff; border-width: 1px; border-color: #00000080; }
-                }
-            }
-            // (the box being drawn, moved or sized)
-            if root.busy: Rectangle {
-                x: root.gx;
-                y: root.gy;
-                width: root.gw;
-                height: root.gh;
-                border-width: 2px;
-                border-color: #ffffff;
-                background: #ffffff22;
-            }
-            // (an outline being clicked out: its lines so far, closed once it has three corners, and a mark on each)
-            if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: 1000; viewbox-height: 1000 * HudLook.ratio; commands: root.path-d + (root.count >= 3 ? " Z" : ""); stroke: #ffffff; stroke-width: 2px; fill: #ffffff26; }
-            if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: 1000; viewbox-height: 1000 * HudLook.ratio; commands: root.marks-d; fill: #ffffff; stroke: #000000a0; stroke-width: 1px; }
-            // (the keys, once the screenshot's been clicked)
-            keys := FocusScope {
-                key-pressed(e) => {
-                    if (root.count > 0) {
-                        if (e.text == Key.Return) { root.finish-outline(); }
-                        if (e.text == Key.Escape) { root.drop-outline(); }
-                        return accept;
-                    }
-                    if (!HudLook.has-sel) { return reject; }
-                    if (e.text == Key.LeftArrow) { root.act("hudn:left" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                    if (e.text == Key.RightArrow) { root.act("hudn:right" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                    if (e.text == Key.UpArrow) { root.act("hudn:up" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                    if (e.text == Key.DownArrow) { root.act("hudn:down" + (e.modifiers.shift ? ":10" : "")); return accept; }
-                    if (e.text == Key.Delete || e.text == Key.Backspace) { root.act("hud:del"); return accept; }
-                    if (e.text == Key.Escape) { root.act("hud:none"); return accept; }
-                    reject
-                }
-            }
-            ta := TouchArea {
-                mouse-cursor: root.mode == "pan" ? MouseCursor.grabbing : root.tool == "corners" ? MouseCursor.crosshair : root.mode == "move" ? MouseCursor.move : root.mode == "size" || root.over-corner ? MouseCursor.nwse-resize : root.over-sel ? MouseCursor.move : MouseCursor.crosshair;
-                pointer-event(e) => {
-                    // (clicking out an outline: a corner each click; the first one clicked again finishes it)
-                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool == "corners" && root.mode != "pan" {
-                        keys.focus();
-                        if root.count >= 3 && abs(self.mouse-x - self.width * root.ffx) < 10px && abs(self.mouse-y - self.height * root.ffy) < 10px {
-                            root.finish-outline();
-                        } else {
-                            root.ox = self.mouse-x / self.width * 1000;
-                            root.oy = self.mouse-y / self.width * 1000;
-                            root.om = 4px / self.width * 1000;
-                            if root.count == 0 { root.ffx = self.mouse-x / self.width; root.ffy = self.mouse-y / self.height; }
-                            root.path-d = root.path-d + (root.count == 0 ? "M " : " L ") + root.ox + " " + root.oy;
-                            root.marks-d = root.marks-d + " M " + (root.ox - root.om) + " " + (root.oy - root.om) + " h " + (2 * root.om) + " v " + (2 * root.om) + " h " + (-2 * root.om) + " Z";
-                            root.poly = root.poly + (root.count == 0 ? "" : ";") + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height);
-                            root.count += 1;
-                        }
-                    }
-                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool != "corners" && root.mode != "pan" {
-                        keys.focus();
-                        root.sx = self.mouse-x;
-                        root.sy = self.mouse-y;
-                        root.mode = root.over-corner ? "size" : root.over-sel ? "move" : "draw";
-                    }
-                    // (zoomed in: the right or the middle button drags the screenshot about)
-                    if e.kind == PointerEventKind.down && (e.button == PointerEventButton.right || e.button == PointerEventButton.middle) && root.mode == "" && root.zoom > 1 {
-                        root.mode = "pan";
-                        root.sx = canvas.x + self.mouse-x;
-                        root.sy = canvas.y + self.mouse-y;
-                        root.pan0-x = canvas.x;
-                        root.pan0-y = canvas.y;
-                    }
-                    if e.kind == PointerEventKind.move && root.mode == "pan" {
-                        root.pan-x = clamp(root.pan0-x + canvas.x + self.mouse-x - root.sx, stage.width - canvas.width, 0px);
-                        root.pan-y = clamp(root.pan0-y + canvas.y + self.mouse-y - root.sy, stage.height - canvas.height, 0px);
-                    }
-                    if e.kind == PointerEventKind.up && root.mode == "pan" {
-                        if e.button != PointerEventButton.left { root.mode = ""; }
-                    } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.busy {
-                        // (a click, not a drag: the frame under it picked)
-                        if abs(self.mouse-x - root.sx) < 5px && abs(self.mouse-y - root.sy) < 5px {
-                            root.act("hud:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
-                        } else if root.mode == "draw" {
-                            root.act("hud:add:" + (root.sx / self.width) + "," + (root.sy / self.height) + "," + (clamp(self.mouse-x, 0px, self.width) / self.width) + "," + (clamp(self.mouse-y, 0px, self.height) / self.height));
-                        } else {
-                            root.act("hud:set:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width) + "," + (root.gh / self.height));
-                        }
-                        root.mode = "";
-                    }
-                }
-                // (Ctrl and the wheel zoom in on where the pointer is; zoomed in, the wheel moves the screenshot (Shift:
-                // sideways), and the page scrolls again once it's at its edge)
-                scroll-event(e) => {
-                    if (e.modifiers.control) {
-                        if (e.delta-y == 0) { return reject; }
-                        root.zoom-to(root.zoom * (e.delta-y > 0 ? 1.25 : 0.8), canvas.x + self.mouse-x, canvas.y + self.mouse-y);
-                        return accept;
-                    }
-                    if (root.zoom <= 1 || root.mode != "") { return reject; }
-                    root.pan0-x = canvas.x;
-                    root.pan0-y = canvas.y;
-                    root.pan-x = clamp(canvas.x + (e.modifiers.shift && e.delta-x == 0 ? e.delta-y : e.delta-x), stage.width - canvas.width, 0px);
-                    root.pan-y = clamp(canvas.y + (e.modifiers.shift && e.delta-x == 0 ? 0px : e.delta-y), stage.height - canvas.height, 0px);
-                    if (canvas.x == root.pan0-x && canvas.y == root.pan0-y) { return reject; }
-                    accept
-                }
-            }
-            // (fine-tuning: an edge's middle, to add a corner there; each corner, to drag or (right-click) take away)
-            if root.tune && HudLook.has-sel: Rectangle {
-                width: parent.width;
-                height: parent.height;
-                for p[i] in HudLook.sel-pts: Rectangle {
-                    property <HudPt> n: HudLook.sel-pts[mod(i + 1, HudLook.sel-pts.length)];
-                    x: parent.width * (p.x + self.n.x) / 2 - 4px;
-                    y: parent.height * (p.y + self.n.y) / 2 - 4px;
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    background: mta.has-hover ? #ffffff : #ffffff90;
-                    border-width: 1px;
-                    border-color: #000000a0;
-                    mta := TouchArea { mouse-cursor: MouseCursor.copy; clicked => { root.act("hud:ptadd:" + i); } }
-                }
-                for p[i] in HudLook.sel-pts: Rectangle {
-                    x: (root.drag == i ? root.drag-x : parent.width * p.x) - 7px;
-                    y: (root.drag == i ? root.drag-y : parent.height * p.y) - 7px;
-                    width: 14px;
-                    height: 14px;
-                    border-radius: 3px;
-                    background: root.drag == i || hta.has-hover ? Theme.accent : #ffffff;
-                    border-width: 2px;
-                    border-color: #000000c0;
-                    hta := TouchArea {
-                        mouse-cursor: MouseCursor.move;
-                        pointer-event(e) => {
-                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.act("hud:ptdel:" + i); }
-                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-x = canvas.width * p.x; root.drag-y = canvas.height * p.y; root.drag = i; }
-                            if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.drag == i {
-                                root.act("hud:pt:" + i + ":" + (clamp(root.drag-x, 0px, canvas.width) / canvas.width) + "," + (clamp(root.drag-y, 0px, canvas.height) / canvas.height));
-                                root.drag = -1;
-                            }
-                        }
-                        moved => {
-                            if root.drag == i {
-                                root.drag-x = parent.x + self.mouse-x;
-                                root.drag-y = parent.y + self.mouse-y;
-                            }
-                        }
-                    }
-                }
-            }
-            // (the picked frame's ×, just off its top right corner (kept on the screenshot): takes it away)
-            if HudLook.has-sel && !root.busy && !root.tune && root.tool == "box": Rectangle {
-                x: clamp(root.bx + root.bw + 2px, 0px, canvas.width - self.width);
-                y: clamp(root.by - self.height - 2px, 0px, canvas.height - self.height);
-                width: 22px;
-                height: 22px;
-                border-radius: 11px;
-                background: xta.has-hover ? #e5484d : #101018e6;
-                border-width: 1px;
-                border-color: #ffffffc0;
-                Text { text: "×"; color: #ffffff; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-                xta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("hud:del"); } }
-            }
-        }
-    }
-}
-
-/// The Scene Creator's stage (WIP): the scene, 16 by 9, with each thing in it where it'll be on stream. Click one
-/// to pick it, drag it to move it (it snaps to the scene's edges and middle), drag its white corner to size it
-/// (it keeps its shape). Under the boxes is the real scene, as its page draws it, when that's come
-component SceneEditor inherits Rectangle {
-    callback act(string);
-    property <length> stage-w: min(self.width, min(560px, max(240px, Win.h - 470px)) * 16 / 9);
-    property <length> top: hint.preferred-height + 8px;
-    height: self.stage-w * 9 / 16 + self.top;
-    // (what the pointer's doing with the picked one: "" nothing, "move" or "size"; where it went down, and
-    // whether it went down on the one already picked)
+    // (what the pointer's doing: "" nothing, "move", "size", "draw" (a frame's box) or "pan"; where it went down,
+    // and whether it went down on the one already picked)
     property <string> mode;
     property <length> sx;
     property <length> sy;
     property <bool> was-sel;
     property <bool> live: BLive.live && BLive.shot-of == "scene";
-    // (the picked one's box on the stage)
-    property <length> bx: stage.width * SceneLook.sel-x;
-    property <length> by: stage.height * SceneLook.sel-y;
-    property <length> bw: stage.width * SceneLook.sel-w;
-    property <length> bh: stage.height * SceneLook.sel-h;
+    // (the picked one's box, on the canvas)
+    property <length> bx: canvas.width * SceneLook.sel-x;
+    property <length> by: canvas.height * SceneLook.sel-y;
+    property <length> bw: canvas.width * SceneLook.sel-w;
+    property <length> bh: canvas.height * SceneLook.sel-h;
     property <bool> over-corner: SceneLook.has-sel && ta.has-hover && abs(ta.mouse-x - (root.bx + root.bw)) < 10px && abs(ta.mouse-y - (root.by + root.bh)) < 10px;
     property <bool> over-sel: SceneLook.has-sel && ta.has-hover && ta.mouse-x >= root.bx && ta.mouse-x <= root.bx + root.bw && ta.mouse-y >= root.by && ta.mouse-y <= root.by + root.bh;
-    property <bool> busy: root.mode != "" && (abs(ta.mouse-x - root.sx) >= 4px || abs(ta.mouse-y - root.sy) >= 4px);
+    // (moved far enough from where it went down to be a drag, not a click)
+    property <bool> busy: (root.mode == "move" || root.mode == "size" || root.mode == "draw") && (abs(ta.mouse-x - root.sx) >= 4px || abs(ta.mouse-y - root.sy) >= 4px);
     // (near an edge of the scene or its middle: right on it)
     pure function snap(v: length, size: length, room: length) -> length {
         abs(v) < 6px ? 0px : abs(v + size - room) < 6px ? room - size : abs(v + size / 2 - room / 2) < 6px ? (room - size) / 2 : v
     }
-    // (where it'd be let go: moved with the pointer, or sized by its corner, keeping its shape)
-    property <length> gw: root.busy && root.mode == "size" ? max(16px, max(ta.mouse-x - root.bx, (ta.mouse-y - root.by) * root.bw / max(1px, root.bh))) : root.bw;
-    property <length> gh: root.gw * root.bh / max(1px, root.bw);
-    property <length> gx: root.busy && root.mode == "move" ? root.snap(root.bx + ta.mouse-x - root.sx, root.bw, stage.width) : root.bx;
-    property <length> gy: root.busy && root.mode == "move" ? root.snap(root.by + ta.mouse-y - root.sy, root.bh, stage.height) : root.by;
-    // (the page's rows made anew put a new stage here: the keys are still for it while something's picked)
+    // (where it'd be let go: a box being drawn from where it started; moved with the pointer; or sized by its
+    // corner, keeping its shape (a frame: any shape))
+    property <length> gw: root.busy && root.mode == "draw" ? abs(clamp(ta.mouse-x, 0px, canvas.width) - root.sx)
+        : root.busy && root.mode == "size" ? (SceneLook.sel-frame ? clamp(ta.mouse-x - root.bx, 6px, canvas.width - root.bx) : max(16px, max(ta.mouse-x - root.bx, (ta.mouse-y - root.by) * root.bw / max(1px, root.bh)))) : root.bw;
+    property <length> gh: root.busy && root.mode == "draw" ? abs(clamp(ta.mouse-y, 0px, canvas.height) - root.sy)
+        : root.busy && root.mode == "size" && SceneLook.sel-frame ? clamp(ta.mouse-y - root.by, 6px, canvas.height - root.by)
+        : root.busy && root.mode == "size" ? root.gw * root.bh / max(1px, root.bw) : root.bh;
+    property <length> gx: root.busy && root.mode == "draw" ? max(0px, min(root.sx, ta.mouse-x)) : root.busy && root.mode == "move" ? root.snap(root.bx + ta.mouse-x - root.sx, root.bw, canvas.width) : root.bx;
+    property <length> gy: root.busy && root.mode == "draw" ? max(0px, min(root.sy, ta.mouse-y)) : root.busy && root.mode == "move" ? root.snap(root.by + ta.mouse-y - root.sy, root.bh, canvas.height) : root.by;
+    // (the page's rows made anew put a new editor here: the keys are still for it while something's picked)
     init => { if (SceneLook.has-sel) { keys.focus(); } }
-    hint := Text {
-        x: 0;
-        y: 0;
-        width: root.width;
-        text: SceneLook.items.length == 0 ? "Your scene is empty. Add a picture, a widget or your own words below, and it shows here."
-            : SceneLook.has-sel ? "Drag it to move it, or its white corner to make it bigger or smaller. Arrow keys nudge it (Shift for 10). The Delete key takes it away. Esc puts it down."
-            : "Click a picture or a widget to pick it, then drag it where you'd like it. Where two overlap, click again for the one under it.";
-        color: Theme.accent.mix(Theme.text, 0.5);
-        font-size: 12px;
-        font-weight: 600;
-        wrap: word-wrap;
-    }
-    stage := Rectangle {
-        y: root.top;
-        width: root.stage-w;
-        height: self.width * 9 / 16;
-        x: (parent.width - self.width) / 2;
-        border-radius: 10px;
-        clip: true;
-        background: #101018;
-        Checker { x: 0; y: 0; width: parent.width; height: parent.height; }
-        // (the real scene, as its page draws it)
-        BotLiveSpot { which: "scene"; width: parent.width; height: parent.height; }
-        // (until that's come, and for the one being dragged: each picture, and each widget as a named box)
-        for it in SceneLook.items: Rectangle {
-            property <bool> drag: it.picked && root.busy;
-            visible: !root.live || self.drag;
-            x: self.drag ? root.gx : parent.width * it.x;
-            y: self.drag ? root.gy : parent.height * it.y;
-            width: self.drag ? root.gw : parent.width * it.w;
-            height: self.drag ? root.gh : parent.height * it.h;
-            background: it.has-pic ? transparent : Theme.accent.with-alpha(root.live ? 0.35 : 0.16);
-            opacity: it.op;
-            if it.has-pic: Image { width: parent.width; height: parent.height; source: it.pic; image-fit: fill; opacity: root.live ? 0.7 : 1; }
-            if !it.has-pic: Text { width: parent.width; height: parent.height; text: it.name; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    VerticalLayout {
+        spacing: 8px;
+        // (the tools: add things, how a press on the stage marks a HUD part, and the zoom. As wide as they are, cut off
+        // at the editor's edge, so a small window doesn't push the column beside it off the page)
+        Rectangle {
+          height: 34px;
+          clip: true;
+          tbar := HorizontalLayout {
+            x: 0;
+            width: self.preferred-width;
+            spacing: 6px;
+            alignment: start;
+            VerticalLayout { alignment: center; Pill { label: "Wide"; on: !SceneLook.tall; tip: "Work on your wide scene (16:9), for a normal stream. Its address is /scene"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; root.act("scene:tall:false"); } } }
+            VerticalLayout { alignment: center; Pill { label: "Tall"; on: SceneLook.tall; tip: "Work on your tall scene (9:16), for a phone-shaped stream like TikTok or YouTube Shorts. It's a scene of its own, with its own address: /scene?tall=1"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; root.act("scene:tall:true"); } } }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout { alignment: center; Pill { label: "Undo"; opacity: SceneLook.can-undo ? 1 : 0.45; tip: "Undo your last change to the scene (Ctrl+Z)"; clicked => { root.act("scene:undo"); } } }
+            VerticalLayout { alignment: center; Pill { label: "Redo"; opacity: SceneLook.can-redo ? 1 : 0.45; tip: "Do what you undid again (Ctrl+Y)"; clicked => { root.act("scene:redo"); } } }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout { alignment: center; Pill { label: "+ Picture"; tip: "Add a picture from your PC: a PNG, JPG, GIF or WebP. A background, a frame, your logo"; clicked => { root.act("scene:addimg"); } } }
+            VerticalLayout { alignment: center; Pill { label: "+ Words"; tip: "Add a line of your own words, like a title or Be Right Back"; clicked => { root.act("scene:addtext"); } } }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout { alignment: center; Pill { label: "Pick and Move"; on: root.tool == "pick"; tip: "Click something to pick it, then drag it or its white corner"; clicked => { root.use("pick"); } } }
+            VerticalLayout { alignment: center; Pill { label: "Frame a HUD Part"; on: root.tool == "box"; tip: "Drag a box around a part of your game's HUD, like the minimap. The frame wraps around what's inside it"; clicked => { root.use("box"); } } }
+            VerticalLayout { alignment: center; Pill { label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click around a part's corners yourself, for an odd shape or one frame around several parts"; clicked => { root.use("corners"); } } }
+            if root.tool == "corners" && root.count >= 3: VerticalLayout { alignment: center; Pill { label: "Finish"; clicked => { root.finish-outline(); } } }
+            if SceneLook.sel-frame: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one, right-click a corner to take it away"; clicked => {
+                root.tune = !root.tune;
+                root.tool = "pick";
+                root.drop-outline();
+                if (root.tune) { root.zoom-was = root.zoom; root.pan-was-x = canvas.x; root.pan-was-y = canvas.y; root.zoom-sel(); }
+                else { root.zoom = root.zoom-was; root.pan-x = root.pan-was-x; root.pan-y = root.pan-was-y; }
+            } } }
+            Rectangle { width: 1px; background: Theme.line; }
+            VerticalLayout { alignment: center; Pill { label: "−"; tip: "Zoom out"; clicked => { root.zoom-to(root.zoom-down(root.zoom), stage.width / 2, stage.height / 2); } } }
+            VerticalLayout { alignment: center; Text { text: round(root.zoom * 100) + "%"; color: root.zoom > 1 ? Theme.text : Theme.muted; font-size: 12px; font-weight: 700; horizontal-alignment: center; width: 40px; } }
+            VerticalLayout { alignment: center; Pill { label: "+"; tip: "Zoom in. You can also hold Ctrl and scroll over the scene"; clicked => { root.zoom-to(root.zoom-up(root.zoom), stage.width / 2, stage.height / 2); } } }
+            if root.zoom > 1: VerticalLayout { alignment: center; Pill { label: "Fit"; tip: "Show the whole scene again"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; } } }
+          }
         }
-        // (each one's edge, so a widget that's showing nothing now can still be found: the picked one's brighter,
-        // with its name; a widget's name always)
-        for it in SceneLook.items: Rectangle {
-            x: it.picked ? root.gx : parent.width * it.x;
-            y: it.picked ? root.gy : parent.height * it.y;
-            width: it.picked ? root.gw : parent.width * it.w;
-            height: it.picked ? root.gh : parent.height * it.h;
-            border-width: it.picked ? 2px : 1px;
-            border-color: it.picked ? Theme.accent : #ffffff38;
-            if (it.widget || it.picked) && it.name != "": Rectangle {
-                x: 0;
-                y: 0;
-                width: min(parent.width, tag.preferred-width + 10px);
-                height: 16px;
-                background: it.picked ? Theme.accent : #101018c8;
-                tag := Text { x: 5px; width: parent.width - 10px; height: parent.height; text: it.name; color: it.picked ? Theme.bg : #ffffffd0; font-size: 10px; font-weight: 700; vertical-alignment: center; overflow: elide; }
-            }
+        // (what can be done now)
+        Text {
+            text: (root.tune && SceneLook.sel-frame ? "Drag a corner to move it. Click a small dot on an edge to add a corner there. Right-click a corner to take it away. Click Fine-Tune again when you're done."
+                : root.tool == "corners" ? (root.count == 0 ? "Click each corner of the part, going around it. It can be any shape, around one part or several."
+                    : root.count < 3 ? "Keep going around it: click the next corner." : "Click the first corner again (or press Enter) to finish. Esc starts over.")
+                : root.tool == "box" ? (SceneLook.has-guide ? "Drag a box around a part of your game's HUD, like the minimap, health or ammo. The frame wraps around what's inside."
+                    : "Drag a box where a frame should go. With a screenshot of your game under your scene (on the right), the frame wraps around the part you drag it round.")
+                : SceneLook.items.length == 0 ? "Your scene is empty. Add a picture or words with the buttons above, a widget from the right, or frame your game's HUD."
+                : SceneLook.has-sel ? "Drag it to move it, or its white corner to size it. Arrow keys nudge it (Shift for 10). Delete takes it away. Esc puts it down."
+                : "Click something to pick it, here or in the list. Where two overlap, click again for the one under it.")
+                + (root.zoom > 1 ? " Scroll, or drag with the right mouse button, to move around." : "");
+            color: Theme.accent.mix(Theme.text, 0.5);
+            font-size: 12px;
+            font-weight: 600;
+            wrap: word-wrap;
         }
-        // (moved onto the scene's middle: a line to show it)
-        if root.busy && root.mode == "move" && abs(root.gx + root.gw / 2 - stage.width / 2) < 0.5px: Rectangle { x: stage.width / 2; y: 0; width: 1px; height: stage.height; background: Theme.accent; }
-        if root.busy && root.mode == "move" && abs(root.gy + root.gh / 2 - stage.height / 2) < 0.5px: Rectangle { x: 0; y: stage.height / 2; width: stage.width; height: 1px; background: Theme.accent; }
-        // (the keys, once the scene's been clicked)
-        keys := FocusScope {
-            key-pressed(e) => {
-                if (!SceneLook.has-sel) { return reject; }
-                if (e.text == Key.LeftArrow) { root.act("scene:nudge:" + (e.modifiers.shift ? "-10" : "-1") + ",0"); return accept; }
-                if (e.text == Key.RightArrow) { root.act("scene:nudge:" + (e.modifiers.shift ? "10" : "1") + ",0"); return accept; }
-                if (e.text == Key.UpArrow) { root.act("scene:nudge:0," + (e.modifiers.shift ? "-10" : "-1")); return accept; }
-                if (e.text == Key.DownArrow) { root.act("scene:nudge:0," + (e.modifiers.shift ? "10" : "1")); return accept; }
-                if (e.text == Key.Delete || e.text == Key.Backspace) { root.act("scene:del"); return accept; }
-                if (e.text == Key.Escape) { root.act("scene:none"); return accept; }
-                reject
-            }
-        }
-        ta := TouchArea {
-            mouse-cursor: root.mode == "size" || root.over-corner ? MouseCursor.nwse-resize : root.mode == "move" || root.over-sel ? MouseCursor.move : MouseCursor.default;
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    keys.focus();
-                    root.sx = self.mouse-x;
-                    root.sy = self.mouse-y;
-                    root.was-sel = root.over-sel || root.over-corner;
-                    // (pressed on one that isn't picked: picked now, so it can be dragged in the same go)
-                    if !root.was-sel { root.act("scene:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height)); }
-                    root.mode = root.over-corner ? "size" : root.over-sel ? "move" : "";
-                }
-                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
-                    if root.busy {
-                        root.act("scene:set:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width));
-                    } else if root.was-sel && root.mode == "move" {
-                        // (a click on the picked one, not a drag: the one under it)
-                        root.act("scene:under:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
-                    } else if !root.was-sel {
-                        // (picked, or put down, when it was pressed: the rest of the page shown for it now)
-                        root.act("scene:shown");
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+            // (what's in the scene, the one on top first: click one to pick it. In a small window, left out: the stage
+            // and the column beside it pick things too)
+            if Win.w >= 1250px: Rectangle {
+                width: 176px;
+                background: Theme.panel;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text { text: "In Your Scene"; color: Theme.muted; font-size: 11px; font-weight: 700; }
+                    if SceneLook.items.length == 0: Text { text: "Nothing yet."; color: Theme.muted; font-size: 11px; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for j in SceneLook.items.length: row := Rectangle {
+                                property <int> i: SceneLook.items.length - 1 - j;
+                                property <SceneRect> it: SceneLook.items[self.i];
+                                height: 28px;
+                                border-radius: 7px;
+                                background: self.it.picked ? Theme.accent.with-alpha(0.22) : rta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 6px;
+                                    Text {
+                                        width: 16px;
+                                        text: row.it.frame ? "⬚" : row.it.kind == "text" ? "T" : row.it.kind == "img" ? "▣" : "◫";
+                                        color: row.it.picked ? Theme.accent : Theme.muted;
+                                        font-size: 12px;
+                                        font-weight: 800;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    Text { text: row.it.name; color: row.it.picked ? Theme.text : Theme.text.with-alpha(0.8); font-size: 12px; font-weight: row.it.picked ? 700 : 500; vertical-alignment: center; overflow: elide; }
+                                }
+                                rta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("scene:sel:" + row.i); keys.focus(); } }
+                            }
+                        }
                     }
-                    root.mode = "";
                 }
             }
-        }
-        // (the picked one's corner, to size it by)
-        if SceneLook.has-sel: Rectangle {
-            x: root.gx + root.gw - 6px;
-            y: root.gy + root.gh - 6px;
-            width: 12px;
-            height: 12px;
-            border-radius: 3px;
-            background: #ffffff;
-            border-width: 1px;
-            border-color: #000000a0;
-        }
-        // (and its ×, just inside its top right corner: takes it away)
-        if SceneLook.has-sel && !root.busy: Rectangle {
-            x: clamp(root.bx + root.bw - self.width - 3px, 0px, stage.width - self.width);
-            y: clamp(root.by + 3px, 0px, stage.height - self.height);
-            width: 22px;
-            height: 22px;
-            border-radius: 11px;
-            background: sxta.has-hover ? #e5484d : #101018e6;
-            border-width: 1px;
-            border-color: #ffffffc0;
-            Text { text: "×"; color: #ffffff; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-            sxta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("scene:del"); } }
+            area := Rectangle {
+                horizontal-stretch: 1;
+                stage := Rectangle {
+                    width: SceneLook.tall ? min(area.width, area.height * 9 / 16) : min(area.width, area.height * 16 / 9);
+                    height: SceneLook.tall ? self.width * 16 / 9 : self.width * 9 / 16;
+                    x: (area.width - self.width) / 2;
+                    y: 0;
+                    border-radius: 10px;
+                    clip: true;
+                    background: #101018;
+                    // (the scene and all that's on it: bigger than the stage when zoomed in, and moved about under it)
+                    canvas := Rectangle {
+                        x: clamp(root.pan-x, stage.width - self.width, 0px);
+                        y: clamp(root.pan-y, stage.height - self.height, 0px);
+                        width: stage.width * root.zoom;
+                        height: stage.height * root.zoom;
+                        Checker { x: 0; y: 0; width: parent.width; height: parent.height; }
+                        if SceneLook.has-guide && SceneLook.guide-show: Image { width: parent.width; height: parent.height; source: SceneLook.guide; image-fit: fill; }
+                        // (the real scene, as its page draws it)
+                        BotLiveSpot { which: "scene"; x: 0; y: 0; width: parent.width; height: parent.height; }
+                        // (until that's come, and for the one being dragged: each picture, each widget as a named box)
+                        for it in SceneLook.items: Rectangle {
+                            property <bool> drag: it.picked && root.busy && root.mode != "draw";
+                            visible: !it.frame && (!root.live || self.drag);
+                            x: self.drag ? root.gx : parent.width * it.x;
+                            y: self.drag ? root.gy : parent.height * it.y;
+                            width: self.drag ? root.gw : parent.width * it.w;
+                            height: self.drag ? root.gh : parent.height * it.h;
+                            background: it.has-pic || it.kind == "text" ? transparent : Theme.accent.with-alpha(root.live ? 0.35 : 0.16);
+                            opacity: it.op;
+                            if it.has-pic: Image { width: parent.width; height: parent.height; source: it.pic; image-fit: fill; opacity: root.live ? 0.7 : 1; }
+                            if !it.has-pic: Text { width: parent.width; height: parent.height; text: it.name; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+                        }
+                        // (each frame in its style, till the real page's picture is in)
+                        for it in SceneLook.items: HudFrame {
+                            property <bool> drag: it.picked && root.busy && root.mode != "draw";
+                            visible: it.frame;
+                            x: (self.drag ? root.gx : parent.width * it.x) - parent.width * it.px;
+                            y: (self.drag ? root.gy : parent.height * it.y) - parent.height * it.py;
+                            width: (self.drag ? root.gw : parent.width * it.w) + 2 * parent.width * it.px;
+                            height: (self.drag ? root.gh : parent.height * it.h) + 2 * parent.height * it.py;
+                            hidden: root.live && !self.drag;
+                            style: it.style;
+                            label: it.label;
+                            pulse: it.pulse;
+                            d: it.d;
+                            di: it.di;
+                            db: it.db;
+                            vw: it.vw;
+                            vh: it.vh;
+                        }
+                        // (each one's edge, so a widget that's showing nothing now can still be found: the picked one's
+                        // brighter, with its name; a widget's name always)
+                        for it in SceneLook.items: Rectangle {
+                            x: it.picked ? root.gx : parent.width * it.x;
+                            y: it.picked ? root.gy : parent.height * it.y;
+                            width: it.picked ? root.gw : parent.width * it.w;
+                            height: it.picked ? root.gh : parent.height * it.h;
+                            visible: it.picked || !it.frame;
+                            border-width: it.picked ? 2px : 1px;
+                            border-color: it.picked ? Theme.accent : #ffffff38;
+                            if (it.widget || it.picked) && it.name != "" && !root.tune: Rectangle {
+                                x: 0;
+                                y: it.frame ? -self.height - 2px : 0px;
+                                width: min(max(parent.width, 90px), tag.preferred-width + 10px);
+                                height: 16px;
+                                background: it.picked ? Theme.accent : #101018c8;
+                                tag := Text { x: 5px; width: parent.width - 10px; height: parent.height; text: it.name; color: it.picked ? Theme.bg : #ffffffd0; font-size: 10px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                            }
+                        }
+                        // (a frame's box being drawn)
+                        if root.busy && root.mode == "draw": Rectangle {
+                            x: root.gx;
+                            y: root.gy;
+                            width: root.gw;
+                            height: root.gh;
+                            border-width: 2px;
+                            border-color: #ffffff;
+                            background: #ffffff22;
+                        }
+                        // (moved onto the scene's middle: a line to show it)
+                        if root.busy && root.mode == "move" && abs(root.gx + root.gw / 2 - canvas.width / 2) < 0.5px: Rectangle { x: canvas.width / 2; y: 0; width: 1px; height: canvas.height; background: Theme.accent; }
+                        if root.busy && root.mode == "move" && abs(root.gy + root.gh / 2 - canvas.height / 2) < 0.5px: Rectangle { x: 0; y: canvas.height / 2; width: canvas.width; height: 1px; background: Theme.accent; }
+                        // (an outline being clicked out: its lines so far, closed once it has three corners, and a mark on each)
+                        if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: 1000; viewbox-height: 562.5; commands: root.path-d + (root.count >= 3 ? " Z" : ""); stroke: #ffffff; stroke-width: 2px; fill: #ffffff22; }
+                        if root.count > 0: Path { width: parent.width; height: parent.height; viewbox-width: 1000; viewbox-height: 562.5; commands: root.marks-d; fill: #ffffff; stroke: #000000a0; stroke-width: 1px; }
+                        // (the keys, once the scene's been clicked)
+                        keys := FocusScope {
+                            key-pressed(e) => {
+                                if (root.count > 0) {
+                                    if (e.text == Key.Return) { root.finish-outline(); }
+                                    if (e.text == Key.Escape) { root.drop-outline(); }
+                                    return accept;
+                                }
+                                if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { root.act(e.modifiers.shift ? "scene:redo" : "scene:undo"); return accept; }
+                                if (e.modifiers.control && (e.text == "y" || e.text == "Y")) { root.act("scene:redo"); return accept; }
+                                if (!SceneLook.has-sel) { return reject; }
+                                if (e.modifiers.control && (e.text == "d" || e.text == "D")) { root.act("scene:dup"); return accept; }
+                                if (e.text == Key.LeftArrow) { root.act("scene:nudge:" + (e.modifiers.shift ? "-10" : "-1") + ",0"); return accept; }
+                                if (e.text == Key.RightArrow) { root.act("scene:nudge:" + (e.modifiers.shift ? "10" : "1") + ",0"); return accept; }
+                                if (e.text == Key.UpArrow) { root.act("scene:nudge:0," + (e.modifiers.shift ? "-10" : "-1")); return accept; }
+                                if (e.text == Key.DownArrow) { root.act("scene:nudge:0," + (e.modifiers.shift ? "10" : "1")); return accept; }
+                                if (e.text == Key.Delete || e.text == Key.Backspace) { root.act("scene:del"); return accept; }
+                                if (e.text == Key.Escape) { root.act("scene:none"); return accept; }
+                                reject
+                            }
+                        }
+                        ta := TouchArea {
+                            mouse-cursor: root.mode == "pan" ? MouseCursor.grabbing : root.tool == "corners" ? MouseCursor.crosshair : root.mode == "size" || root.over-corner ? MouseCursor.nwse-resize
+                                : root.mode == "move" || root.over-sel ? MouseCursor.move : root.tool == "box" ? MouseCursor.crosshair : MouseCursor.default;
+                            pointer-event(e) => {
+                                // (clicking out an outline: a corner each click; the first one clicked again finishes it)
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool == "corners" && root.mode != "pan" {
+                                    keys.focus();
+                                    if root.count >= 3 && abs(self.mouse-x - self.width * root.ffx) < 10px && abs(self.mouse-y - self.height * root.ffy) < 10px {
+                                        root.finish-outline();
+                                    } else {
+                                        root.ox = self.mouse-x / self.width * 1000;
+                                        root.oy = self.mouse-y / self.width * 1000;
+                                        root.om = 4px / self.width * 1000;
+                                        if root.count == 0 { root.ffx = self.mouse-x / self.width; root.ffy = self.mouse-y / self.height; }
+                                        root.path-d = root.path-d + (root.count == 0 ? "M " : " L ") + root.ox + " " + root.oy;
+                                        root.marks-d = root.marks-d + " M " + (root.ox - root.om) + " " + (root.oy - root.om) + " h " + (2 * root.om) + " v " + (2 * root.om) + " h " + (-2 * root.om) + " Z";
+                                        root.poly = root.poly + (root.count == 0 ? "" : ";") + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height);
+                                        root.count += 1;
+                                    }
+                                }
+                                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left && root.tool != "corners" && root.mode != "pan" {
+                                    keys.focus();
+                                    root.sx = self.mouse-x;
+                                    root.sy = self.mouse-y;
+                                    root.was-sel = root.over-sel || root.over-corner;
+                                    // (pressed on one that isn't picked, with Pick and Move: picked now, so it can be dragged in the same go)
+                                    if !root.was-sel && root.tool == "pick" { root.act("scene:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height)); }
+                                    root.mode = root.over-corner ? "size" : root.over-sel || root.tool == "pick" ? "move" : "draw";
+                                }
+                                // (zoomed in: the right or the middle button drags the scene about)
+                                if e.kind == PointerEventKind.down && (e.button == PointerEventButton.right || e.button == PointerEventButton.middle) && root.mode == "" && root.zoom > 1 {
+                                    root.mode = "pan";
+                                    root.sx = canvas.x + self.mouse-x;
+                                    root.sy = canvas.y + self.mouse-y;
+                                    root.pan0-x = canvas.x;
+                                    root.pan0-y = canvas.y;
+                                }
+                                if e.kind == PointerEventKind.move && root.mode == "pan" {
+                                    root.pan-x = clamp(root.pan0-x + canvas.x + self.mouse-x - root.sx, stage.width - canvas.width, 0px);
+                                    root.pan-y = clamp(root.pan0-y + canvas.y + self.mouse-y - root.sy, stage.height - canvas.height, 0px);
+                                }
+                                if e.kind == PointerEventKind.up && root.mode == "pan" {
+                                    if e.button != PointerEventButton.left { root.mode = ""; }
+                                } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.mode != "" {
+                                    if root.busy && root.mode == "draw" {
+                                        root.act("scene:fbox:" + (root.sx / self.width) + "," + (root.sy / self.height) + "," + (clamp(self.mouse-x, 0px, self.width) / self.width) + "," + (clamp(self.mouse-y, 0px, self.height) / self.height));
+                                    } else if root.busy && SceneLook.sel-frame {
+                                        root.act("scene:setbox:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width) + "," + (root.gh / self.height));
+                                    } else if root.busy {
+                                        root.act("scene:set:" + (root.gx / self.width) + "," + (root.gy / self.height) + "," + (root.gw / self.width));
+                                    } else if root.was-sel && root.mode == "move" {
+                                        // (a click on the picked one, not a drag: the one under it)
+                                        root.act("scene:under:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
+                                    } else if root.tool != "pick" {
+                                        // (a click with a frame tool: what's there picked, as Pick and Move would)
+                                        root.act("scene:pick:" + (self.mouse-x / self.width) + "," + (self.mouse-y / self.height));
+                                        root.act("scene:shown");
+                                    } else if !root.was-sel {
+                                        // (picked, or put down, when it was pressed: the rest of the page shown for it now)
+                                        root.act("scene:shown");
+                                    }
+                                    root.mode = "";
+                                }
+                            }
+                            // (Ctrl and the wheel zoom in on where the pointer is; zoomed in, the wheel moves the scene
+                            // (Shift: sideways))
+                            scroll-event(e) => {
+                                if (e.modifiers.control) {
+                                    if (e.delta-y == 0) { return reject; }
+                                    root.zoom-to(root.zoom * (e.delta-y > 0 ? 1.25 : 0.8), canvas.x + self.mouse-x, canvas.y + self.mouse-y);
+                                    return accept;
+                                }
+                                if (root.zoom <= 1 || root.mode != "") { return reject; }
+                                root.pan-x = clamp(canvas.x + (e.modifiers.shift && e.delta-x == 0 ? e.delta-y : e.delta-x), stage.width - canvas.width, 0px);
+                                root.pan-y = clamp(canvas.y + (e.modifiers.shift && e.delta-x == 0 ? 0px : e.delta-y), stage.height - canvas.height, 0px);
+                                accept
+                            }
+                        }
+                        // (fine-tuning: an edge's middle, to add a corner there; each corner, to drag or (right-click) take away)
+                        if root.tune && SceneLook.sel-frame: Rectangle {
+                            width: parent.width;
+                            height: parent.height;
+                            for p[i] in SceneLook.sel-pts: Rectangle {
+                                property <HudPt> n: SceneLook.sel-pts[mod(i + 1, SceneLook.sel-pts.length)];
+                                x: parent.width * (p.x + self.n.x) / 2 - 4px;
+                                y: parent.height * (p.y + self.n.y) / 2 - 4px;
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: mta.has-hover ? #ffffff : #ffffff90;
+                                border-width: 1px;
+                                border-color: #000000a0;
+                                mta := TouchArea { mouse-cursor: MouseCursor.copy; clicked => { root.act("scene:ptadd:" + i); } }
+                            }
+                            for p[i] in SceneLook.sel-pts: Rectangle {
+                                x: (root.drag == i ? root.drag-x : parent.width * p.x) - 7px;
+                                y: (root.drag == i ? root.drag-y : parent.height * p.y) - 7px;
+                                width: 14px;
+                                height: 14px;
+                                border-radius: 3px;
+                                background: root.drag == i || hta.has-hover ? Theme.accent : #ffffff;
+                                border-width: 2px;
+                                border-color: #000000c0;
+                                hta := TouchArea {
+                                    mouse-cursor: MouseCursor.move;
+                                    pointer-event(e) => {
+                                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right { root.act("scene:ptdel:" + i); }
+                                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-x = canvas.width * p.x; root.drag-y = canvas.height * p.y; root.drag = i; }
+                                        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.drag == i {
+                                            root.act("scene:pt:" + i + ":" + (clamp(root.drag-x, 0px, canvas.width) / canvas.width) + "," + (clamp(root.drag-y, 0px, canvas.height) / canvas.height));
+                                            root.drag = -1;
+                                        }
+                                    }
+                                    moved => {
+                                        if root.drag == i {
+                                            root.drag-x = parent.x + self.mouse-x;
+                                            root.drag-y = parent.y + self.mouse-y;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // (the picked one's corner, to size it by)
+                        if SceneLook.has-sel && !root.tune: Rectangle {
+                            x: root.gx + root.gw - 6px;
+                            y: root.gy + root.gh - 6px;
+                            width: 12px;
+                            height: 12px;
+                            border-radius: 3px;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: #000000a0;
+                        }
+                        // (and its ×, just inside its top right corner (outside a frame's): takes it away)
+                        if SceneLook.has-sel && !root.busy && !root.tune: Rectangle {
+                            x: clamp(SceneLook.sel-frame ? root.bx + root.bw + 2px : root.bx + root.bw - self.width - 3px, 0px, canvas.width - self.width);
+                            y: clamp(SceneLook.sel-frame ? root.by - self.height - 2px : root.by + 3px, 0px, canvas.height - self.height);
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: sxta.has-hover ? #e5484d : #101018e6;
+                            border-width: 1px;
+                            border-color: #ffffffc0;
+                            Text { text: "×"; color: #ffffff; font-size: 15px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+                            sxta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("scene:del"); } }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -4879,6 +4878,169 @@ component CamPreview inherits Rectangle {
             overflow: elide;
             width: parent.width - 6px;
             horizontal-alignment: center;
+        }
+    }
+}
+
+/// The Webcam Overlay's editor: the overlay in the middle of the page with room round it, every part listed
+/// beside it (switched on or off there), a part picked by a click and dragged to another side of the camera
+component CamEditor inherits Rectangle {
+    callback act(string);
+    // (a part being dragged: its id, where the pointer is on the stage, and whether it's moved far enough to be a
+    // drag, not a click)
+    property <string> drag-id;
+    property <length> gx;
+    property <length> gy;
+    property <bool> dragging;
+    // (where the part being dragged would go)
+    property <string> dz: root.zone(root.gx, root.gy);
+    // (the camera's box on the stage)
+    property <length> cx: pv.x + pv.width * CamLook.cam-x;
+    property <length> cy: pv.y + pv.height * CamLook.cam-y;
+    property <length> cw: pv.width * CamLook.cam-w;
+    property <length> ch: pv.height * CamLook.cam-h;
+    // (where a part dropped at x, y goes: on a corner of the camera, inside it at the top or bottom, or the side
+    // of it the point's furthest out on)
+    pure function zone(x: length, y: length) -> string {
+        if (abs(x - root.cx) < root.cw * 0.16 || abs(x - root.cx - root.cw) < root.cw * 0.16) && (abs(y - root.cy) < root.ch * 0.16 || abs(y - root.cy - root.ch) < root.ch * 0.16) { return "corner"; }
+        if x >= root.cx && x <= root.cx + root.cw && y >= root.cy && y <= root.cy + root.ch { return y < root.cy + root.ch / 2 ? "in-top" : "in-bottom"; }
+        if max(0, max(root.cx - x, x - root.cx - root.cw) / max(1px, root.cw)) > max(0, max(root.cy - y, y - root.cy - root.ch) / max(1px, root.ch)) { return x < root.cx ? "left" : "right"; }
+        return y < root.cy ? "above" : "below";
+    }
+    pure function zone-name(z: string) -> string {
+        z == "above" ? "Above Your Camera" : z == "below" ? "Below Your Camera" : z == "left" ? "Left of Your Camera" : z == "right" ? "Right of Your Camera"
+            : z == "in-top" ? "Inside, at the Top" : z == "in-bottom" ? "Inside, at the Bottom" : "On a Corner"
+    }
+    VerticalLayout {
+        spacing: 8px;
+        Text {
+            text: root.dragging ? "Let go where you'd like it. The label at the pointer says where it'll go."
+                : CamLook.sel != "" ? "Drag it to another side of your camera to move it there. Its size and more are on the right."
+                : "Switch parts on in the list. Click one to pick it, or drag it to another side of your camera.";
+            // (a set height: what it says follows the drag, and the stage's size mustn't)
+            height: 32px;
+            vertical-alignment: center;
+            color: Theme.accent;
+            font-size: 12px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+            // (every part: its switch, and its name to pick it)
+            Rectangle {
+                width: Win.w >= 1250px ? 176px : 150px;
+                background: Theme.panel;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text { text: "Around Your Camera"; color: Theme.muted; font-size: 11px; font-weight: 700; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        horizontal-scrollbar-policy: always-off;
+                        content-width: self.visible-width;
+                        VerticalLayout {
+                            spacing: 2px;
+                            alignment: start;
+                            for p in CamLook.list: row := Rectangle {
+                                property <bool> picked: CamLook.sel == p.id;
+                                height: 28px;
+                                border-radius: 7px;
+                                background: self.picked ? Theme.accent.with-alpha(0.22) : rta.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+                                rta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(p.on ? "cam:sel:" + p.id : "cam:toggle:" + p.id); } }
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    spacing: 7px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 15px;
+                                            height: 15px;
+                                            border-radius: 4px;
+                                            border-width: 1.5px;
+                                            border-color: p.on ? Theme.accent : Theme.muted;
+                                            background: p.on ? Theme.accent : transparent;
+                                            if p.on: Text { text: "✓"; color: Theme.bg; font-size: 11px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
+                                            TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("cam:toggle:" + p.id); } }
+                                        }
+                                    }
+                                    Text { text: p.name; color: p.on ? Theme.text : Theme.muted; font-size: 12px; font-weight: row.picked ? 700 : 500; vertical-alignment: center; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "Tick one to show it."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                }
+            }
+            area := Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 12px;
+                background: Theme.text.with-alpha(0.03);
+                // (a click on nothing: nothing picked)
+                TouchArea { clicked => { root.act("cam:sel:"); } }
+                // (the overlay in the middle, with room round it to drop a part on any side of the camera)
+                pv := CamPreview {
+                    width: min(area.width * 0.74, area.height * 0.74 / max(0.05, CamLook.ratio));
+                    max-h: 4000px;
+                    x: (area.width - self.width) / 2;
+                    y: (area.height - self.height) / 2;
+                }
+                // (each part: picked by a click, moved by a drag; the camera's own: nothing picked)
+                for r in CamLook.rects: Rectangle {
+                    x: pv.x + pv.width * r.x;
+                    y: pv.y + pv.height * r.y;
+                    width: pv.width * r.w;
+                    height: pv.height * r.h;
+                    border-radius: 6px;
+                    border-width: r.id != "cam" && (CamLook.sel == r.id || pta.has-hover) ? 2px : 0px;
+                    border-color: CamLook.sel == r.id ? Theme.accent : Theme.text.with-alpha(0.5);
+                    pta := TouchArea {
+                        mouse-cursor: r.id == "cam" ? MouseCursor.default : root.dragging ? MouseCursor.grabbing : MouseCursor.grab;
+                        pointer-event(e) => {
+                            if e.button != PointerEventButton.left { return; }
+                            if e.kind == PointerEventKind.down && r.id != "cam" { root.drag-id = r.id; root.dragging = false; root.gx = parent.x + self.mouse-x; root.gy = parent.y + self.mouse-y; }
+                            if e.kind == PointerEventKind.up {
+                                if r.id == "cam" { root.act("cam:sel:"); }
+                                else if root.dragging { root.act("cam:place:" + r.id + ":" + root.zone(root.gx, root.gy)); }
+                                else { root.act("cam:sel:" + r.id); }
+                                root.dragging = false;
+                                root.drag-id = "";
+                            }
+                        }
+                        moved => {
+                            if self.pressed && r.id != "cam" {
+                                root.gx = parent.x + self.mouse-x;
+                                root.gy = parent.y + self.mouse-y;
+                                if abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px { root.dragging = true; }
+                            }
+                        }
+                    }
+                }
+                // (being dragged: where it'll go, said at the pointer, and the camera's edge it'll sit on lit)
+                if root.dragging: Rectangle {
+                    x: root.dz == "left" ? root.cx - 4px : root.dz == "right" ? root.cx + root.cw : root.cx;
+                    y: root.dz == "above" || root.dz == "in-top" ? root.cy - (root.dz == "above" ? 4px : 0px) : root.dz == "below" || root.dz == "in-bottom" ? root.cy + root.ch - (root.dz == "in-bottom" ? 4px : 0px) : root.cy;
+                    width: root.dz == "left" || root.dz == "right" ? 4px : root.cw;
+                    height: root.dz == "left" || root.dz == "right" ? root.ch : 4px;
+                    visible: root.dz != "corner";
+                    background: Theme.accent;
+                    border-radius: 2px;
+                }
+                if root.dragging: Rectangle {
+                    x: root.gx - self.width / 2;
+                    y: root.gy - self.height - 8px;
+                    width: gl.preferred-width + 20px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: Theme.accent;
+                    gl := Text { text: root.zone-name(root.zone(root.gx, root.gy)); color: Theme.bg; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
         }
     }
 }
@@ -6893,7 +7055,7 @@ component BotFieldRow inherits VerticalLayout {
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
         // (a choice of animation (its key ends "Anim" or "anim", or it's how parts come in): each with its own playing
         // small on its button; a long row of choices: over as many rows as it takes)
-        if root.f.key == "hudF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter": anw := Rectangle {
+        if root.f.key == "sceneF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter": anw := Rectangle {
             property <int> per: max(1, min(3, floor((self.width + 6px) / (root.f.longest * 7.6px + 80px))));
             min-width: 0px;
             preferred-width: 0px;
@@ -6912,15 +7074,16 @@ component BotFieldRow inherits VerticalLayout {
         }
         // (as many to a row as fit the width, by the longest one's words; a narrow window, more rows. Its own
         // width doesn't count towards the page's, so the page doesn't widen to fit it)
-        if !(root.f.key == "hudF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter"): ChipFlow { labels: root.f.opts; ids: root.f.opt-ids; value: root.f.value; longest: root.f.longest; picked(i) => { root.set(root.f.key, i); } }
+        if !(root.f.key == "sceneF_anim" || root.f.key == "camAnim" || root.f.key == "camTagAnim" || root.f.key == "camEnter"): ChipFlow { labels: root.f.opts; ids: root.f.opt-ids; value: root.f.value; longest: root.f.longest; picked(i) => { root.set(root.f.key, i); } }
     } }
     // (choices too many for a row: a dropdown of them)
-    if root.f.kind == "choose": VerticalLayout {
+    // (in a Rectangle as tall as it is, as the choices' row is: so its wrapped note's lines are counted at its width)
+    if root.f.kind == "choose": Rectangle { height: chl.preferred-height; chl := VerticalLayout {
         spacing: 6px;
         Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-        HorizontalLayout { alignment: start; Dropdown { options: root.f.opts; current: root.f.n; picked(k) => { root.set(root.f.key, root.f.opt-ids[k]); } } }
-    }
+        HorizontalLayout { alignment: start; Dropdown { options: root.f.opts; current: root.f.n; placeholder: "Pick One"; picked(k) => { root.set(root.f.key, root.f.opt-ids[k]); } } }
+    } }
     // (a Suite widget's preview: which one, its theme in extra, the Goals' look in label)
     if root.f.kind == "campreview": CamPreview { }
     if root.f.kind == "panelpreview": PanelPreview { }
@@ -6997,8 +7160,6 @@ component BotFieldRow inherits VerticalLayout {
             }
         }
     } }
-    if root.f.kind == "hudedit": HudEditor { act(a) => { root.act(a); } }
-    if root.f.kind == "sceneedit": SceneEditor { act(a) => { root.act(a); } }
     // (a widget's real page as its preview: the Visualiser's, as it's saved, moving to what's playing)
     if root.f.kind == "widgetlive": VerticalLayout {
         spacing: 6px;
@@ -7015,25 +7176,6 @@ component BotFieldRow inherits VerticalLayout {
                 background: #101018;
                 Checker { x: 0; y: 0; width: parent.width; height: parent.height; }
                 BotLiveSpot { which: root.f.value; width: parent.width; height: parent.height; }
-            }
-        }
-    }
-    // (the frames as they'll really look, moving, over the screenshot: the real page, on this spot)
-    if root.f.kind == "hudlive": VerticalLayout {
-        spacing: 6px;
-        Text { text: "As They'll Look on Stream"; color: Theme.text; font-weight: 700; font-size: 13px; }
-        Text { text: "The real frames over your screenshot, with their animations. It follows your changes as you make them."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-        Rectangle {
-            height: hlv.height;
-            hlv := Rectangle {
-                width: min(parent.width, 720px);
-                x: (parent.width - self.width) / 2;
-                height: self.width * HudLook.ratio;
-                border-radius: 10px;
-                clip: true;
-                background: #000000;
-                Image { width: parent.width; height: parent.height; source: HudLook.shot; image-fit: fill; }
-                BotLiveSpot { which: "hud"; width: parent.width; height: parent.height; }
             }
         }
     }
@@ -7125,8 +7267,9 @@ component BotFieldRow inherits VerticalLayout {
             VerticalLayout { horizontal-stretch: 1; alignment: center; Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; } }
             CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key, self.checked ? "true" : "false"); } }
         }
-        if root.f.value == "true" && root.f.opts.length > 1: HorizontalLayout {
-            spacing: 16px;
+        // (stacked: it's in the narrow column beside the Webcam Overlay's editor)
+        if root.f.value == "true" && root.f.opts.length > 1: VerticalLayout {
+            spacing: 10px;
             alignment: start;
             cpp := CamPlacePick { place: root.f.opts[0]; picked(p) => { root.set(root.f.key + "Place", p); } }
             VerticalLayout {
@@ -7668,7 +7811,7 @@ component BotPage inherits Rectangle {
                     WidgetTile {
                         horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
                         tint: BotLook.tile(6); name: "Webcam Overlay (WIP)"; d: Icons.star-out; on: Wid.on("cam", Wid.rev); gear-tip: "Make it yours";
-                        note: "A frame round your camera with your widgets on it. Still being built (WIP).";
+                        note: "A frame around your camera with your widgets on it. Still being built (WIP).";
                         toggle => { root.act("woff:cam"); }
                         copy => { root.act("copy:http://127.0.0.1:" + root.port + "/cam/main"); }
                         gear => { root.act("sheet:cam"); }
@@ -7686,20 +7829,13 @@ component BotPage inherits Rectangle {
                     spacing: 10px;
                     WidgetTile {
                         horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
-                        tint: BotLook.tile(8); name: "Game HUD Frames (WIP)"; d: Icons.broadcast; on: Wid.on("hud", Wid.rev); gear-tip: "Make them";
-                        note: "Frames round your game's minimap, health and the rest.";
-                        toggle => { root.act("woff:hud"); }
-                        copy => { root.act("copy:http://127.0.0.1:" + root.port + "/hud"); }
-                        gear => { root.act("sheet:hud"); }
-                    }
-                    WidgetTile {
-                        horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
                         tint: BotLook.tile(9); name: "Scene Creator (WIP)"; d: Icons.panes; on: Wid.on("scene", Wid.rev); gear-tip: "Build it";
-                        note: "A whole scene from your pictures and widgets, as one source.";
+                        note: "A whole scene from your pictures, words, widgets and frames around your game's HUD, as one source.";
                         toggle => { root.act("woff:scene"); }
                         copy => { root.act("copy:http://127.0.0.1:" + root.port + "/scene"); }
                         gear => { root.act("sheet:scene"); }
                     }
+                    Rectangle { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
                 }
                 // what it's been doing: a section like the others, each line who, what they typed, and what it did
                 Text { text: "Recent Activity"; color: Theme.muted; font-size: 12px; font-weight: 700; }
@@ -7865,7 +8001,7 @@ component BotPage inherits Rectangle {
     // is, its name in the page's title and crumbs (Back goes to where it was opened from) -----
     // (Panels and the Webcam Overlay: split down the middle, the settings on the left, the preview (and
     // Panels' Save) on the right, staying put)
-    if root.sheet == "panels" || root.sheet == "cam" || root.sheet-split: split := Rectangle {
+    if root.sheet == "panels" || root.sheet-split: split := Rectangle {
         // (see-through: the page's own gradient behind the settings, as on every page; the preview has its own)
         // (to the page's foot, as the other pages are: the player's room is at the end of what scrolls)
         HorizontalLayout {
@@ -7908,14 +8044,6 @@ component BotPage inherits Rectangle {
             VerticalLayout {
                 width: 372px;
                 spacing: 10px;
-                if root.sheet == "cam": VerticalLayout {
-                    spacing: 6px;
-                    alignment: start;
-                    vertical-stretch: 1;
-                    Text { text: "Your overlay, with a made-up camera"; color: Theme.muted; font-size: 11px; }
-                    CamPreview { max-h: clamp(split.height - 84px, 140px, 520px); }
-                    Text { text: "This is the whole overlay, as it will show on stream. It changes as you change the settings. In your streaming software, you put it over your camera."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-                }
                 if root.sheet == "panels": HorizontalLayout {
                     spacing: 10px;
                     alignment: start;
@@ -7946,7 +8074,44 @@ component BotPage inherits Rectangle {
             }
         }
     }
-    if root.sheet != "" && root.sheet != "panels" && root.sheet != "cam" && !root.sheet-split: Rectangle {
+    // (the Scene Creator: its editor filling the page, and beside it a column of what's picked (or the scene's
+    // own settings), scrolled on its own)
+    if root.sheet == "scene" || root.sheet == "cam": Rectangle {
+        HorizontalLayout {
+            spacing: 14px;
+            padding-bottom: root.foot;
+            if root.sheet == "scene": SceneEditor { horizontal-stretch: 1; act(a) => { root.act(a); } }
+            if root.sheet == "cam": CamEditor { horizontal-stretch: 1; act(a) => { root.act(a); } }
+            ScrollView {
+                init => { PageSize.h = self.content-height; PageSize.seen = self.visible-height; }
+                property <int> to-top: PageSize.top;
+                changed to-top => { self.content-y = 0; }
+                changed content-height => { PageSize.h = self.content-height; PageSize.seen = self.visible-height; }
+                changed visible-height => { PageSize.seen = self.visible-height; }
+                width: Win.w < 1300px ? 290px : 340px;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    width: parent.width;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    alignment: start;
+                    for f in root.sheet-fields: VerticalLayout {
+                        if f.kind == "head" || f.kind == "note": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
+                        if f.kind != "head" && f.kind != "note" && f.kind != "sceneedit" && f.kind != "camedit": Rectangle {
+                            background: Theme.panel;
+                            border-radius: 12px;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            height: scf.preferred-height;
+                            scf := VerticalLayout { padding: 12px; BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.sheet != "" && root.sheet != "panels" && root.sheet != "cam" && root.sheet != "scene" && !root.sheet-split: Rectangle {
         // (see-through, as the split pages: the page's gradient behind its cards; the page under it is hidden
         // while a sheet's open)
         ScrollView {
@@ -10683,7 +10848,7 @@ export component AppWindow inherits Window {
                                         ChipFlow {
                                             labels: ["Off", "Bars", "Mirror", "Peaks", "Blocks", "Dots", "Wave", "Solid Wave", "Centre", "Glow", "Ring", "Halo"];
                                             ids: ["off", "bars", "mirror", "peaks", "blocks", "dots", "wave", "solid", "centre", "glow", "ring", "halo"];
-                                            tips: ["No visualiser", "Bars", "Bars from the middle", "Bars with their tops held", "An LED meter", "A grid of dots", "A smooth line", "The wave, filled in", "The bass in the middle", "A glow round the cover", "Each frequency standing out round the cover", "Bars round the cover, which pulses with the beat"];
+                                            tips: ["No visualiser", "Bars", "Bars from the middle", "Bars with their tops held", "An LED meter", "A grid of dots", "A smooth line", "The wave, filled in", "The bass in the middle", "A glow around the cover", "Each frequency standing out around the cover", "Bars around the cover, which pulses with the beat"];
                                             value: root.viz-style;
                                             longest: 10;
                                             picked(id) => { root.viz-pick(id); }

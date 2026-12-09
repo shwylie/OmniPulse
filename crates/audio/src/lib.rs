@@ -115,6 +115,8 @@ mod tests {
         assert!((out.len() as i64 / 2 - 3 * 48000).abs() < 1500, "{}", out.len() / 2);
         // a seek near the end fetches only from there
         let mut src = open_url(&url, "wav").unwrap();
+        // (what's fetched ahead as it opens, done first: only what the seek asks for counted)
+        std::thread::sleep(std::time::Duration::from_millis(400));
         let before = ranged.load(std::sync::atomic::Ordering::SeqCst);
         let at = src.seek(2500).unwrap();
         assert!((at as i64 - 2500).abs() < 30, "{at}");

@@ -37,6 +37,8 @@ const PANELS_HTML: &str = include_str!("../widget/panels.html");
 const HUD_HTML: &str = include_str!("../widget/hud.html");
 /// A whole scene (/scene), put together in the app from your pictures and the widgets: one source for all of it
 const SCENE_HTML: &str = include_str!("../widget/scene.html");
+/// Game HUD frames' drawing, shared by /hud and /scene (/frames.js)
+const FRAMES_JS: &str = include_str!("../widget/frames.js");
 /// The GPU visualiser scenes, for OBS (/vis/<scene>), run in WebGL2
 const VIS_HTML: &str = include_str!("../widget/vis.html");
 /// Bumper Rally, the chat race game: its page for a Browser source
@@ -628,6 +630,7 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                         reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
                     }
                     "/scene" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SCENE_HTML.as_bytes()),
+                    "/frames.js" => reply(&mut stream, "200 OK", "text/javascript; charset=utf-8", FRAMES_JS.as_bytes()),
                     "/panels" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", PANELS_HTML.as_bytes()),
                     p if p == "/cam" || p.starts_with("/cam/") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAM_HTML.as_bytes()),
                     "/socials" | "/socials.html" | "/sponsors" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SOCIALS_HTML.as_bytes()),

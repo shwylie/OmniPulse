@@ -34,8 +34,8 @@ pub fn sign_in_extras(vals: &mut Map<String, Value>, relay: &str) {
 thread_local! {
     /// Tips and Donations' platforms clicked open
     pub static TIPS_OPEN: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(std::collections::HashSet::new());
-    /// The webcam overlay's setup: the step it's on
-    pub static CAM_STEP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The webcam overlay's editor: the part picked (its id), "" for none
+    pub static CAM_SEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     /// Auto-Ban's term whose own reason is open to type (its place in the list), -1 for none
     pub static AB_OPEN: std::cell::Cell<i32> = const { std::cell::Cell::new(-1) };
     /// The Hype Train's sheet: the special train being tried, for its preview (its kind, shared, a record). Not
@@ -91,7 +91,6 @@ mod quote_tests {
 }
 
 /// The webcam overlay's setup, step by step
-pub const CAM_STEPS: [&str; 3] = ["Frame", "Round Your Camera", "Add to Your Stream"];
 
 /// A setting that changes only how widgets look or behave: taken by the running Suite as it's saved, no
 /// restart. Anything to do with an account, a connection, a sign-in, commands or actions isn't
@@ -417,7 +416,7 @@ pub fn title_case(label: &str) -> String {
 }
 
 /// Every page of the Suite, for Settings' search
-pub const SHEETS: [&str; 42] = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "hud", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+pub const SHEETS: [&str; 41] = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
 
 /// A long page's tabs: each tab's name and the heading it starts at (its label's start, as written). A widget's
 /// page with a Look section has two: its settings, then its look (with its timing and motion)
@@ -1080,7 +1079,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                     let key = format!("lookOwn_{id}");
                     v.push(f("toggle", &key, name, match id {
                         "np" => "Its theme and its two colours. Its design (Card, Ticker and the rest) is always its own.",
-                        "alerts" => "Their theme and colours. An alert built round a GIF keeps its look either way.",
+                        "alerts" => "Their theme and colours. An alert built around a GIF keeps its look either way.",
                         "lyrics" => "The colour of the line being sung.",
                         "chat" => "Its design.",
                         "vis" => "Its colours.",
@@ -1223,101 +1222,84 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.extend(sheet_of(app, cur).1);
             v
         }),
-        // (the Scene Creator: a whole scene from your pictures and the widgets, shown by one page)
+        // (the Scene Creator: a whole scene from your pictures, your words, the widgets and frames round your game's
+        // HUD, shown by one page. Its editor fills the page; these rows are the column beside it: what's picked, or
+        // the scene's own settings when nothing is)
         "scene" => ("Scene Creator (WIP)".into(), {
-            let items = crate::scene::items(s(cur, "sceneItems"));
-            let sel = n(cur, "sceneSel").parse::<f64>().unwrap_or(-1.0) as i64;
-            let name_of = |it: &Value| {
-                let n = it["name"].as_str().filter(|x| !x.trim().is_empty()).unwrap_or("Picture").replace(['|', '='], " ");
-                if it["kind"] == "text" && it["text"].as_str().is_some_and(|t| !t.trim().is_empty()) { format!("\u{201c}{n}\u{201d}") } else { n }
-            };
-            let mut v = vec![
-                f("note", "", "Put a whole scene together here from your own pictures and OmniPulse's widgets, then add it to your streaming software as one Browser source, in place of a source for each. It's new and still being built (WIP).", "", "", ""),
-                f("sceneedit", "", "", "", "", ""),
-                f("link", "", "Add a Picture", "A picture is a PNG, JPG, GIF or WebP from your PC: a background, a frame, your logo. See-through parts stay see-through.", "", "scene:addimg"),
-                f("link", "", "Add Your Own Words", "Words are a line on your scene, like a title or \"Be right back\". Pick them to change what they say and how they look.", "", "scene:addtext"),
-                f("chips", "sceneAdd", "Add a Widget", "Click one and it lands in the middle of your scene, at the size it's made for. Each widget keeps the settings on its own page. One that only shows when something happens, like an alert, is an empty box until then.", "", &crate::scene::WIDGETS.iter().map(|w| format!("{}={}", w.0, w.2)).collect::<Vec<_>>().join("|")),
-            ];
-            if !items.is_empty() {
-                // (the one on top first, as they're stacked)
-                let opts = items.iter().enumerate().rev().map(|(i, it)| format!("{i}={}", name_of(it))).collect::<Vec<_>>().join("|");
-                v.push(f("chips", "scenePick", "What's in Your Scene", "Click one here or on the scene to pick it. The first is on top, the last at the back.", &sel.to_string(), &opts));
-            }
+            // (the wide scene or the tall one: each with its own settings)
+            let tall = crate::scene::tall();
+            let (sw, sh) = crate::scene::dims();
+            let items = crate::scene::items(s(cur, &crate::scene::k("sceneItems")));
+            let sel = n(cur, &crate::scene::k("sceneSel")).parse::<f64>().unwrap_or(-1.0) as i64;
+            let mut v = vec![f("sceneedit", "", "", "", "", "")];
             if let Some(it) = usize::try_from(sel).ok().and_then(|i| items.get(i)) {
                 let (x, y, w, h) = crate::scene::rect(it);
-                v.push(f("head", "", &format!("Picked: {}", name_of(it)), "", "", ""));
-                // (where it is, said under the buttons: in the row's value too, so the row's drawn again when it moves)
-                let place = format!("It's {w} × {h} now, {x} from the left and {y} from the top. The scene is 1920 × 1080.");
+                v.push(f("head", "", &crate::scene::name_of(it), "", "", ""));
+                let frame = crate::scene::is_frame(it);
                 if it["kind"] == "text" {
                     v.push(f("text", "sceneTxt", "Words", "", it["text"].as_str().unwrap_or(""), crate::scene::WORDS));
                     v.push(f("text", "sceneTxtCol", "Colour", "As hex, like #ffffff for white.", it["color"].as_str().unwrap_or("#ffffff"), "#ffffff"));
                     v.push(f("chips", "sceneTxtLook", "Look", "", it["look"].as_str().unwrap_or("bold"), "plain=Plain|bold=Bold|shadow=Bold With a Shadow|outline=Outlined"));
                 }
+                if frame {
+                    let g = |k: &str, d: &str| it[k].as_str().map(String::from).unwrap_or_else(|| d.to_string());
+                    v.push(f("chips", "sceneF_style", "Style", "", &g("style", "brackets"), "brackets=Corner Brackets|glow=Glow|neon=Neon|double=Double Line|tech=Tech|soft=Soft Gradient|ribbon=Ribbon|dashed=Dashed|dots=Corner Dots|glass=Glass"));
+                    v.push(f("chips", "sceneF_anim", "Animation", "A Light Running Round and Scan Line draw the eye most. Still is the calmest.", &it["anim"].as_str().map(String::from).unwrap_or_else(|| if it["pulse"].as_bool() == Some(true) { "pulse".into() } else { "none".into() }), "none=Still|pulse=Slow Pulse|breathe=Breathing Glow|run=A Light Running Round|march=Marching Dashes|spin=Spinning Segments|scan=Scan Line|draw=Draws Itself|flicker=Flicker"));
+                    v.push(f("chips", "sceneF_thick", "Line", "", &it["thick"].as_f64().unwrap_or(1.0).to_string(), "0.6=Thin|1=Normal|1.6=Thick|2.4=Heavy"));
+                    v.push(f("toggle", "sceneF_round", "Rounded Corners", "", if it["round"].as_bool() == Some(true) { "true" } else { "false" }, ""));
+                    v.push(f("toggle", "sceneF_fill", "A Faint Tint Inside", "", if it["fill"].as_bool() == Some(true) { "true" } else { "false" }, ""));
+                    v.push(f("chips", "sceneF_shape", "Shape", "Traced follows the part's own outline in your screenshot, like a slanted ability slot. The others are drawn in its box.", &g("shape", "rect"), &crate::hud::SHAPES.iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join("|")));
+                    v.push(f("text", "sceneF_label", "Label", "Words above it, like MAP. Leave it empty for none.", &g("label", ""), "MAP"));
+                    v.push(f("chips", "sceneF_labelStyle", "Label Style", "", &g("labelStyle", "plain"), "plain=Plain|glow=Glowing|tag=Tag|pill=Pill|cut=Cut Corner"));
+                    v.push(f("chips", "sceneF_pad", "Room Around It", "", &it["pad"].as_f64().unwrap_or(6.0).to_string(), "0=None|6=A Little|14=More|24=Lots"));
+                    v.push(f("buttons", "", "", "Fit It Again wraps it around the part under it again, after you've moved it. Same Look for All gives every frame this one's look.", "", "scene:snap=Fit It Again|scene:same=Same Look for All"));
+                }
                 let op = it["op"].as_f64().unwrap_or(100.0);
                 let op = [100.0, 75.0, 50.0, 25.0].into_iter().min_by(|a: &f64, b: &f64| (a - op).abs().total_cmp(&(b - op).abs())).unwrap_or(100.0);
                 v.push(f("chips", "sceneOp", "See-Through", "How much of what's under it shows through it.", &op.to_string(), "100=Not at All|75=A Little|50=Half|25=Mostly"));
-                v.push(f("buttons", "", "", &place, &place, "scene:fill=Fill the Scene|scene:inside=Fit Inside|scene:real=Real Size|scene:centre=Centre It"));
-                v.push(f("buttons", "", "", "The ones higher up cover the ones under them.", "", "scene:front=Bring to Front|scene:up=Up One|scene:down=Down One|scene:back=Send to Back"));
-                v.push(f("buttons", "", "", "", "", "scene:del=Take It Away|scene:none=Done With It"));
+                // (where it is, said under the buttons: in the row's value too, so the row's drawn again when it moves)
+                let place = format!("It's {w} × {h} now, {x} from the left and {y} from the top. The scene is {sw} × {sh}.");
+                // (in a narrow column: two buttons to a row)
+                if frame { v.push(f("note", "", &place, "", "", "")); }
+                else {
+                    v.push(f("buttons", "", "", "", "", "scene:fill=Fill the Scene|scene:inside=Fit Inside"));
+                    v.push(f("buttons", "", "", &place, &place, "scene:real=Real Size|scene:centre=Centre It"));
+                }
+                v.push(f("buttons", "", "", "", "", "scene:front=Bring to Front|scene:back=Send to Back"));
+                v.push(f("buttons", "", "", "The ones higher in the list cover the ones under them.", "", "scene:up=Up One|scene:down=Down One"));
+                v.push(f("buttons", "", "", "Make a Copy puts another one just beside it (Ctrl+D).", "", "scene:dup=Make a Copy|scene:del=Take It Away"));
+                v.push(f("buttons", "", "", "", "", "scene:none=Done With It"));
+                return ("Scene Creator (WIP)".into(), v);
             }
+            v.push(f("note", "", "Put a whole scene together from your pictures, your words, OmniPulse's widgets and frames around your game's HUD. It goes in your streaming software as one Browser source. It's new and still being built (WIP).", "", "", ""));
+            if tall {
+                v.push(f("note", "", "This is your tall scene (9:16), for a phone-shaped stream like TikTok or YouTube Shorts. It's separate from your wide one: click Wide above the scene to go back to that.", "", "", ""));
+                if items.is_empty() && !crate::scene::items(s(cur, "sceneItems")).is_empty() {
+                    v.push(f("buttons", "", "", "Copies what's in your wide scene, in the same places across and down, for you to move where they suit a tall stream.", "", "scene:fromwide=Copy From Your Wide Scene"));
+                }
+            }
+            v.push(f("chips", "sceneAdd", "Add a Widget", "It lands in the middle of your scene. Each widget keeps its settings on its own page. One that only shows when something happens, like an alert, is an empty box till then.", "", &crate::scene::WIDGETS.iter().map(|w| format!("{}={}", w.0, w.2)).collect::<Vec<_>>().join("|")));
+            v.push(f("head", "", "Your Game's Screenshot", "", "", ""));
+            if s(cur, &crate::scene::k("sceneGuidePath")).is_empty() {
+                v.push(f("note", "", "Put a screenshot of your game under your scene while you work, to line things up with your game and frame its HUD. It's never shown on stream. Take one with Win+Shift+S at the resolution you stream.", "", "", ""));
+                v.push(f("buttons", "", "", "", "", "scene:guide:paste=Paste a Screenshot|scene:guide:choose=Choose a File"));
+            } else {
+                v.push(f("toggle", "sceneGuideShow", "Show It Under Your Scene", "Only you see it, here. It's never shown on stream.", if cur.get("sceneGuideShow").and_then(|v| v.as_bool()) == Some(false) { "false" } else { "true" }, ""));
+                v.push(f("buttons", "", "", "", "", "scene:guide:paste=Paste a New One|scene:guide:choose=Choose a File"));
+                v.push(f("buttons", "", "", "Your frames stay where they are. Move them if your HUD has moved.", "", "scene:guide:forget=Take the Screenshot Away"));
+            }
+            v.push(f("chips", "suiteColors", "Frame Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
             v.push(f("head", "", "Add It to Your Stream", "", "", ""));
-            let mut a = addr("/scene", "Click Save first: your stream shows the scene as it was last saved. Then add this address as a Browser source the size of your canvas, 1920 × 1080. A widget in it doesn't need a source of its own any more.");
+            let mut a = if tall { addr("/scene?tall=1", "Click Save first: your stream shows the scene as it was last saved. Then add this address as a Browser source the size of your vertical canvas, 1080 × 1920. A widget in it doesn't need a source of its own any more.") }
+                else { addr("/scene", "Click Save first: your stream shows the scene as it was last saved. Then add this address as a Browser source the size of your canvas, 1920 × 1080. A widget in it doesn't need a source of its own any more.") };
             // (the raid's clip plays only from localhost: Twitch's player checks where it's opened)
             if crate::scene::has_raid(&items) { a.value = a.value.replace("127.0.0.1", "localhost"); }
             v.push(a);
+            if !tall && items.iter().any(crate::scene::is_frame) && cur.get("sceneHudMoved").is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true")) {
+                v.push(f("note", "", "Your HUD frames used to have their own address (/hud). If you added that as a source, you can take it out once the scene's in: the frames are part of your scene now.", "", "", ""));
+            }
             v.push(f("link", "", "See It in a Window", "The real scene, on a checked ground, with each widget showing a sample.", "", "realprev:scene"));
             v }),
-        "hud" => ("Game HUD Frames (WIP)".into(), {
-            let frames = crate::hud::frames(s(cur, "hudFrames"));
-            let sel = n(cur, "hudSel").parse::<f64>().unwrap_or(-1.0) as i64;
-            let shot = !s(cur, "hudShotPath").is_empty();
-            let mut v = Vec::new();
-            if !shot {
-                // (nothing yet: how it's done, and the two ways to start)
-                v.push(f("note", "", "Frames round parts of your game's HUD (the minimap, health, ammo), on stream, in your colours. Here's how:", "", "", ""));
-                v.push(step(1, "Take a screenshot of your game, at the resolution you stream it. Win+Shift+S (or the Print Screen key) works.", "", "", ""));
-                v.push(step(2, "Paste it here, or choose the file if you saved one.", "", "", ""));
-                v.push(step(3, "Drag a box round each part of the HUD you'd like framed, and it wraps round what's inside. For an odd shape, or one frame round several parts, click its corners yourself instead.", "", "", ""));
-                v.push(f("link", "", "Paste a Screenshot", "Paste brings in what you just took with Win+Shift+S or Print Screen.", "", "hud:paste"));
-                v.push(f("link", "", "Choose a Screenshot", "Choose opens a PNG or JPG of your game from your PC.", "", "hud:shot"));
-                return ("Game HUD Frames (WIP)".into(), v);
-            }
-            v.push(f("hudedit", "", "", "", "", ""));
-            v.push(f("note", "", "The frames on the screenshot are the real ones, with their animations, made at your stream's size. Zoom in to see them as they'll look on stream.", "", "", ""));
-            // (each frame, to pick it here as well as on the picture)
-            if !frames.is_empty() {
-                let opts = frames.iter().enumerate().map(|(i, fr)| { let l = fr["label"].as_str().filter(|l| !l.is_empty()).map(|l| format!(": {l}")).unwrap_or_default(); format!("{i}=Frame {}{}", i + 1, l.replace(['|', '='], " ")) }).collect::<Vec<_>>().join("|");
-                v.push(f("chips", "hudPick", "Your Frames", "Click one here or on the screenshot to change it.", &sel.to_string(), &opts));
-            }
-            // (the picked one taken away from right here too, not only from the end of its settings)
-            if usize::try_from(sel).ok().is_some_and(|i| i < frames.len()) {
-                v.push(f("buttons", "", "", "", "", &format!("hud:del=Take Frame {} Away|hud:none=Done With It", sel + 1)));
-            }
-            if let Some(fr) = usize::try_from(sel).ok().and_then(|i| frames.get(i)) {
-                let g = |k: &str, d: &str| fr[k].as_str().map(String::from).unwrap_or_else(|| d.to_string());
-                v.push(f("head", "", &format!("Frame {}: How It Looks", sel + 1), "", "", ""));
-                v.push(f("chips", "hudF_style", "Style", "", &g("style", "brackets"), "brackets=Corner Brackets|glow=Glow|neon=Neon|double=Double Line|tech=Tech|soft=Soft Gradient|ribbon=Ribbon|dashed=Dashed|dots=Corner Dots|glass=Glass"));
-                v.push(f("chips", "hudF_anim", "Animation", "A Light Running Round and Scan Line draw the eye most. Still is the calmest.", &fr["anim"].as_str().map(String::from).unwrap_or_else(|| if fr["pulse"].as_bool() == Some(true) { "pulse".into() } else { "none".into() }), "none=Still|pulse=Slow Pulse|breathe=Breathing Glow|run=A Light Running Round|march=Marching Dashes|spin=Spinning Segments|scan=Scan Line|draw=Draws Itself|flicker=Flicker"));
-                v.push(f("chips", "hudF_thick", "Line", "", &fr["thick"].as_f64().unwrap_or(1.0).to_string(), "0.6=Thin|1=Normal|1.6=Thick|2.4=Heavy"));
-                v.push(f("toggle", "hudF_round", "Rounded Corners", "", if fr["round"].as_bool() == Some(true) { "true" } else { "false" }, ""));
-                v.push(f("toggle", "hudF_fill", "A Faint Tint Inside", "", if fr["fill"].as_bool() == Some(true) { "true" } else { "false" }, ""));
-                v.push(f("chips", "hudF_shape", "Shape", "Traced follows the part's own outline in your screenshot, like a slanted ability slot. The others are drawn in its box.", &g("shape", "rect"), &crate::hud::SHAPES.iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join("|")));
-                v.push(f("text", "hudF_label", "Label", "Words above it, like MAP. Leave it empty for none.", &g("label", ""), "MAP"));
-                v.push(f("chips", "hudF_labelStyle", "Label Style", "", &g("labelStyle", "plain"), "plain=Plain|glow=Glowing|tag=Tag|pill=Pill|cut=Cut Corner"));
-                v.push(f("chips", "hudF_pad", "Room Round It", "", &fr["pad"].as_f64().unwrap_or(6.0).to_string(), "0=None|6=A Little|14=More|24=Lots"));
-                v.push(f("head", "", &format!("Frame {}: Where It Is", sel + 1), "", "", ""));
-                v.push(f("buttons", "", "", "Move it a pixel at a time. On the screenshot, the arrow keys do the same (with Shift, 10 at a time).", "", "hudn:left=← Left|hudn:right=→ Right|hudn:up=↑ Up|hudn:down=↓ Down"));
-                v.push(f("buttons", "", "", "Make it bigger or smaller, from its middle.", "", "hudn:wider=Wider|hudn:narrower=Narrower|hudn:taller=Taller|hudn:shorter=Shorter"));
-                v.push(f("buttons", "", "", "Fit It Again wraps it round the part inside it again, after you've moved it. Same Look for All gives every frame this one's style, animation and line.", "", "hud:snap=Fit It Again|hud:same=Same Look for All"));
-            }
-            v.push(f("head", "", "Look", "", "", ""));
-            v.push(f("chips", "suiteColors", "Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
-            v.push(f("head", "", "In Your Streaming Software", "", "", ""));
-            v.push(addr("/hud", "Add it as a Browser source the size of your canvas, above your game. It lines up while the game runs at the screenshot's resolution and HUD scale; if you change either, take a new screenshot."));
-            v.push(f("link", "", "Paste a new screenshot", "Your frames stay; move them if the HUD's moved.", "", "hud:paste"));
-            v.push(f("link", "", "Choose a new screenshot", "", "", "hud:shot"));
-            v
-        }),
         "sponsors" => ("Sponsor Plug".into(), {
             let or = |k: &str, d: &'static str| if s(cur, k).is_empty() { d.to_string() } else { s(cur, k).to_string() };
             // (its preview: the first sponsor (or a made-up one), its name in look, its line in spot)
@@ -1391,76 +1373,65 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             }
             v
         }),
+        // (the Webcam Overlay: its editor fills the page (the overlay, its parts listed beside it, each picked by a
+        // click and dragged to another side); these rows are the column beside it: the picked part's, else the
+        // frame's look, how the parts look, and how to add it to your stream)
         "cam" => ("Webcam Overlay (WIP)".into(), {
             let or = |k: &str, d: &'static str| if s(cur, k).is_empty() { d.to_string() } else { s(cur, k).to_string() };
-            let at = CAM_STEP.with(|c| c.get()).min(CAM_STEPS.len() - 1);
-            let mut wiz = f("wizard", "cam", "", "", &at.to_string(), &CAM_STEPS.join("|"));
-            wiz.n = at as i32;
-            let mut v = vec![wiz];
+            let mut v = vec![f("camedit", "", "", "", "", "")];
             let a = cam_arrange(cur);
-            match at {
-                // (1: the frame; where it goes is OBS's to say, as any source's)
-                0 => {
-                    v.push(f("note", "", "This is the frame that goes round your camera. You place it in your streaming software, where you can move and resize it like any source.", "", "", ""));
-                    v.push(f("chips", "camRatio", "Your Camera's Shape", "Pick the shape your camera has on stream, so the frame fits it.", &or("camRatio", "wide"), &CAM_RATIOS.iter().map(|r| format!("{}={}", r.0, r.1)).collect::<Vec<_>>().join("|")));
-                    v.push(f("chips", "camShape", "Frame Shape", "", &or("camShape", "rounded"), "rounded=Rounded|square=Square|circle=Circle|hex=Hexagon|arch=Arch"));
-                    v.push(f("chips", "camBorder", "Border", "", &or("camBorder", "glow"), "thin=Thin|thick=Thick|double=Double|glow=Glow|neon=Neon Tube|gradient=Gradient|duo=Two-Tone|brackets=Corner Brackets|edge=Edge Light|dashed=Dashed|dotted=Dotted|comic=Comic|glass=Glass"));
-                    v.push(f("chips", "camThick", "Line", "How heavy the border is.", &or("camThick", "normal"), "thin=Thin|normal=Normal|thick=Thick|heavy=Heavy"));
-                    v.push(f("chips", "suiteColors", "Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
-                    v.push(f("head", "", "Extras", "", "", ""));
-                    v.push(f("chips", "camAnim", "Animation", "Something moving on the frame. Still keeps it calm.", &or("camAnim", "none"), "none=Still|light=A Light Running Round|pulse=Slow Pulse|breathe=Breathing|hue=Colours Shifting|flash=A Flash Now and Then"));
-                    v.push(f("chips", "camDecor", "Decoration", "Something more round the frame.", &or("camDecor", "none"), "none=None|ticks=Corner Ticks|bars=Top and Bottom Bars|sparkle=Sparkles"));
-                    v.push(f("toggle", "camShadow", "A Shadow Under It", "Lifts the frame off the game a little.", if on(cur, "camShadow", false) { "true" } else { "false" }, ""));
-                }
-                // (2: what's round it: each part switched on where it's placed and sized, so one's never set up in
-                // two places)
-                1 => {
-                    let names = |l: &[String]| match l.len() { 0 => String::new(), 1 => l[0].clone(), n => format!("{} and {}", l[..n - 1].join(", "), l[n - 1]) };
-                    if !a.overlaps.is_empty() {
-                        let mut said: Vec<String> = a.overlaps.iter().filter(|(_, y)| !y.is_empty()).map(|(x, y)| format!("{x} is over {y}")).collect();
-                        said.dedup();
-                        if !said.is_empty() { v.push(f("status", "", &format!("{}. Move one somewhere else, or make it smaller.", names(&said)), "", "warn", "")); }
-                    }
-                    v.push(f("note", "", "Switch on what you'd like round your camera. Then click where it goes on its little picture of your camera, and pick a size. The live ones (Alerts, Chat and the rest) are your widgets, as you've set them up on their own pages.", "", "", ""));
-                    for (id, name, dflt, place, size) in CAM_PARTS {
-                        let k = format!("camP_{id}");
-                        let is = on(cur, &k, dflt);
-                        v.push(f("campart", &k, name, "", if is { "true" } else { "false" }, &format!("{}|{}", or(&format!("{k}Place"), place), or(&format!("{k}Size"), size))));
-                        if !is { continue; }
-                        if id == "name" { v.push(f("text", "camNameText", "Name Tag Text", "Your name, or anything you like.", s(cur, "camNameText"), if s(cur, "login").is_empty() { "Your Name" } else { s(cur, "login") })); }
-                        if id == "sticker" { v.push(f("text", "camStickerImg", "Picture Address", "A GIF's or picture's address (on GIPHY or Tenor: right-click it, Copy Image Address).", s(cur, "camStickerImg"), "https://…/your.gif")); }
-                    }
-                    // (a side with two or more parts: stacked or side by side)
-                    let shared: Vec<_> = CAM_SIDES.iter().filter(|(side, _)| a.parts.iter().skip(1).filter(|p| p.place == *side).count() >= 2).collect();
-                    if !shared.is_empty() { v.push(f("head", "", "Parts Sharing a Side", "", "", "")); }
-                    for (side, side_name) in shared {
-                        let k = format!("camFlow_{side}");
-                        v.push(f("chips", &k, &format!("{side_name} Your Camera"), "How the parts there sit together.", &or(&k, "auto"), "auto=Automatic|column=Stacked|row=Side by Side"));
-                    }
-                    let (tag, clock) = (on(cur, "camP_name", true), on(cur, "camP_clock", false));
-                    v.push(f("head", "", "How They Look", "", "", ""));
-                    if tag || clock { v.push(f("chips", "camTheme", "Theme", if tag && clock { "For the name tag and the clock." } else if tag { "For the name tag." } else { "For the clock." }, &or("camTheme", "dark"), "dark=Dark|glass=Glass|neon=Neon|comic=Comic|pastel=Pastel|gradient=Gradient|minimal=Minimal|ribbon=Ribbon|outline=Outline|pixel=Pixel|tape=Label Tape")); }
-                    if tag { v.push(f("chips", "camTagAnim", "Name Tag Animation", "", &or("camTagAnim", "none"), "none=Still|shine=A Shine Across It|float=Floating|glow=Glowing")); }
-                    v.push(f("chips", "camEnter", "How the Parts Come In", "When the overlay loads, or you change it.", &or("camEnter", "none"), "none=Just There|fade=Fade In|slide=Slide Up|pop=Pop"));
-                }
-                // (3: into OBS: one source, its size said)
-                _ => {
-                    let (w, h) = (a.w.round() as i64, a.h.round() as i64);
-                    let url = addr("/cam/main", "").value;
-                    v.push(f("note", "", "Add it to your streaming software once. After that, what you change here shows there by itself.", "", "", ""));
-                    v.push(step(1, "In your streaming software, add a Browser source. Give it a name, like Webcam Overlay.", "", "", ""));
-                    v.push(step(2, &format!("Paste this address. Set Width to {w} and Height to {h}, then click OK."), &url, "", ""));
-                    v.push(step(3, "Drag it to where you want your camera. Resize it by its corners, like any source.", "", "", ""));
-                    v.push(step(4, "Put your camera under it in your list of sources. Drag your camera's corners until it fills the frame. To trim a side, most streaming software lets you hold Alt while you drag it.", "", "", ""));
-                    v.push(step(5, "To move the two together later, click one, hold Ctrl and click the other, then drag.", "", "", ""));
-                    v.push(f("status", "", &format!("The overlay is {w} × {h} with the parts you have on now. If you add or take away parts, come back for the new size and set it in the source's Properties. Until you do, it shrinks to fit."), "ok", "", ""));
-                    v.push(f("link", "", "See It in a Window", "The real overlay, moving as it will on stream.", "", "realprev:cam"));
-                }
+            let sel = CAM_SEL.with(|c| c.borrow().clone());
+            if let Some((id, name, dflt, place, size)) = CAM_PARTS.iter().find(|p| p.0 == sel) {
+                let k = format!("camP_{id}");
+                let is = on(cur, &k, *dflt);
+            v.push(f("head", "", name, "", "", ""));
+            v.push(f("campart", &k, if is { "Shown" } else { "Hidden" }, "", if is { "true" } else { "false" }, &format!("{}|{}", or(&format!("{k}Place"), place), or(&format!("{k}Size"), size))));
+                if *id == "name" { v.push(f("text", "camNameText", "Name Tag Text", "Your name, or anything you like.", s(cur, "camNameText"), if s(cur, "login").is_empty() { "Your Name" } else { s(cur, "login") })); }
+                if *id == "sticker" { v.push(f("text", "camStickerImg", "Picture Address", "A GIF's or picture's address (on GIPHY or Tenor: right-click it, Copy Image Address).", s(cur, "camStickerImg"), "https://…/your.gif")); }
+                if !matches!(*id, "name" | "live" | "clock" | "sticker") { v.push(f("note", "", "It shows your widget as you've set it up on its own page.", "", "", "")); }
+            v.push(f("buttons", "", "", "", "", "cam:sel:=Done With It"));
+                return ("Webcam Overlay (WIP)".into(), v);
             }
-            let last = CAM_STEPS.len() - 1;
-            let back = if at > 0 { format!("cam:step:{}=Back", at - 1) } else { "=".into() };
-            let next = if at < last { format!("cam:step:{}=Next: {}", at + 1, CAM_STEPS[at + 1]) } else { "=".into() };
-            v.push(f("wiznav", "", &format!("Step {} of {}", at + 1, CAM_STEPS.len()), "", "", &format!("{back}|{next}")));
+            v.push(f("note", "", "The frame goes around your camera on stream. Switch parts on in the list, then drag them to where they go around your camera. In your streaming software you move and size the whole overlay like any source.", "", "", ""));
+            v.push(f("head", "", "Frame", "", "", ""));
+            v.push(f("chips", "camRatio", "Your Camera's Shape", "Pick the shape your camera has on stream, so the frame fits it.", &or("camRatio", "wide"), &CAM_RATIOS.iter().map(|r| format!("{}={}", r.0, r.1)).collect::<Vec<_>>().join("|")));
+            v.push(f("chips", "camShape", "Frame Shape", "", &or("camShape", "rounded"), "rounded=Rounded|square=Square|circle=Circle|hex=Hexagon|arch=Arch"));
+            v.push(f("chips", "camBorder", "Border", "", &or("camBorder", "glow"), "thin=Thin|thick=Thick|double=Double|glow=Glow|neon=Neon Tube|gradient=Gradient|duo=Two-Tone|brackets=Corner Brackets|edge=Edge Light|dashed=Dashed|dotted=Dotted|comic=Comic|glass=Glass"));
+            v.push(f("chips", "camThick", "Line", "How heavy the border is.", &or("camThick", "normal"), "thin=Thin|normal=Normal|thick=Thick|heavy=Heavy"));
+            v.push(f("chips", "suiteColors", "Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
+            v.push(f("head", "", "Extras", "", "", ""));
+            v.push(f("chips", "camAnim", "Animation", "Something moving on the frame. Still keeps it calm.", &or("camAnim", "none"), "none=Still|light=A Light Running Round|pulse=Slow Pulse|breathe=Breathing|hue=Colours Shifting|flash=A Flash Now and Then"));
+            v.push(f("chips", "camDecor", "Decoration", "Something more around the frame.", &or("camDecor", "none"), "none=None|ticks=Corner Ticks|bars=Top and Bottom Bars|sparkle=Sparkles"));
+            v.push(f("toggle", "camShadow", "A Shadow Under It", "Lifts the frame off the game a little.", if on(cur, "camShadow", false) { "true" } else { "false" }, ""));
+            let names = |l: &[String]| match l.len() { 0 => String::new(), 1 => l[0].clone(), n => format!("{} and {}", l[..n - 1].join(", "), l[n - 1]) };
+            if !a.overlaps.is_empty() {
+                let mut said: Vec<String> = a.overlaps.iter().filter(|(_, y)| !y.is_empty()).map(|(x, y)| format!("{x} is over {y}")).collect();
+                said.dedup();
+                if !said.is_empty() { v.push(f("status", "", &format!("{}. Move one somewhere else, or make it smaller.", names(&said)), "", "warn", "")); }
+            }
+            // (a side with two or more parts: stacked or side by side)
+            let shared: Vec<_> = CAM_SIDES.iter().filter(|(side, _)| a.parts.iter().skip(1).filter(|p| p.place == *side).count() >= 2).collect();
+            if !shared.is_empty() { v.push(f("head", "", "Parts Sharing a Side", "", "", "")); }
+            for (side, side_name) in shared {
+                let k = format!("camFlow_{side}");
+            v.push(f("chips", &k, &format!("{side_name} Your Camera"), "How the parts there sit together.", &or(&k, "auto"), "auto=Automatic|column=Stacked|row=Side by Side"));
+            }
+            let (tag, clock) = (on(cur, "camP_name", true), on(cur, "camP_clock", false));
+            v.push(f("head", "", "How They Look", "", "", ""));
+            if tag || clock { v.push(f("chips", "camTheme", "Theme", if tag && clock { "For the name tag and the clock." } else if tag { "For the name tag." } else { "For the clock." }, &or("camTheme", "dark"), "dark=Dark|glass=Glass|neon=Neon|comic=Comic|pastel=Pastel|gradient=Gradient|minimal=Minimal|ribbon=Ribbon|outline=Outline|pixel=Pixel|tape=Label Tape")); }
+            if tag { v.push(f("chips", "camTagAnim", "Name Tag Animation", "", &or("camTagAnim", "none"), "none=Still|shine=A Shine Across It|float=Floating|glow=Glowing")); }
+            v.push(f("chips", "camEnter", "How the Parts Come In", "When the overlay loads, or you change it.", &or("camEnter", "none"), "none=Just There|fade=Fade In|slide=Slide Up|pop=Pop"));
+            v.push(f("head", "", "Add It to Your Stream", "", "", ""));
+            let (w, h) = (a.w.round() as i64, a.h.round() as i64);
+            let url = addr("/cam/main", "").value;
+            v.push(f("note", "", "Add it to your streaming software once. After that, what you change here shows there by itself.", "", "", ""));
+            v.push(step(1, "In your streaming software, add a Browser source. Give it a name, like Webcam Overlay.", "", "", ""));
+            v.push(step(2, &format!("Paste this address. Set Width to {w} and Height to {h}, then click OK."), &url, "", ""));
+            v.push(step(3, "Drag it to where you want your camera. Resize it by its corners, like any source.", "", "", ""));
+            v.push(step(4, "Put your camera under it in your list of sources. Drag your camera's corners until it fills the frame. To trim a side, most streaming software lets you hold Alt while you drag it.", "", "", ""));
+            v.push(step(5, "To move the two together later, click one, hold Ctrl and click the other, then drag.", "", "", ""));
+            v.push(f("status", "", &format!("The overlay is {w} × {h} with the parts you have on now. If you add or take away parts, come back for the new size and set it in the source's Properties. Until you do, it shrinks to fit."), "ok", "", ""));
+            v.push(f("link", "", "See It in a Window", "The real overlay, moving as it will on stream.", "", "realprev:cam"));
             v
         }),
         "tips" => ("Tips and Donations".into(), {
@@ -1978,7 +1949,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             if src != "mine" { v.push(f("toggle", "rainChat", "Each emote said rains", "One for each emote in a chat message. When this is off, only bursts rain.", if on(cur, "rainChat", true) { "true" } else { "false" }, "")); }
             v.extend([
                 f("head", "", "How it rains", "", "", ""),
-                f("chips", "rainDir", "Which Way", "Fountain throws them up from the spot and lets them fall. Burst throws them out all round it. Float drifts them up like bubbles.", &dir, "down=Down|up=Up|left=To the Left|right=To the Right|fountain=Fountain|burst=Burst|float=Float"),
+                f("chips", "rainDir", "Which Way", "Fountain throws them up from the spot and lets them fall. Burst throws them out all around it. Float drifts them up like bubbles.", &dir, "down=Down|up=Up|left=To the Left|right=To the Right|fountain=Fountain|burst=Burst|float=Float"),
                 f("chips", "rainFrom", "From Where", "A spot, such as where your camera is, or all over.", &from, "all=All Over|bl=Bottom Left|br=Bottom Right|tl=Top Left|tr=Top Right|b=Bottom Middle|c=Middle|custom=Your Own Spot"),
             ]);
             if from == "custom" {
@@ -2457,13 +2428,14 @@ mod tests {
         assert_eq!((c.parts.len(), c.w, c.h), (1, 480.0 + 72.0, 480.0 + 72.0));
         let cfg = cam_config(&cur, None);
         assert!(cfg["ratio"] == "square" && cfg["parts"].as_array().unwrap().is_empty() && cfg.get("spot").is_none());
-        // (its setup: three steps, none of them asking where the camera is)
-        for at in 0..CAM_STEPS.len() {
-            CAM_STEP.with(|s| s.set(at));
+        // (its page: nothing asking where the camera is, with a part picked or not)
+        for sel in ["", "name", "alerts"] {
+            CAM_SEL.with(|s| *s.borrow_mut() = sel.into());
             let f = sheet("cam", &cur).1;
-            assert!(f.iter().all(|x| !x.key.starts_with("camSpot") && !matches!(x.key.as_str(), "camX" | "camY" | "camW" | "camH")), "step {at}");
+            assert!(f.iter().all(|x| !x.key.starts_with("camSpot") && !matches!(x.key.as_str(), "camX" | "camY" | "camW" | "camH")), "picked {sel}");
+            assert_eq!(f.iter().any(|x| x.kind == "campart"), !sel.is_empty());
         }
-        CAM_STEP.with(|s| s.set(0));
+        CAM_SEL.with(|s| s.borrow_mut().clear());
     }
 
     #[test]
@@ -2601,7 +2573,7 @@ mod tab_tests {
             assert!(tabs.windows(2).all(|w| w[0].1 < w[1].1), "{id}");
             assert_eq!(lines[tabs[0].1].kind, "head", "{id}");
         }
-        for id in ["twitch", "kick", "moderation", "hud", "cam", "scene"] {
+        for id in ["twitch", "kick", "moderation", "cam", "scene"] {
             assert!(super::tabs_of(id, &super::sheet(id, &cur).1).is_empty(), "{id}");
         }
         let row = super::tab_row(&[("A".into(), 1), ("B".into(), 4)], 1);

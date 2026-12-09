@@ -9,21 +9,6 @@ pub fn frames(v: &str) -> Vec<Value> {
     serde_json::from_str::<Value>(v).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default()
 }
 
-/// The frame a click picks (a point in the screenshot's pixels), -1 for none. The smallest frame under it, as a
-/// small one inside a big one is the one meant; clicked where the picked one is, the next one under it, so a frame
-/// that overlaps others is never out of reach
-pub fn pick(frames: &[Value], px: f32, py: f32, sel: i64) -> i64 {
-    let mut under: Vec<(usize, f32)> = frames.iter().enumerate().filter_map(|(i, f)| {
-        let a = |k: &str| f[k].as_f64().unwrap_or(0.0) as f32;
-        // (the room round it is part of what's drawn, so of what can be clicked)
-        let pad = f["pad"].as_f64().unwrap_or(6.0) as f32;
-        (px >= a("x") - pad && px <= a("x") + a("w") + pad && py >= a("y") - pad && py <= a("y") + a("h") + pad).then(|| (i, a("w") * a("h")))
-    }).collect();
-    under.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let at = under.iter().position(|(i, _)| *i as i64 == sel);
-    match at { Some(at) => under.get((at + 1) % under.len()), None => under.first() }.map(|x| x.0 as i64).unwrap_or(-1)
-}
-
 /// What makes a frame's look, besides its style: carried from one frame to the next made, and to all by Same Look for All
 pub const LOOK_KEYS: [&str; 6] = ["anim", "thick", "round", "fill", "labelStyle", "pulse"];
 
@@ -385,37 +370,8 @@ pub fn boxy(pts: &[(f32, f32)]) -> bool {
     pts.len() < 3 || a > 0.93
 }
 
-/// The convex shape round some points (Andrew's monotone chain), clockwise on screen
-fn convex_hull(mut p: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
-    p.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    p.dedup();
-    if p.len() < 3 { return p; }
-    let cross = |o: (f32, f32), a: (f32, f32), b: (f32, f32)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
-    let mut lower: Vec<(f32, f32)> = Vec::new();
-    for &q in &p { while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], q) <= 0.0 { lower.pop(); } lower.push(q); }
-    let mut upper: Vec<(f32, f32)> = Vec::new();
-    for &q in p.iter().rev() { while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], q) <= 0.0 { upper.pop(); } upper.push(q); }
-    lower.pop();
-    upper.pop();
-    lower.extend(upper);
-    lower
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_click_picks_the_smallest_frame_under_it_then_the_next() {
-        // (a small frame made first, a big one over it made after, and one on its own)
-        let frames = vec![super::frame(100.0, 100.0, 40.0, 40.0, None), super::frame(50.0, 50.0, 400.0, 300.0, None), super::frame(900.0, 900.0, 60.0, 30.0, None)];
-        assert_eq!(super::pick(&frames, 120.0, 120.0, -1), 0, "the small one, though the big one was made after it");
-        assert_eq!(super::pick(&frames, 120.0, 120.0, 0), 1, "clicked again: the one it's inside");
-        assert_eq!(super::pick(&frames, 120.0, 120.0, 1), 0, "and round again");
-        assert_eq!(super::pick(&frames, 300.0, 200.0, -1), 1);
-        assert_eq!(super::pick(&frames, 300.0, 200.0, 1), 1, "the only one there stays picked");
-        assert_eq!(super::pick(&frames, 963.0, 915.0, 0), 2, "in the room round it counts");
-        assert_eq!(super::pick(&frames, 700.0, 700.0, 2), -1, "on nothing: none picked");
-    }
-
     #[test]
     fn a_box_snaps_to_the_square_inside_it() {
         // (a light square, 40 to 120 across and 50 to 110 down, on a dark picture; a rough box drawn round it)

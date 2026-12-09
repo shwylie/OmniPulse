@@ -7830,6 +7830,12 @@ fn tick(shared: &Shared, events: &std::sync::mpsc::Receiver<Event>, n: u64) {
     rhythm_tick(shared, pos);
     if live { mix_tick(shared, pos, dur); }
     while let Ok(ev) = events.try_recv() {
+        // (a song that ends well before its length, or stops on an error: noted, so a cut can be tracked down)
+        if matches!(ev, Event::Ended | Event::Error(_)) && raw_dur > 0 && pos + 8000 < raw_dur {
+            let title = shared.borrow().queue.current().map(|t| t.title.clone()).unwrap_or_default();
+            let why = if let Event::Error(e) = &ev { format!("an error: {e}") } else { "its sound ran out".into() };
+            omnipulse_core::diag::note(&format!("song ended early: \"{title}\" at {} of {} ({why})", fmt_ms(pos), fmt_ms(raw_dur)));
+        }
         match ev {
             Event::Mixed => mix_started(shared),
             Event::Ended if shared.borrow().repeat == "one" => { CHANGE_HOW.with(|h| h.set("ended")); start(shared) }
@@ -8557,6 +8563,8 @@ fn bot_current(shared: &Shared) -> serde_json::Map<String, serde_json::Value> {
     let mut cur = PF_ORIG.with(|o| botpage::current(&saved, &edit, &o.borrow()));
     // (Song Requests' own: the app's settings for which songs and how many, shown on its page with the rest)
     for k in REQ_PREFS { let v = shared.borrow().web.prefs[k].clone(); if !v.is_null() { cur.insert(format!("pref_{k}"), v); } else { cur.remove(&format!("pref_{k}")); } }
+    // (the Scene Creator's wide scene or its tall one: the one its settings are read and kept for)
+    scene::set_tall(cur.get("sceneTall").and_then(|v| v.as_bool()) == Some(true));
     cur
 }
 
@@ -8625,7 +8633,7 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (the app theme's two colours: a palette's "Your Theme's", and where it's left to them)
     let accents = SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().map(|a| theme_accents(&a.web.prefs)))).unwrap_or_else(|| ("#8e9bff".to_string(), "#b48eff".to_string()));
     // (labels, headings, buttons and choices in Title Case, as everywhere in the app; notes and steps are sentences)
-    for x in list.iter_mut().filter(|x| !matches!(x.kind, "note" | "step" | "suiteprev" | "hudedit" | "sceneedit" | "quoterow" | "goalrow" | "addr" | "status" | "wiznav")) {
+    for x in list.iter_mut().filter(|x| !matches!(x.kind, "note" | "step" | "suiteprev" | "hudedit" | "sceneedit" | "camedit" | "quoterow" | "goalrow" | "addr" | "status" | "wiznav")) {
         x.label = botpage::title_case(&x.label);
         if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "tabs") {
             x.extra = x.extra.split('|').map(|o| match o.split_once('=') { Some((id, name)) => format!("{id}={}", botpage::title_case(name)), None => o.to_string() }).collect::<Vec<_>>().join("|");
@@ -8671,10 +8679,10 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
             .map(|(a, b)| (look::Rgb::parse(a).map(|c| c.slint()).unwrap_or_default(), look::Rgb::parse(b).map(|c| c.slint()).unwrap_or_default()))
             .unwrap_or_default();
         // (a split page's column is narrow: a row of choices too wide for it, a dropdown, so none's cut off)
-        let split = BOT_SHEET.with(|b| matches!(b.borrow().as_str(), "panels" | "cam")) || split_page;
+        let split = BOT_SHEET.with(|b| matches!(b.borrow().as_str(), "panels" | "cam" | "scene")) || split_page;
         let wide = names.iter().map(|n| n.chars().count() as f32 * 7.4 + 34.0).sum::<f32>() > 440.0;
         // (not a choice of animation: those keep their buttons, each with its animation playing on it)
-        let anim = matches!(x.key.as_str(), "camAnim" | "camTagAnim" | "camEnter" | "hudF_anim");
+        let anim = matches!(x.key.as_str(), "camAnim" | "camTagAnim" | "camEnter");
         let (kind, n) = if x.kind == "chips" && split && wide && !anim { ("choose", ids.iter().position(|i| *i == x.value).map_or(-1, |i| i as i32)) }
             // (a link row: 1 when it opens a web page, so it shows as one; an action here shows as done here)
             else if x.kind == "link" { (x.kind, i32::from(x.extra.starts_with("url:") || x.extra.starts_with("http"))) }
@@ -8715,17 +8723,43 @@ thread_local! {
 /// picked one's box
 fn scene_stage(ui: &AppWindow, cur: &serde_json::Map<String, serde_json::Value>) {
     let g = ui.global::<SceneLook>();
-    let sel = cur.get("sceneSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
-    let rects: Vec<SceneRect> = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]")).iter().enumerate().map(|(i, it)| {
+    let sel = cur.get(&scene::k("sceneSel")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(-1.0) as i64;
+    let items = scene::items(cur.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]"));
+    let (sw, sh) = { let (w, h) = scene::dims(); (w as f32, h as f32) };
+    let rects: Vec<SceneRect> = items.iter().enumerate().map(|(i, it)| {
         let (x, y, w, h) = scene::rect(it);
         let pic = if it["kind"] == "img" { it["src"].as_str().and_then(overlay_pic) } else { None };
-        SceneRect { x: (x / scene::W) as f32, y: (y / scene::H) as f32, w: (w / scene::W) as f32, h: (h / scene::H) as f32, name: it["name"].as_str().unwrap_or("").into(),
-            has_pic: pic.is_some(), pic: pic.unwrap_or_default(), picked: i as i64 == sel, widget: it["kind"] == "widget", op: (it["op"].as_f64().unwrap_or(100.0) / 100.0).clamp(0.1, 1.0) as f32 }
+        // (a frame: its lines on its box with the room round it, as Game HUD Frames drew them)
+        let frame = scene::is_frame(it);
+        let pad = if frame { it["pad"].as_f64().unwrap_or(6.0) as f32 } else { 0.0 };
+        let (vw, vh) = (w as f32 + pad * 2.0, h as f32 + pad * 2.0);
+        let (d, di, db) = if frame { hud::shape_paths(&hud::points_of(it), vw, vh) } else { Default::default() };
+        SceneRect { x: x as f32 / sw, y: y as f32 / sh, w: w as f32 / sw, h: h as f32 / sh, name: scene::name_of(it).into(), kind: it["kind"].as_str().unwrap_or("").into(),
+            has_pic: pic.is_some(), pic: pic.unwrap_or_default(), picked: i as i64 == sel, widget: it["kind"] == "widget", op: (it["op"].as_f64().unwrap_or(100.0) / 100.0).clamp(0.1, 1.0) as f32,
+            frame, style: it["style"].as_str().unwrap_or("brackets").into(), label: it["label"].as_str().unwrap_or("").into(), pulse: it["pulse"].as_bool() == Some(true),
+            px: pad / sw, py: pad / sh, d: d.into(), di: di.into(), db: db.into(), vw, vh }
     }).collect();
     let picked = usize::try_from(sel).ok().and_then(|i| rects.get(i).cloned());
     g.set_has_sel(picked.is_some());
+    g.set_sel_frame(picked.as_ref().is_some_and(|r| r.frame));
     if let Some(r) = picked { g.set_sel_x(r.x); g.set_sel_y(r.y); g.set_sel_w(r.w); g.set_sel_h(r.h); }
+    // (the picked frame's corners, to fine-tune: as fractions of the scene)
+    let pts: Vec<HudPt> = usize::try_from(sel).ok().and_then(|i| items.get(i)).filter(|f| scene::is_frame(f))
+        .map(|f| hud::corners_px(f).iter().map(|p| HudPt { x: p.0 / sw, y: p.1 / sh }).collect()).unwrap_or_default();
+    g.set_sel_pts(ModelRc::from(Rc::new(VecModel::from(pts))));
     g.set_items(ModelRc::from(Rc::new(VecModel::from(rects))));
+    // (the guide: a screenshot of your game under it all, in the editor only)
+    let path = cur.get(&scene::k("sceneGuidePath")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if GUIDE_SHOT.with(|h| *h.borrow() != path) {
+        g.set_guide(if path.is_empty() { Default::default() } else { slint::Image::load_from_path(std::path::Path::new(&path)).unwrap_or_default() });
+        GUIDE_SHOT.with(|h| *h.borrow_mut() = path.clone());
+    }
+    g.set_has_guide(!path.is_empty());
+    g.set_guide_show(cur.get("sceneGuideShow").and_then(|v| v.as_bool()) != Some(false));
+    g.set_tall(scene::tall());
+    let (u, r) = scene::can_undo_redo(&scene::k("sceneItems"));
+    g.set_can_undo(u);
+    g.set_can_redo(r);
 }
 
 fn bot_paint(shared: &Shared) {
@@ -8788,42 +8822,14 @@ fn bot_paint(shared: &Shared) {
     let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
     for l in lines.iter_mut() { if l.extra.contains("{port}") { l.extra = l.extra.replace("{port}", &port.to_string()); } }
     if sheet == "emoterain" { rain_pics(shared, &cur); }
-    // (Game HUD Frames' editor: the screenshot, and each frame as fractions of it)
-    if sheet == "hud" {
-        let g = ui.global::<HudLook>();
-        let path = cur.get("hudShotPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let had = HUD_SHOT.with(|h| h.borrow().clone());
-        if had != path {
-            g.set_shot(slint::Image::load_from_path(std::path::Path::new(&path)).unwrap_or_default());
-            HUD_SHOT.with(|h| *h.borrow_mut() = path.clone());
-        }
-        let (iw, ih) = (cur.get("hudW").and_then(|v| v.as_f64()).unwrap_or(1920.0) as f32, cur.get("hudH").and_then(|v| v.as_f64()).unwrap_or(1080.0) as f32);
-        g.set_ratio(ih / iw.max(1.0));
-        let sel = cur.get("hudSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
-        let rects: Vec<HudRect> = hud::frames(cur.get("hudFrames").and_then(|v| v.as_str()).unwrap_or("[]")).iter().enumerate().map(|(i, f)| {
-            let a = |k: &str| f[k].as_f64().unwrap_or(0.0) as f32;
-            let pad = f["pad"].as_f64().unwrap_or(6.0) as f32;
-            // (a shaped one's lines, on its box with the room round it, in the screenshot's pixels)
-            let (vw, vh) = (a("w") + pad * 2.0, a("h") + pad * 2.0);
-            let (d, di, db) = hud::shape_paths(&hud::points_of(f), vw, vh);
-            HudRect { x: a("x") / iw, y: a("y") / ih, w: a("w") / iw, h: a("h") / ih, label: f["label"].as_str().unwrap_or("").into(), picked: i as i64 == sel,
-                style: f["style"].as_str().unwrap_or("brackets").into(), px: pad / iw, py: pad / ih, pulse: f["pulse"].as_bool() == Some(true), d: d.into(), di: di.into(), db: db.into(), vw, vh }
-        }).collect();
-        // (the picked one's box, to move or size it by dragging)
-        let picked = usize::try_from(sel).ok().and_then(|i| rects.get(i).cloned());
-        g.set_has_sel(picked.is_some());
-        // (its corners, to fine-tune: as fractions of the screenshot)
-        let sel_pts: Vec<HudPt> = usize::try_from(sel).ok().and_then(|i| hud::frames(cur.get("hudFrames").and_then(|v| v.as_str()).unwrap_or("[]")).get(i).cloned())
-            .map(|f| hud::corners_px(&f).iter().map(|p| HudPt { x: p.0 / iw.max(1.0), y: p.1 / ih.max(1.0) }).collect()).unwrap_or_default();
-        g.set_sel_pts(ModelRc::from(Rc::new(VecModel::from(sel_pts))));
-        if let Some(r) = picked { g.set_sel_x(r.x); g.set_sel_y(r.y); g.set_sel_w(r.w); g.set_sel_h(r.h); }
-        g.set_frames(ModelRc::from(Rc::new(VecModel::from(rects))));
-        let t = ui.global::<Theme>();
+    if sheet == "scene" {
+        scene_stage(&ui, &cur);
+        // (its frames in the Suite's colours, as on stream)
+        let (g, t) = (ui.global::<HudLook>(), ui.global::<Theme>());
         let (a, b) = botpage::suite_colours(&cur).unwrap_or_else(|| theme_accents(&shared.borrow().web.prefs));
         g.set_c1(look::Rgb::parse(&a).map(|c| c.slint()).unwrap_or(t.get_accent()));
         g.set_c2(look::Rgb::parse(&b).map(|c| c.slint()).unwrap_or(t.get_accent_2()));
     }
-    if sheet == "scene" { scene_stage(&ui, &cur); }
     // (the panels' preview: each one's title and line, the set's look)
     if sheet == "panels" {
         let g = ui.global::<PanelLook>();
@@ -8889,8 +8895,15 @@ fn bot_paint(shared: &Shared) {
         // (the parts overlapping something, outlined in the preview)
         let clashing: Vec<String> = arranged.overlaps.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
         let rects: Vec<CamRect> = arranged.parts.into_iter().map(|p| CamRect { clash: p.id != "cam" && clashing.contains(&p.name), id: p.id.into(), label: p.label.into(), x: p.x / aw, y: p.y / ah, w: p.w / aw, h: p.h / ah }).collect();
+        // (the camera's own box, for where a part dragged round it goes; the part picked; every part, on or off, for
+        // the list beside it)
+        if let Some(c) = rects.iter().find(|r| r.id == "cam") { g.set_cam_x(c.x); g.set_cam_y(c.y); g.set_cam_w(c.w); g.set_cam_h(c.h); }
         g.set_rects(ModelRc::from(Rc::new(VecModel::from(rects))));
         g.set_ratio(ah / aw);
+        g.set_sel(botpage::CAM_SEL.with(|c| c.borrow().clone()).into());
+        let list: Vec<CamPartRow> = botpage::CAM_PARTS.iter().map(|(id, name, dflt, _, _)| CamPartRow { id: (*id).into(), name: (*name).into(),
+            on: cur.get(&format!("camP_{id}")).map(|v| v.as_bool() == Some(true) || v.as_str() == Some("true")).unwrap_or(*dflt) }).collect();
+        g.set_list(ModelRc::from(Rc::new(VecModel::from(list))));
         let or = |k: &str, d: &str| cur.get(k).and_then(|v| v.as_str()).filter(|v| !v.is_empty()).unwrap_or(d).to_string();
         g.set_shape(or("camShape", "rounded").into());
         g.set_border(or("camBorder", "glow").into());
@@ -8980,10 +8993,8 @@ fn bot_restart_kept(shared: &Shared) {
 }
 
 thread_local! {
-    /// (the HUD editor's screenshot, as loaded: its file)
-    static HUD_SHOT: RefCell<String> = const { RefCell::new(String::new()) };
-    /// (a nudge's step: 1 pixel, or 10)
-    static HUD_STEP: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+    /// (the Scene Creator's guide screenshot, as loaded into the editor: its file)
+    static GUIDE_SHOT: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// The panels' look and list, as a template keeps them
@@ -8991,6 +9002,11 @@ const PANEL_TPL_KEYS: [&str; 15] = ["panelTheme", "panelShape", "panelHeight", "
 
 fn bot_set(shared: &Shared, key: &str, v: &str) {
     let key = botpage::key_of(key).to_string();
+    // (a change to a scene: what it held kept, to undo)
+    if key == "sceneItems" || key == "sceneTallItems" {
+        let before = bot_current(shared).get(&key).and_then(|x| x.as_str()).unwrap_or("[]").to_string();
+        scene::remember(&key, &before, v);
+    }
     // (Co-Stream switched off with a guest signed in: asked first, as their accounts are signed out and forgotten)
     if key == "sharedOn" && v == "false" {
         let cur = bot_current(shared);
@@ -9026,13 +9042,13 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         return;
     }
     // (the Scene Creator: a thing picked from its list, as a click on it is; a widget added from the widgets' list)
-    if key == "scenePick" { bot_set(shared, "sceneSel", v); bot_paint(shared); return; }
+    if key == "scenePick" { bot_set(shared, &scene::k("sceneSel"), v); bot_paint(shared); return; }
     if key == "sceneAdd" { bot_act(shared, &format!("scene:addw:{v}")); return; }
     // (the picked thing's words, their colour and look, and how see-through it is: kept in it)
     if matches!(key.as_str(), "sceneTxt" | "sceneTxtCol" | "sceneTxtLook" | "sceneOp") {
         let cur = bot_current(shared);
-        let mut items = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]"));
-        let sel = cur.get("sceneSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
+        let mut items = scene::items(cur.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]"));
+        let sel = cur.get(&scene::k("sceneSel")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(-1.0) as i64;
         let Some(it) = usize::try_from(sel).ok().and_then(|i| items.get_mut(i)) else { return };
         match key.as_str() {
             "sceneTxt" => scene::set_words(it, v),
@@ -9043,7 +9059,7 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         }
         let typed = matches!(key.as_str(), "sceneTxt" | "sceneTxtCol");
         let text = scene::text(&items);
-        PF_EDIT.with(|e| if let Some((_, vals)) = e.borrow_mut().as_mut() { vals.insert("sceneItems".into(), serde_json::json!(text)); });
+        PF_EDIT.with(|e| if let Some((_, vals)) = e.borrow_mut().as_mut() { vals.insert(scene::k("sceneItems"), serde_json::json!(text)); });
         pf_mark(shared);
         if typed {
             BOT_TYPING.with(|t| t.set(true)); bot_paint(shared); BOT_TYPING.with(|t| t.set(false));
@@ -9052,8 +9068,40 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         } else { bot_paint(shared); }
         return;
     }
-    // (a HUD frame picked from its list, as a click on it is)
-    if key == "hudPick" { bot_set(shared, "hudSel", v); bot_paint(shared); return; }
+    // (the picked HUD frame's look, in the Scene Creator: kept in it)
+    if let Some(k) = key.strip_prefix("sceneF_") {
+        let cur = bot_current(shared);
+        let mut items = scene::items(cur.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]"));
+        let sel = cur.get(&scene::k("sceneSel")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(-1.0) as i64;
+        let Some(fr) = usize::try_from(sel).ok().and_then(|i| items.get_mut(i)).filter(|f| scene::is_frame(f)) else { return };
+        let j = |v: serde_json::Value| v;
+        match k {
+            "style" => fr["style"] = j(serde_json::json!(v)),
+            // (its shape: traced from the guide, its box, or one of the others)
+            "shape" => frame_fit(&cur, fr, v),
+            "label" => fr["label"] = serde_json::json!(v.chars().filter(|c| !c.is_control()).take(24).collect::<String>()),
+            "pad" => fr["pad"] = serde_json::json!(v.parse::<f64>().unwrap_or(6.0)),
+            "anim" => { fr["anim"] = serde_json::json!(v); fr["pulse"] = serde_json::json!(v == "pulse"); }
+            "thick" => fr["thick"] = serde_json::json!(v.parse::<f64>().unwrap_or(1.0)),
+            "round" => fr["round"] = serde_json::json!(v == "true"),
+            "fill" => fr["fill"] = serde_json::json!(v == "true"),
+            "labelStyle" => fr["labelStyle"] = serde_json::json!(v),
+            _ => return,
+        }
+        let text = scene::text(&items);
+        if k == "label" {
+            // (typed: only the stage and the list drawn again, so the box being typed in stays put)
+            PF_EDIT.with(|e| if let Some((_, vals)) = e.borrow_mut().as_mut() { vals.insert(scene::k("sceneItems"), serde_json::json!(text)); });
+            pf_mark(shared);
+            let ui = shared.borrow().ui.upgrade();
+            if let Some(ui) = ui { scene_stage(&ui, &bot_current(shared)); }
+        } else { bot_set(shared, &scene::k("sceneItems"), &text); bot_paint(shared); }
+        return;
+    }
+    // (the guide screenshot shown under the scene, or hidden)
+    if key == "sceneGuideShow" { bot_keep(shared, &key, serde_json::json!(v == "true")); bot_paint(shared); return; }
+    // (the wide scene or the tall one, to work on: each its own, with its own guide)
+    if key == "sceneTall" { bot_keep(shared, &key, serde_json::json!(v == "true")); bot_current(shared); BLIVE_FILM.with(|f| f.borrow_mut().take()); BLIVE.with(|b| b.borrow_mut().take()); omnipulse_core::widget::creators_preview_set(None); if let Some(ui) = shared.borrow().ui.upgrade() { ui.global::<BLive>().set_live(false); } bot_paint(shared); return; }
     // (who Auto-Ban leaves alone: VIPs and subscribers, a switch each, kept together)
     if let Some(who) = key.strip_prefix("abSpare_") {
         let kept = bot_current(shared).get("abSpare").and_then(|v| v.as_str()).unwrap_or("mods").to_string();
@@ -9081,41 +9129,6 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         let cur = bot_current(shared);
         let get = |k: &str| cur.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         bot_set(shared, "abReasons", &botpage::ab_reason_set(&get("abTerms"), &get("abReasons"), i, v));
-        return;
-    }
-    // (a HUD frame's own (the picked one's), or a nudge: in hudFrames, not settings of their own)
-    if key.starts_with("hudF_") || key == "hudNudge" {
-        let cur = bot_current(shared);
-        let mut frames = hud::frames(cur.get("hudFrames").and_then(|v| v.as_str()).unwrap_or("[]"));
-        let sel = cur.get("hudSel").and_then(|v| v.as_f64()).unwrap_or(-1.0);
-        let Some(fr) = (sel >= 0.0).then(|| frames.get_mut(sel as usize)).flatten() else { return };
-        let mut paint = true;
-        match key.as_str() {
-            "hudF_style" => fr["style"] = serde_json::json!(v),
-            // (its shape: traced from the screenshot, its box, or one of the others)
-            "hudF_shape" => { let path = cur.get("hudShotPath").and_then(|v| v.as_str()).unwrap_or("").to_string(); hud::reshape(hud_images(&path).map(|i| i.0).as_deref(), fr, v); }
-            "hudF_label" => { fr["label"] = serde_json::json!(v); paint = false; }
-            "hudF_pad" => fr["pad"] = serde_json::json!(v.parse::<f64>().unwrap_or(6.0)),
-            "hudF_pulse" => fr["pulse"] = serde_json::json!(v == "true"),
-            "hudF_anim" => { fr["anim"] = serde_json::json!(v); fr["pulse"] = serde_json::json!(v == "pulse"); }
-            "hudF_thick" => fr["thick"] = serde_json::json!(v.parse::<f64>().unwrap_or(1.0)),
-            "hudF_round" => fr["round"] = serde_json::json!(v == "true"),
-            "hudF_fill" => fr["fill"] = serde_json::json!(v == "true"),
-            "hudF_labelStyle" => fr["labelStyle"] = serde_json::json!(v),
-            // (every frame given this one's look: its style, animation, thickness, corners, fill and label style)
-            "hudF_all" => {}
-            _ => {
-                let step = HUD_STEP.with(|s| s.get());
-                if v == "big" { HUD_STEP.with(|s| s.set(if step > 1.0 { 1.0 } else { 10.0 })); bot_paint(shared); return; }
-                let at = |k: &str| fr[k].as_f64().unwrap_or(0.0);
-                let (x, y, w, h) = (at("x"), at("y"), at("w"), at("h"));
-                let (x, y, w, h) = match v { "left" => (x - step, y, w, h), "right" => (x + step, y, w, h), "up" => (x, y - step, w, h), "down" => (x, y + step, w, h),
-                    "wider" => (x - step / 2.0, y, w + step, h), "narrower" => (x + step / 2.0, y, (w - step).max(4.0), h), "taller" => (x, y - step / 2.0, w, h + step), "shorter" => (x, y + step / 2.0, w, (h - step).max(4.0)), _ => (x, y, w, h) };
-                fr["x"] = serde_json::json!(x.round()); fr["y"] = serde_json::json!(y.round()); fr["w"] = serde_json::json!(w.round()); fr["h"] = serde_json::json!(h.round());
-            }
-        }
-        bot_set(shared, "hudFrames", &serde_json::Value::Array(frames).to_string());
-        if paint { bot_paint(shared); }
         return;
     }
     // (a panel template loaded (its settings set again) or deleted, not kept as a setting)
@@ -9446,15 +9459,6 @@ fn bot_act(shared: &Shared, act: &str) {
     if let Some(p) = act.strip_prefix("dockset:") { return panel_open(shared, p); }
     // (Widgets, or Docks: their own page, under the Suite's)
     if act == "widgets" || act == "docks" || act == "creators" { return bot_widgets_open(shared, act); }
-    // (Game HUD Frames: a screenshot chosen; a box drawn (snapped), a frame picked, snapped again, taken away)
-    // (the picked HUD frame nudged: "hudn:<left|right|up|down|wider|...>", ":10" for ten pixels (Shift, on the screenshot))
-    if let Some(rest) = act.strip_prefix("hudn:") {
-        let (dir, ten) = match rest.strip_suffix(":10") { Some(d) => (d, true), None => (rest, false) };
-        let was = HUD_STEP.with(|s| s.replace(if ten { 10.0 } else { 1.0 }));
-        bot_set(shared, "hudNudge", dir);
-        HUD_STEP.with(|s| s.set(was));
-        return;
-    }
     // (Quick Answers: an empty one added to fill in, or one taken away (its ×))
     if let Some(rest) = act.strip_prefix("qa:") {
         let kept = bot_current(shared).get("qaList").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -9496,14 +9500,16 @@ fn bot_act(shared: &Shared, act: &str) {
     // "scene:under:fx,fy" (the picked one clicked: the one under it), "scene:set:fx,fy,fw" (moved or sized by hand),
     // "scene:nudge:dx,dy", and for the picked one: fill, inside, real, centre, front, up, down, back, del, none)
     if let Some(rest) = act.strip_prefix("scene:") {
+        // (the wide scene or the tall one, from the toolbar)
+        if let Some(v) = rest.strip_prefix("tall:") { bot_set(shared, "sceneTall", v); return; }
         let cur = bot_current(shared);
-        let mut items = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]"));
-        let sel = cur.get("sceneSel").and_then(|v| v.as_f64()).unwrap_or(-1.0) as i64;
+        let mut items = scene::items(cur.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]"));
+        let sel = cur.get(&scene::k("sceneSel")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(-1.0) as i64;
         let at = usize::try_from(sel).ok().filter(|i| *i < items.len());
         let nums = |s: &str| s.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).collect::<Vec<_>>();
         let (mut now, mut changed) = (sel, true);
-        if rest == "addimg" || rest == "addtext" || rest.starts_with("addw:") {
-            if items.len() >= 40 { say("That's a lot for one scene. Take something away first."); return; }
+        if rest == "addimg" || rest == "addtext" || rest.starts_with("addw:") || rest.starts_with("fbox:") || rest.starts_with("poly:") {
+            if items.len() >= 60 { say("That's a lot for one scene. Take something away first."); return; }
         }
         if rest == "addimg" {
             let Some(p) = ask_path(rfd::FileDialog::new().set_title("A picture for your scene").add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"]), Ask::Open, { let (s, a) = (shared.clone(), act.to_string()); move || bot_act(&s, &a) }) else { return };
@@ -9514,6 +9520,31 @@ fn bot_act(shared: &Shared, act: &str) {
             }
         } else if rest == "addtext" {
             now = scene::add_words(&mut items) as i64;
+        } else if rest == "undo" || rest == "redo" {
+            // (the last change undone, or done again: nothing picked if what was picked isn't there now)
+            let key = scene::k("sceneItems");
+            let now_text = scene::text(&items);
+            let Some(t) = (if rest == "undo" { scene::undo(&key, &now_text) } else { scene::redo(&key, &now_text) }) else { say(if rest == "undo" { "There's nothing to undo." } else { "There's nothing to redo." }); return };
+            scene::quietly(|| bot_set(shared, &key, &t));
+            if usize::try_from(sel).ok().is_none_or(|i| i >= scene::items(&t).len()) && sel >= 0 { bot_set(shared, &scene::k("sceneSel"), "-1"); }
+            bot_paint(shared);
+            return;
+        } else if rest == "fromwide" {
+            // (the tall scene started from the wide one's things)
+            let wide = scene::items(cur.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]"));
+            let (got, left) = scene::from_wide(&wide);
+            if got.is_empty() { say("Your wide scene has nothing in it to copy."); return; }
+            let n = got.len();
+            items.extend(got);
+            items.truncate(60);
+            now = -1;
+            say(&format!("{n} thing{} from your wide scene {} in your tall one now, in the same places across and down. Move them where they suit a tall stream.{}", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" },
+                if left > 0 { " Your HUD frames weren't copied: a tall stream shows your game differently." } else { "" }));
+        } else if rest == "dup" {
+            let Some(i) = at else { return };
+            if items.len() >= 60 { say("That's a lot for one scene. Take something away first."); return; }
+            let Some(j) = scene::duplicate(&mut items, i) else { return };
+            now = j as i64;
         } else if let Some(id) = rest.strip_prefix("addw:") {
             // (the Webcam Overlay's size is its own, from how it's set up)
             let size = if id == "cam" { let a = botpage::cam_arrange(&cur); Some((a.w as f64, a.h as f64)) } else { None };
@@ -9525,12 +9556,39 @@ fn bot_act(shared: &Shared, act: &str) {
             let n = nums(r);
             if n.len() < 2 { return; }
             now = scene::pick(&items, n[0], n[1]);
-            if now != sel { bot_set(shared, "sceneSel", &now.to_string()); }
+            if now != sel { bot_set(shared, &scene::k("sceneSel"), &now.to_string()); }
             let ui = shared.borrow().ui.upgrade();
             if let Some(ui) = ui { scene_stage(&ui, &bot_current(shared)); }
             return;
         } else if rest == "shown" {
             changed = false;
+        } else if let Some(r) = rest.strip_prefix("sel:") {
+            // (picked from the list beside the stage)
+            now = r.parse::<i64>().ok().filter(|i| *i >= 0 && (*i as usize) < items.len()).unwrap_or(-1);
+            changed = false;
+        } else if let Some(r) = rest.strip_prefix("guide:") {
+            return scene_guide(shared, r, act);
+        } else if let Some(r) = rest.strip_prefix("fbox:") {
+            // (a HUD frame: a box dragged round a part of the HUD on the guide (fractions of the scene), fitted to it)
+            let n = nums(r);
+            if n.len() < 4 { return; }
+            let (x0, y0) = (n[0].min(n[2]).clamp(0.0, 1.0) * scene::dims().0, n[1].min(n[3]).clamp(0.0, 1.0) * scene::dims().1);
+            let (x1, y1) = (n[0].max(n[2]).clamp(0.0, 1.0) * scene::dims().0, n[1].max(n[3]).clamp(0.0, 1.0) * scene::dims().1);
+            if x1 - x0 < 6.0 || y1 - y0 < 6.0 { return; }
+            let mut f = hud::frame(x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32, scene::last_frame(&items));
+            frame_fit(&cur, &mut f, "fit");
+            now = scene::add_frame(&mut items, f) as i64;
+        } else if let Some(r) = rest.strip_prefix("poly:") {
+            // (a HUD frame clicked out corner by corner (fractions of the scene): that shape, as is)
+            let pts: Vec<(f32, f32)> = r.split(';').filter_map(|p| { let n = nums(p); (n.len() == 2).then(|| ((n[0].clamp(0.0, 1.0) * scene::dims().0) as f32, (n[1].clamp(0.0, 1.0) * scene::dims().1) as f32)) }).collect();
+            if pts.len() < 3 { return; }
+            let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+            let (x1, y1) = pts.iter().fold((f32::MIN, f32::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+            let (w, h) = ((x1 - x0).max(4.0), (y1 - y0).max(4.0));
+            let mut f = hud::frame(x0, y0, w, h, scene::last_frame(&items));
+            f["shape"] = serde_json::json!("custom");
+            f["pts"] = serde_json::json!(pts.iter().map(|p| [(((p.0 - x0) / w) * 1000.0).round() / 1000.0, (((p.1 - y0) / h) * 1000.0).round() / 1000.0]).collect::<Vec<_>>());
+            now = scene::add_frame(&mut items, f) as i64;
         } else if let Some(r) = rest.strip_prefix("under:") {
             let n = nums(r);
             if n.len() < 2 { return; }
@@ -9541,7 +9599,31 @@ fn bot_act(shared: &Shared, act: &str) {
             changed = false;
         } else {
             let Some(i) = at else { return };
-            if let Some(r) = rest.strip_prefix("set:") {
+            let frame = scene::is_frame(&items[i]);
+            if let Some(r) = rest.strip_prefix("setbox:") {
+                // (a frame moved or sized: any shape)
+                let n = nums(r);
+                if n.len() < 4 { return; }
+                scene::set_free_box(&mut items[i], n[0], n[1], n[2], n[3]);
+            } else if let Some(r) = rest.strip_prefix("pt:").or_else(|| rest.strip_prefix("ptadd:")).or_else(|| rest.strip_prefix("ptdel:")).filter(|_| frame) {
+                // (fine-tuning the picked frame: a corner moved ("pt:i:x,y", fractions of the scene), one added in the
+                // middle of the edge after corner i, or one taken away (never under three))
+                let f = &mut items[i];
+                let mut pts = hud::corners_px(f);
+                let (k, to) = r.split_once(':').map(|(k, to)| (k, nums(to))).unwrap_or((r, Vec::new()));
+                let Some(k) = k.parse::<usize>().ok().filter(|k| *k < pts.len()) else { return };
+                if rest.starts_with("ptadd:") { let n = pts[(k + 1) % pts.len()]; pts.insert(k + 1, ((pts[k].0 + n.0) / 2.0, (pts[k].1 + n.1) / 2.0)); }
+                else if rest.starts_with("ptdel:") { if pts.len() > 3 { pts.remove(k); } else { say("A frame needs at least three corners."); return; } }
+                else if to.len() == 2 { pts[k] = ((to[0].clamp(0.0, 1.0) * scene::dims().0) as f32, (to[1].clamp(0.0, 1.0) * scene::dims().1) as f32); }
+                hud::set_corners(f, &pts);
+            } else if rest == "snap" && frame {
+                frame_fit(&cur, &mut items[i], "snap");
+            } else if rest == "same" && frame {
+                // (every frame given the picked one's look)
+                let from = items[i].clone();
+                for f in items.iter_mut().filter(|f| scene::is_frame(f)) { f["style"] = from["style"].clone(); for k in hud::LOOK_KEYS { if from[k].is_null() { if let Some(o) = f.as_object_mut() { o.remove(k); } } else { f[k] = from[k].clone(); } } }
+                say("Every frame has this one's look now.");
+            } else if let Some(r) = rest.strip_prefix("set:") {
                 let n = nums(r);
                 if n.len() < 3 { return; }
                 scene::set_box(&mut items[i], n[0], n[1], n[2]);
@@ -9558,111 +9640,8 @@ fn bot_act(shared: &Shared, act: &str) {
                 now = -1;
             } else { return; }
         }
-        if changed { bot_set(shared, "sceneItems", &scene::text(&items)); }
-        if now != sel { bot_set(shared, "sceneSel", &now.to_string()); }
-        bot_paint(shared);
-        return;
-    }
-    if let Some(rest) = act.strip_prefix("hud:") {
-        let cur = bot_current(shared);
-        let mut frames = hud::frames(cur.get("hudFrames").and_then(|v| v.as_str()).unwrap_or("[]"));
-        let (iw, ih) = (cur.get("hudW").and_then(|v| v.as_f64()).unwrap_or(1920.0) as f32, cur.get("hudH").and_then(|v| v.as_f64()).unwrap_or(1080.0) as f32);
-        let path = cur.get("hudShotPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let imgs = || hud_images(&path);
-        let sel = cur.get("hudSel").and_then(|v| v.as_f64()).unwrap_or(-1.0);
-        let nums = |s: &str| s.split(',').filter_map(|x| x.parse::<f32>().ok()).collect::<Vec<_>>();
-        // (a screenshot pasted: the clipboard's picture, kept as a PNG in OmniPulse's folder, then as a chosen one)
-        let pasted = if rest == "paste" {
-            let img = arboard::Clipboard::new().and_then(|mut c| c.get_image());
-            let Ok(img) = img else { say("There's no picture on the clipboard. Take one with Win+Shift+S over your game, then paste."); return };
-            let Some(buf) = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) else { say("That picture couldn't be read."); return };
-            let Some(dir) = omnipulse_core::data_dir().ok().map(|d| d.join("hud")) else { return };
-            let _ = std::fs::create_dir_all(&dir);
-            let file = dir.join(format!("screenshot-{}.png", omnipulse_core::now_secs()));
-            if let Err(e) = buf.save(&file) { say(&format!("Couldn't keep the screenshot: {e}")); return; }
-            Some(file)
-        } else { None };
-        if rest == "shot" || pasted.is_some() {
-            let p = match pasted { Some(p) => p, None => { let Some(p) = ask_path(rfd::FileDialog::new().set_title("A screenshot of your game").add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]), Ask::Open, { let (s, a) = (shared.clone(), act.to_string()); move || bot_act(&s, &a) }) else { return }; p } };
-            let file = p.to_string_lossy().to_string();
-            let Ok((w, h)) = image::image_dimensions(&p) else { say("That picture couldn't be read."); return };
-            match omnipulse_core::widget::overlay_media(&file, false) {
-                Ok(url) => { bot_set(shared, "hudShot", &url); bot_set(shared, "hudShotPath", &file); bot_set(shared, "hudW", &w.to_string()); bot_set(shared, "hudH", &h.to_string()); bot_set(shared, "hudSel", "-1"); }
-                Err(e) => { say(&e); return; }
-            }
-        } else if let Some(r) = rest.strip_prefix("add:") {
-            // (a box, as fractions of the screenshot: in its pixels, snapped to the element inside)
-            let n = nums(r);
-            if n.len() == 4 {
-                let (x0, y0, x1, y1) = (n[0].min(n[2]) * iw, n[1].min(n[3]) * ih, n[0].max(n[2]) * iw, n[1].max(n[3]) * ih);
-                // (wrapped in the element's own shape if it isn't a box, else snapped to its edges)
-                let mut f = hud::frame(x0, y0, x1 - x0, y1 - y0, frames.last());
-                if let Some((rgb, g)) = imgs() { hud::fit(&rgb, &g, &mut f, x0, y0, x1 - x0, y1 - y0); }
-                frames.push(f);
-                bot_set(shared, "hudSel", &(frames.len() - 1).to_string());
-            }
-        } else if let Some(r) = rest.strip_prefix("poly:") {
-            // (an outline clicked out corner by corner, as fractions of the screenshot: a frame of that shape, as is)
-            let pts: Vec<(f32, f32)> = r.split(';').filter_map(|p| { let n = nums(p); (n.len() == 2).then(|| (n[0].clamp(0.0, 1.0) * iw, n[1].clamp(0.0, 1.0) * ih)) }).collect();
-            if pts.len() >= 3 {
-                let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
-                let (x1, y1) = pts.iter().fold((f32::MIN, f32::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
-                let (w, h) = ((x1 - x0).max(4.0), (y1 - y0).max(4.0));
-                let mut f = hud::frame(x0, y0, w, h, frames.last());
-                f["shape"] = serde_json::json!("custom");
-                f["pts"] = serde_json::json!(pts.iter().map(|p| [(((p.0 - x0) / w) * 1000.0).round() / 1000.0, (((p.1 - y0) / h) * 1000.0).round() / 1000.0]).collect::<Vec<_>>());
-                frames.push(f);
-                bot_set(shared, "hudSel", &(frames.len() - 1).to_string());
-            }
-        } else if let Some(r) = rest.strip_prefix("pt:").or_else(|| rest.strip_prefix("ptadd:")).or_else(|| rest.strip_prefix("ptdel:")) {
-            // (fine-tuning the picked frame: a corner moved ("pt:i:x,y", as fractions of the screenshot), one added in
-            // the middle of the edge after corner i, or one taken away (never under three))
-            if let Some(f) = (sel >= 0.0).then(|| frames.get_mut(sel as usize)).flatten() {
-                let mut pts = hud::corners_px(f);
-                let (i, to) = r.split_once(':').map(|(i, to)| (i, nums(to))).unwrap_or((r, Vec::new()));
-                if let Some(i) = i.parse::<usize>().ok().filter(|i| *i < pts.len()) {
-                    if rest.starts_with("ptadd:") { let n = pts[(i + 1) % pts.len()]; pts.insert(i + 1, ((pts[i].0 + n.0) / 2.0, (pts[i].1 + n.1) / 2.0)); }
-                    else if rest.starts_with("ptdel:") { if pts.len() > 3 { pts.remove(i); } else { say("A frame needs at least three corners."); } }
-                    else if to.len() == 2 { pts[i] = (to[0].clamp(0.0, 1.0) * iw, to[1].clamp(0.0, 1.0) * ih); }
-                    hud::set_corners(f, &pts);
-                }
-            }
-        } else if let Some(r) = rest.strip_prefix("pick:") {
-            let n = nums(r);
-            if n.len() == 2 {
-                bot_set(shared, "hudSel", &hud::pick(&frames, n[0] * iw, n[1] * ih, sel as i64).to_string());
-            }
-        } else if let Some(r) = rest.strip_prefix("set:") {
-            // (the picked frame moved or sized by dragging it: its new box, as fractions of the screenshot, as is)
-            let n = nums(r);
-            if let (4, Some(f)) = (n.len(), (sel >= 0.0).then(|| frames.get_mut(sel as usize)).flatten()) {
-                f["x"] = serde_json::json!((n[0] * iw).round()); f["y"] = serde_json::json!((n[1] * ih).round());
-                f["w"] = serde_json::json!((n[2] * iw).round().max(4.0)); f["h"] = serde_json::json!((n[3] * ih).round().max(4.0));
-            }
-        } else if rest == "snap" {
-            // (fitted again where it is: traced again if it's traced, else snapped, its shape kept)
-            if let (Some((rgb, g)), Some(f)) = (imgs(), (sel >= 0.0).then(|| frames.get_mut(sel as usize)).flatten()) {
-                let shape = f["shape"].as_str().unwrap_or("rect").to_string();
-                if shape == "auto" { hud::reshape(Some(&rgb), f, "auto"); } else {
-                    let a = |k: &str| f[k].as_f64().unwrap_or(0.0) as f32;
-                    let (x, y, w, h) = hud::snap(&g, a("x"), a("y"), a("w"), a("h"));
-                    f["x"] = serde_json::json!(x); f["y"] = serde_json::json!(y); f["w"] = serde_json::json!(w); f["h"] = serde_json::json!(h);
-                    if shape != "rect" { hud::reshape(None, f, &shape); }
-                }
-            }
-        } else if rest == "same" && sel >= 0.0 && (sel as usize) < frames.len() {
-            // (every frame given the picked one's look)
-            let from = frames[sel as usize].clone();
-            for f in frames.iter_mut() { f["style"] = from["style"].clone(); for k in hud::LOOK_KEYS { if from[k].is_null() { if let Some(o) = f.as_object_mut() { o.remove(k); } } else { f[k] = from[k].clone(); } } }
-            say("Every frame has this one's look now.");
-        } else if rest == "del" && sel >= 0.0 && (sel as usize) < frames.len() {
-            frames.remove(sel as usize);
-            bot_set(shared, "hudSel", "-1");
-        } else if rest == "none" {
-            // (Done, or Esc on the screenshot: none picked)
-            bot_set(shared, "hudSel", "-1");
-        }
-        bot_set(shared, "hudFrames", &serde_json::Value::Array(frames).to_string());
+        if changed { bot_set(shared, &scene::k("sceneItems"), &scene::text(&items)); }
+        if now != sel { bot_set(shared, &scene::k("sceneSel"), &now.to_string()); }
         bot_paint(shared);
         return;
     }
@@ -9679,8 +9658,11 @@ fn bot_act(shared: &Shared, act: &str) {
         say(&format!("Saved the template \"{name}\". Click Save to keep it."));
         return;
     }
+    // (Game HUD Frames is part of the Scene Creator now: its old page opens the scene)
+    if act == "sheet:hud" { return bot_act(shared, "sheet:scene"); }
     if let Some(id) = act.strip_prefix("sheet:") {
         botpage::AB_OPEN.with(|c| c.set(-1));
+        if id == "scene" { scene_take_hud(shared); }
         botpage::hype_try("");
         // (Ko-fi's: a webhook address of your own on the relay, made the first time)
         // (and Throne's and Fourthwall's, each its own, the same way)
@@ -9727,8 +9709,28 @@ fn bot_act(shared: &Shared, act: &str) {
         return;
     }
     // (the webcam overlay's setup: to another step)
-    if let Some(n) = act.strip_prefix("cam:step:").and_then(|n| n.parse::<usize>().ok()) {
-        botpage::CAM_STEP.with(|c| c.set(n.min(botpage::CAM_STEPS.len() - 1)));
+    // (the Webcam Overlay's editor: a part picked ("cam:sel:<id>", "" for none); switched on or off from the list
+    // ("cam:toggle:<id>": picked when it's switched on); dragged to another side of the camera
+    // ("cam:place:<id>:<above|below|left|right|in-top|in-bottom|corner>"))
+    if let Some(id) = act.strip_prefix("cam:sel:") {
+        let id = if botpage::CAM_PARTS.iter().any(|p| p.0 == id) { id } else { "" };
+        botpage::CAM_SEL.with(|c| *c.borrow_mut() = id.to_string());
+        return bot_paint(shared);
+    }
+    if let Some(id) = act.strip_prefix("cam:toggle:") {
+        let Some(p) = botpage::CAM_PARTS.iter().find(|p| p.0 == id) else { return };
+        let k = format!("camP_{id}");
+        let cur = bot_current(shared);
+        let was = cur.get(&k).map(|v| v.as_bool() == Some(true) || v.as_str() == Some("true")).unwrap_or(p.2);
+        botpage::CAM_SEL.with(|c| { let mut c = c.borrow_mut(); if !was { *c = id.to_string(); } else if *c == id { c.clear(); } });
+        bot_set(shared, &k, if was { "false" } else { "true" });
+        return bot_paint(shared);
+    }
+    if let Some(r) = act.strip_prefix("cam:place:") {
+        let Some((id, place)) = r.split_once(':') else { return };
+        if !botpage::CAM_PARTS.iter().any(|p| p.0 == id) || !(place == "corner" || botpage::CAM_SIDES.iter().any(|s| s.0 == place)) { return; }
+        botpage::CAM_SEL.with(|c| *c.borrow_mut() = id.to_string());
+        bot_set(shared, &format!("camP_{id}Place"), place);
         return bot_paint(shared);
     }
     // (a platform's row in Tips and Donations: opened, or shut)
@@ -9747,7 +9749,7 @@ fn bot_act(shared: &Shared, act: &str) {
     // (the Webcam Overlay or the HUD frames as they really are, moving: the real page, in a window of its own)
     if let Some(which) = act.strip_prefix("realprev:") {
         let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
-        let (path, title) = match which { "hud" => ("/hud?preview=1", "Game HUD Frames Preview"), "games" => ("/games/full?window=1", "Chat Games"), "scene" => ("/scene?preview=1", "Scene Preview"), _ => ("/cam/main?preview=1", "Webcam Overlay Preview") };
+        let (path, title) = match which { "hud" => ("/hud?preview=1", "Game HUD Frames Preview"), "games" => ("/games/full?window=1", "Chat Games"), "scene" => (if scene::tall() { "/scene?preview=1&tall=1" } else { "/scene?preview=1" }, "Scene Preview"), _ => ("/cam/main?preview=1", "Webcam Overlay Preview") };
         if let Err(e) = web_preview(&format!("real-{which}"), title, &format!("http://127.0.0.1:{port}{path}"), 1120, 630) { say(&e); }
         return;
     }
@@ -11739,7 +11741,8 @@ fn bot_live(shared: &Shared) {
     let (x, y, w, h) = (g.get_x(), g.get_y(), g.get_w(), g.get_h());
     // (all of it within the page's room: under the page's title, above the player. The HUD editor's, zoomed in, is
     // bigger than its stage: some of it in sight is enough)
-    let seen = if which == "hud" { y + h > 150.0 && y < win_h - 96.0 } else { y >= 150.0 && y + h <= win_h - 96.0 };
+    let zooms = which == "hud" || which == "scene";
+    let seen = if zooms { y + h > 150.0 && y < win_h - 96.0 } else { y >= 150.0 && y + h <= win_h - 96.0 };
     let show = seen && !menu && !live_covered(&ui, x, w) && w > 8.0 && h > 8.0 && !ui.window().is_minimized();
     let show = web_still("creator", (x, y, w, h)) && web_ok(&ui) && show;
     // (drawn from pictures: the real page out of sight to the window's left, the spot's size, never over the window)
@@ -11754,8 +11757,12 @@ fn bot_live(shared: &Shared) {
         let r = ui.global::<HudLook>().get_ratio().max(0.1) as f64;
         let sw = cur.get("hudW").and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).filter(|w| *w >= 320.0).unwrap_or(1920.0).min(3840.0);
         (sw, sw * r)
+    } else if which == "scene" {
+        // (the scene's: at its own size, 1920 × 1080 (or 1080 × 1920 when it's the tall one), for the same reason:
+        // its frames' lines as on stream, zoomed in)
+        scene::dims()
     } else { (w as f64, h as f64) };
-    let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(if which == "hud" { -rw - 400.0 } else { px }, py).into(), size: wry::dpi::LogicalSize::new(rw, rh).into() };
+    let rect = wry::Rect { position: wry::dpi::LogicalPosition::new(if zooms { -rw - 400.0 } else { px }, py).into(), size: wry::dpi::LogicalSize::new(rw, rh).into() };
     // (the page's settings as they are, given to the Suite for what the overlay would be: when they change)
     let tick = BLIVE_TICK.with(|t| { t.set(t.get().wrapping_add(1)); t.get() });
     if tick % 2 == 0 {
@@ -11768,7 +11775,7 @@ fn bot_live(shared: &Shared) {
             // (the Webcam Overlay's is made here, so it shows with the Suite off too; the HUD frames' is the chatbot's)
             // (the scene's is made here too: it's only what's in it and where)
             if which == "scene" {
-                omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [scene::config(&scene::items(vals.get("sceneItems").and_then(|v| v.as_str()).unwrap_or("[]")))] })));
+                omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [scene::config(&scene::items(vals.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]")))] })));
             } else if which == "cam" {
                 omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [botpage::cam_config(&vals, botpage::suite_colours(&vals).or_else(|| Some(theme_accents(&shared.borrow().web.prefs))))] })));
             } else if let Some(p) = plugrun::get(BOT) {
@@ -11785,7 +11792,7 @@ fn bot_live(shared: &Shared) {
         if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); }
         if integrations::widget_start(&prefs).is_none() { let _ = integrations::widget_start(&on); }
         if let Ok(d) = omnipulse_core::data_dir() { unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", d.join("webview")); } }
-        let url = format!("http://127.0.0.1:{port}{}", if which == "scene" { "/scene?live=1" } else if which == "hud" { "/hud?live=1" } else if which == "vis" { "/vis" } else { "/cam/main?preview=1&live=1" });
+        let url = format!("http://127.0.0.1:{port}{}", if which == "scene" { if scene::tall() { "/scene?live=1&tall=1" } else { "/scene?live=1" } } else if which == "hud" { "/hud?live=1" } else if which == "vis" { "/vis" } else { "/cam/main?preview=1&live=1" });
         use slint::winit_030::WinitWindowAccessor;
         let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let l2 = loaded.clone();
@@ -11886,6 +11893,102 @@ fn hud_images(path: &str) -> Option<(Rc<image::RgbImage>, Rc<image::GrayImage>)>
         *s.borrow_mut() = Some((path.to_string(), rgb.clone(), g.clone()));
         Some((rgb, g))
     })
+}
+
+/// The Scene Creator's guide screenshot, as pictures to fit frames to, and how many of its pixels there are to one
+/// of the scene's (across, down)
+fn guide_imgs(cur: &serde_json::Map<String, serde_json::Value>) -> Option<(Rc<image::RgbImage>, Rc<image::GrayImage>, f32, f32)> {
+    let path = cur.get(&scene::k("sceneGuidePath")).and_then(|v| v.as_str()).filter(|p| !p.is_empty())?;
+    let (rgb, g) = hud_images(path)?;
+    let (kx, ky) = { let (w, h) = scene::dims(); (rgb.width() as f32 / w as f32, rgb.height() as f32 / h as f32) };
+    Some((rgb, g, kx, ky))
+}
+
+/// A frame's box made bigger by kx across and ky down: from the scene's pixels to the guide's, and back
+fn frame_scale(f: &mut serde_json::Value, kx: f32, ky: f32) {
+    for (k, m) in [("x", kx), ("w", kx), ("y", ky), ("h", ky)] { let v = f[k].as_f64().unwrap_or(0.0) as f32 * m; f[k] = serde_json::json!(v); }
+}
+
+/// A frame in the scene fitted to what's in its box on the guide: "fit" a box just drawn (wrapped round the part's
+/// own shape, or snapped to its edges), "snap" fitted again where it is, or a shape given ("auto" traced again).
+/// With no guide, a shape is drawn in its box as it is
+fn frame_fit(cur: &serde_json::Map<String, serde_json::Value>, f: &mut serde_json::Value, how: &str) {
+    let Some((rgb, g, kx, ky)) = guide_imgs(cur) else { if how != "fit" && how != "snap" { hud::reshape(None, f, how); } return };
+    frame_scale(f, kx, ky);
+    let a = |f: &serde_json::Value, k: &str| f[k].as_f64().unwrap_or(0.0) as f32;
+    match how {
+        "fit" => { let (x, y, w, h) = (a(f, "x"), a(f, "y"), a(f, "w"), a(f, "h")); hud::fit(&rgb, &g, f, x, y, w, h); }
+        "snap" => {
+            let shape = f["shape"].as_str().unwrap_or("rect").to_string();
+            if shape == "auto" { hud::reshape(Some(&*rgb), f, "auto"); } else {
+                let (x, y, w, h) = hud::snap(&g, a(f, "x"), a(f, "y"), a(f, "w"), a(f, "h"));
+                f["x"] = serde_json::json!(x); f["y"] = serde_json::json!(y); f["w"] = serde_json::json!(w); f["h"] = serde_json::json!(h);
+                if shape != "rect" { hud::reshape(None, f, &shape); }
+            }
+        }
+        s => hud::reshape(Some(&*rgb), f, s),
+    }
+    frame_scale(f, 1.0 / kx, 1.0 / ky);
+    for k in ["x", "y", "w", "h"] { let v = f[k].as_f64().unwrap_or(0.0).round(); f[k] = serde_json::json!(if k == "w" || k == "h" { v.max(4.0) } else { v }); }
+}
+
+/// The Scene Creator's guide: a screenshot of your game pasted ("paste", from Win+Shift+S or Print Screen) or
+/// chosen ("choose"), kept as a PNG in OmniPulse's folder; or let go ("forget"). Only the editor shows it
+fn scene_guide(shared: &Shared, how: &str, act: &str) {
+    let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
+    if how == "forget" {
+        for k in ["sceneGuide", "sceneGuidePath", "sceneGuideW", "sceneGuideH"] { bot_set(shared, &scene::k(k), ""); }
+        return bot_paint(shared);
+    }
+    let p = if how == "paste" {
+        let img = arboard::Clipboard::new().and_then(|mut c| c.get_image());
+        let Ok(img) = img else { say("There's no picture on the clipboard. Take one with Win+Shift+S over your game, then paste."); return };
+        let Some(buf) = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) else { say("That picture couldn't be read."); return };
+        let Some(dir) = omnipulse_core::data_dir().ok().map(|d| d.join("hud")) else { return };
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join(format!("screenshot-{}.png", omnipulse_core::now_secs()));
+        if let Err(e) = buf.save(&file) { say(&format!("Couldn't keep the screenshot: {e}")); return; }
+        file
+    } else {
+        let Some(p) = ask_path(rfd::FileDialog::new().set_title("A screenshot of your game").add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]), Ask::Open, { let (s, a) = (shared.clone(), act.to_string()); move || bot_act(&s, &a) }) else { return };
+        p
+    };
+    let file = p.to_string_lossy().to_string();
+    let Ok((w, h)) = image::image_dimensions(&p) else { say("That picture couldn't be read."); return };
+    match omnipulse_core::widget::overlay_media(&file, false) {
+        Ok(url) => {
+            for (k, v) in [("sceneGuide", url.as_str()), ("sceneGuidePath", file.as_str()), ("sceneGuideW", &w.to_string()), ("sceneGuideH", &h.to_string())] { bot_set(shared, &scene::k(k), v); }
+            bot_keep(shared, "sceneGuideShow", serde_json::json!(true));
+            // (another shape than the scene's: stretched to it, as your streaming software stretches the game)
+            if ((w as f64 / h.max(1) as f64) - scene::dims().0 / scene::dims().1).abs() > 0.05 { say(if scene::tall() { "That screenshot isn't 9:16, so it's stretched to fit your tall scene. Take one of your vertical canvas to line things up exactly." } else { "That screenshot isn't 16:9, so it's stretched to fit your scene, the way your streaming software stretches your game to fit." }); }
+        }
+        Err(e) => { say(&e); return; }
+    }
+    bot_paint(shared);
+}
+
+/// Game HUD Frames' frames, made before they were part of the Scene Creator: brought into the scene once, with
+/// their screenshot as its guide. They're changes like any other, kept when you click Save
+fn scene_take_hud(shared: &Shared) {
+    let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
+    let cur = bot_current(shared);
+    let get = |k: &str| cur.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if cur.get("sceneHudMoved").is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true")) { return; }
+    let frames = hud::frames(&get("hudFrames"));
+    if frames.is_empty() { return; }
+    let mut items = scene::items(&get("sceneItems"));
+    let num = |k: &str| cur.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0.0);
+    let (hw, hh) = (num("hudW"), num("hudH"));
+    let n = scene::from_hud(&mut items, &frames, if hw > 0.0 { hw } else { scene::WIDE.0 }, if hh > 0.0 { hh } else { scene::WIDE.1 });
+    bot_set(shared, "sceneItems", &scene::text(&items));
+    if get("sceneGuidePath").is_empty() && !get("hudShotPath").is_empty() {
+        for (to, from) in [("sceneGuide", "hudShot"), ("sceneGuidePath", "hudShotPath"), ("sceneGuideW", "hudW"), ("sceneGuideH", "hudH")] {
+            let v = cur.get(from).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+            bot_set(shared, to, &v);
+        }
+    }
+    bot_set(shared, "sceneHudMoved", "true");
+    say(&if n == 1 { "Your HUD frame is in your scene now, over your screenshot. Click Save to keep it there.".to_string() } else { format!("Your {n} HUD frames are in your scene now, over your screenshot. Click Save to keep them there.") });
 }
 
 /// A picture of yours on the widgets' server (/overlay/...), as the app shows it: read from disk once
@@ -19081,7 +19184,7 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("sweep") {
                 // (OMNIPULSE_SWEEP_PAGES="goals,cam": only those)
                 let only: Vec<&'static str> = std::env::var("OMNIPULSE_SWEEP_PAGES").ok().map(|v| v.split(',').map(|x| &*Box::leak(x.trim().to_string().into_boxed_str())).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
-                let all = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "hud", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+                let all = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
                 let pages: Vec<&'static str> = if only.is_empty() { all.to_vec() } else { only };
                 let short = std::env::var_os("OMNIPULSE_SWEEP_HEIGHTS").is_some();
                 let mut v: Vec<(u64, &'static str)> = vec![(6, if short { "size:1500:950" } else { "size:1000:900" })];
@@ -19103,8 +19206,19 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("modpage") { vec![(6, "size:1500:950"), (7, "modon"), (8, "nav:settings"), (9, "cat:Streaming"), (30, "modfake"), (31, "nav:mod"), (70, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("dockspage") { vec![(6, "size:1500:950"), (7, "bot:docks"), (10, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("pointspage") { vec![(6, "size:1500:950"), (7, "bot:sheet:points"), (8, "botset:pointsOn=true"), (9, "botset:pointsCurrency=channel"), (11, "end")] }
-            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("hudshape") { vec![(6, "size:1500:950"), (7, "bot:sheet:hud"), (8, "hudsample"), (10, "bot:hud:add:0.238,0.896,0.288,0.956"), (11, "bot:hud:add:0.29,0.896,0.339,0.956"), (12, "bot:hud:add:0.463,0.837,0.537,0.953"), (13, "bot:hud:add:0.673,0.896,0.723,0.956"), (14, "bot:hud:add:0.781,0.88,0.976,0.956"), (16, "bot:hud:none"), (17, "end")] }
-            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("camwiz") { vec![(6, "size:1500:950"), (7, "bot:sheet:cam"), (9, "bot:cam:step:0"), (11, "bot:cam:step:1"), (13, "scroll:700"), (15, "bot:cam:step:2"), (17, "end")] }
+            // (OMNIPULSE_SELFTEST_PLAN=scenestudio: the Scene Creator's editor with a made-up game's screenshot under it,
+            // two HUD frames dragged round its minimap and health bar, one given a label and a style, words and a widget
+            // added, then the same in a small window)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("scenestudio") { vec![(6, "size:1500:950"), (8, "bot:sheet:scene"), (9, "guidesample"), (11, "bot:scene:fbox:0.815,0.035,0.985,0.32"), (12, "bot:scene:fbox:0.025,0.88,0.255,0.94"), (13, "botset:sceneF_label=HEALTH"), (14, "botset:sceneF_style=neon"), (16, "bot:scene:addtext"), (18, "bot:scene:addw:timer"), (20, "bot:scene:none"), (22, "size:1100:700"), (24, "bot:scene:sel:0"), (26, "end")] }
+            // (OMNIPULSE_SELFTEST_PLAN=scenetall: the tall scene (9:16): switched to, words, a timer and the chat added, a
+            // frame drawn, then back to the wide one and to the tall one again, in a small window too)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("scenetall") { vec![(6, "size:1500:950"), (8, "bot:sheet:scene"), (9, "bot:scene:tall:true"), (10, "bot:scene:addw:chat"), (11, "bot:scene:addtext"), (12, "bot:scene:addw:timer"), (13, "bot:scene:fbox:0.1,0.05,0.9,0.2"), (14, "bot:scene:none"), (16, "bot:scene:tall:false"), (18, "bot:scene:tall:true"), (19, "bot:scene:sel:1"), (21, "size:1100:700"), (23, "end")] }
+            // (OMNIPULSE_SELFTEST_PLAN=sceneundo: words and a timer in the wide scene, the tall one started from them, a
+            // copy made, then undone and redone)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("sceneundo") { vec![(6, "size:1500:950"), (8, "bot:sheet:scene"), (9, "bot:scene:tall:false"), (10, "bot:scene:addtext"), (11, "bot:scene:addw:timer"), (12, "bot:scene:none"), (13, "bot:scene:tall:true"), (15, "bot:scene:fromwide"), (17, "bot:scene:sel:1"), (18, "bot:scene:dup"), (20, "bot:scene:undo"), (22, "bot:scene:undo"), (24, "bot:scene:redo"), (26, "end")] }
+            // (OMNIPULSE_SELFTEST_PLAN=scenefromhud: frames made on Game HUD Frames' old page brought into the scene when it's opened)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("scenefromhud") { vec![(6, "size:1500:950"), (7, "hudsample"), (8, "botset:hudFrames=[{\"x\":1590,\"y\":50,\"w\":280,\"h\":280,\"style\":\"glow\",\"label\":\"MAP\",\"pad\":6},{\"x\":60,\"y\":960,\"w\":420,\"h\":50,\"style\":\"brackets\",\"pad\":6}]"), (9, "bot:sheet:scene"), (12, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("camedit") { vec![(6, "size:1500:950"), (7, "bot:sheet:cam"), (9, "bot:cam:toggle:chat"), (11, "bot:cam:place:chat:right"), (12, "bot:cam:toggle:clock"), (13, "bot:cam:place:clock:in-bottom"), (14, "bot:cam:sel:name"), (16, "bot:cam:sel:"), (17, "scroll:900"), (19, "size:1100:700"), (21, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("icons") { vec![(6, "size:1500:950"), (7, "bot:sheet:panels"), (9, "bot:pnl:1:icon:trophy"), (11, "click:933,309"), (13, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("words") { vec![(6, "size:1500:950"), (7, "bot:sheet:panels"), (9, "bot:pnl:0:edit"), (13, "wordsbold"), (16, "wordsgot"), (18, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("creators") { vec![(6, "size:1500:950"), (7, "bot:sheet:panels"), (9, "scroll:1250"), (11, "scroll:600"), (13, "scroll:601"), (15, "bot:sheet:cam"), (17, "scroll:-3000"), (19, "bot:sheet:hud"), (20, "hudsample"), (22, "bot:hud:add:0.82,0.04,0.98,0.32"), (24, "scroll:800"), (26, "bot:hud:none"), (28, "end")] }
@@ -19355,7 +19469,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     let _ = v.evaluate_script("{ const b = document.getElementById('words'); b.focus(); const r = document.createRange(); r.selectNodeContents(b); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.execCommand('bold'); send(); }");
                 } else { println!("selftest: words editor not made"); }),
                 "wordsgot" => WORDS.with(|w| if let Some((_, _, sink, _)) = w.borrow().as_ref() { println!("selftest: words sent {:?}", sink.lock().ok().and_then(|s| s.clone())); }),
-                "hudsample" => {
+                w if w == "hudsample" || w == "guidesample" => {
+                    let guide = w == "guidesample";
                     let mut img = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([46, 64, 52, 255]));
                     let mut fill = |x0: u32, y0: u32, w: u32, h: u32, c: [u8; 4]| for y in y0..y0 + h { for x in x0..x0 + w { img.put_pixel(x, y, image::Rgba(c)); } };
                     fill(1590, 50, 280, 280, [20, 24, 30, 255]);
@@ -19368,7 +19483,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     let real = std::env::var("OMNIPULSE_SELFTEST_HUD").ok().and_then(|f| image::open(f).ok());
                     let (w, h) = match real { Some(r) => { let _ = r.to_rgba8().save(&file); (r.width(), r.height()) } None => { let _ = img.save(&file); (1920, 1080) } };
                     let (w, h) = (w.to_string(), h.to_string());
-                    for (k, v) in [("hudShotPath", file.as_str()), ("hudShot", "/overlay/hud-sample.png"), ("hudW", w.as_str()), ("hudH", h.as_str()), ("hudFrames", "[]"), ("hudSel", "-1")] { bot_set(&s, k, v); }
+                    // (guidesample: under the Scene Creator's scene, as its guide; hudsample: as Game HUD Frames had it)
+                    let keys = if guide { [("sceneGuidePath", file.as_str()), ("sceneGuide", "/overlay/hud-sample.png"), ("sceneGuideW", w.as_str()), ("sceneGuideH", h.as_str()), ("sceneItems", "[]"), ("sceneSel", "-1")] }
+                        else { [("hudShotPath", file.as_str()), ("hudShot", "/overlay/hud-sample.png"), ("hudW", w.as_str()), ("hudH", h.as_str()), ("hudFrames", "[]"), ("hudSel", "-1")] };
+                    for (k, v) in keys { bot_set(&s, &scene::k(k), v); }
                     bot_paint(&s);
                 }
                 // (the chatbot's page open, then something done on it: "bot:sheet:panels" a Creator's page)

@@ -427,8 +427,8 @@
     <button class="sw" id="cmSub" type="button">Subscribers only</button>
     <button class="sw" id="cmEmote" type="button">Emotes only</button>
     <button class="sw" id="cmUnique" type="button">Unique chat</button>
-  </div><p class="kicknote">Kick doesn't let other apps change its chat modes yet: change those on Kick. Clear chat, and deleting, timing out and banning from each message, work on both.</p></section>
-  <section id="mShield"><h2>Shield Mode and clearing<span>Shield Mode: Twitch</span></h2><div class="row"><button class="sw red" id="shieldBtn" type="button">Shield Mode</button><button class="sw red" id="clearBtn" type="button">Clear chat</button></div></section>
+  </div><p class="kicknote">Kick doesn't let other apps change its chat modes or clear its chat yet: do those on Kick. Deleting, timing out and banning from each message work on both.</p></section>
+  <section id="mShield"><h2>Shield Mode and clearing<span>Twitch only</span></h2><div class="row"><button class="sw red" id="shieldBtn" type="button">Shield Mode</button><button class="sw red" id="clearBtn" type="button" data-tip="Clears chat on Twitch. Kick doesn't let other apps clear its chat yet: type /clear in Kick's own chat">Clear chat</button></div></section>
   <section id="mAb"><h2>Auto-Ban<span id="abSays"></span><button class="sw red" id="abOn" type="button">Off</button></h2>
     <form id="abAdd" autocomplete="off"><input id="abTerm" maxlength="100" placeholder="A word or phrase to ban on sight"><button type="submit">Ban it</button></form>
     <div class="terms" id="abTerms"></div>
@@ -1352,7 +1352,7 @@
   }
   const mode = (k, on, tell, extra) => act(Object.assign({ do: "chatmode", mode: k, on, tell }, extra || {}));
   const CMDS = [
-    { c: "clear", t: "Clear Chat", d: "Clears chat on Twitch and Kick. YouTube and TikTok don't let other apps clear theirs.", sure: "clear chat", run: () => act({ do: "clearchat" }) },
+    { c: "clear", t: "Clear Chat", d: "Clears chat on Twitch. Kick, YouTube and TikTok don't let other apps clear theirs yet.", sure: "clear chat", run: () => act({ do: "clearchat" }) },
     { c: "raid", streamer: true, a: "[channel]", t: "Raid a Channel", d: "Opens the raid box, with a channel to pick for each platform.", run: (a) => raidOpen(nameOf(a)) },
     { c: "unraid", streamer: true, t: "Cancel the Raid", d: "Stops a Twitch raid that hasn't left yet.", run: () => act({ do: "unraid" }) },
     { c: "shoutout", a: "<name>", t: "Shout Out a Channel", d: "Twitch's shoutout, for the channel you name.", need: "a channel's name", run: (a) => act({ do: "shoutout", user: nameOf(a) }) },

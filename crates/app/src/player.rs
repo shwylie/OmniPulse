@@ -60,7 +60,10 @@ pub async fn open_source(t: &Track, rt: tokio::runtime::Handle) -> Result<Box<dy
         Src::Catalog(_) => Err("it plays from YouTube Music".into()),
         Src::Plugin(id, x) => {
             let (url, ext) = crate::plugrun::stream_url(id, x).await?;
-            tokio::task::spawn_blocking(move || omnipulse_audio::open_url(&url, &ext).map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
+            // (its address can run out partway, as SoundCloud's and YouTube's do: the addon asked for a fresh one)
+            let (id2, x2, rt2) = (id.clone(), x.clone(), rt.clone());
+            let refresh: omnipulse_audio::http::Refresh = Box::new(move || rt2.block_on(crate::plugrun::stream_url(&id2, &x2)).map(|(u, _)| u));
+            tokio::task::spawn_blocking(move || omnipulse_audio::open_url_refreshing(&url, &ext, refresh).map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
         }
         Src::Local(path) => {
             let p = path.clone();
@@ -89,8 +92,16 @@ pub async fn open_source(t: &Track, rt: tokio::runtime::Handle) -> Result<Box<dy
                     url = core::soundcloud::resolve_api_url(&url).await.unwrap_or(url);
                 }
                 let hls = name.starts_with("hls");
+                // (its address runs out after a while: a fresh one of the same kind, asked of SoundCloud again)
+                let (sid, want, rt2) = (id.to_string(), name.clone(), rt.clone());
+                let refresh: omnipulse_audio::http::Refresh = Box::new(move || rt2.block_on(async {
+                    let v = core::soundcloud::stream_url(sid.clone()).await?;
+                    let c = v["candidates"].as_array().and_then(|l| l.iter().find(|c| c["name"].as_str() == Some(want.as_str())).cloned()).ok_or("SoundCloud sent no stream for it")?;
+                    let url = c["url"].as_str().unwrap_or("").to_string();
+                    Ok(if url.starts_with("https://api.soundcloud.com") { core::soundcloud::resolve_api_url(&url).await.unwrap_or(url) } else { url })
+                }));
                 let r = tokio::task::spawn_blocking(move || -> Result<Box<dyn Source>, String> {
-                    if hls { Ok(Box::new(HlsSource::open(&url)?)) } else { Ok(Box::new(omnipulse_audio::open_url(&url, "mp3")?)) }
+                    if hls { Ok(Box::new(HlsSource::open(&url)?)) } else { Ok(Box::new(omnipulse_audio::open_url_refreshing(&url, "mp3", refresh)?)) }
                 })
                 .await
                 .map_err(|e| e.to_string())?;

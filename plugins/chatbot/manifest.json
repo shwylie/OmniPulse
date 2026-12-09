@@ -425,6 +425,8 @@
     {"key": "hudSel", "label": "HUD Frame Picked", "type": "number", "default": -1},
     {"key": "sceneItems", "label": "What's in Your Scene", "type": "text", "default": "[]"},
     {"key": "sceneSel", "label": "Scene Part Picked", "type": "number", "default": -1},
+    {"key": "sceneTallItems", "label": "What's in Your Tall Scene", "type": "text", "default": "[]"},
+    {"key": "sceneTallSel", "label": "Tall Scene Part Picked", "type": "number", "default": -1},
     {"key": "panelScale", "label": "Panels Resolution", "type": "select", "default": "2", "options": ["1", "2"]},
     {"key": "sharedCommands", "label": "Shared Chat Partners Use Your Commands", "type": "toggle", "default": false},
     {"key": "themeFonts", "label": "Each Theme's Font", "type": "text", "default": "{}"},

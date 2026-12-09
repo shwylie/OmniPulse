@@ -200,8 +200,8 @@ fn rally_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
         sel("theme", "Theme", "", &[(json!("neon"), "Neon Night"), (json!("funfair"), "Funfair"), (json!("desert"), "Desert Dusk"), (json!("snow"), "Snow Cup"), (json!("grill"), "Grill")]),
         note("Visualiser"),
         sel("vis", "Lights", "The track moves to the song OmniPulse is playing. On the Walls: the barriers rise with the music. On the Kerbs: the kerb lights chase the beat.", &[(json!("off"), "Off"), (json!("walls"), "On the Walls"), (json!("kerbs"), "On the Kerbs"), (json!("both"), "Walls and Kerbs")]),
-        sel("visRoad", "The Road", "Lit Road: light washes along the road with the music. Spectrum Road: the track itself is the visualiser, the music flowing round it from the start line. Wave Road: the track's edges ripple with it.", &[(json!("plain"), "Plain"), (json!("lit"), "Lit Road"), (json!("bars"), "Spectrum Road"), (json!("wave"), "Wave Road")]),
-        sel("visAround", "Around the Track", "Equaliser Towers stand in a ring round the track. Rings spread across the ground on each beat.", &[(json!("none"), "Nothing"), (json!("towers"), "Equaliser Towers"), (json!("rings"), "Rings on the Beat"), (json!("both"), "Towers and Rings")]),
+        sel("visRoad", "The Road", "Lit Road: light washes along the road with the music. Spectrum Road: the track itself is the visualiser, the music flowing around it from the start line. Wave Road: the track's edges ripple with it.", &[(json!("plain"), "Plain"), (json!("lit"), "Lit Road"), (json!("bars"), "Spectrum Road"), (json!("wave"), "Wave Road")]),
+        sel("visAround", "Around the Track", "Equaliser Towers stand in a ring around the track. Rings spread across the ground on each beat.", &[(json!("none"), "Nothing"), (json!("towers"), "Equaliser Towers"), (json!("rings"), "Rings on the Beat"), (json!("both"), "Towers and Rings")]),
         sel("visColour", "Colours", "For the road, the towers and the rings.", &[(json!("theme"), "The Track's Own"), (json!("rainbow"), "Rainbow")]),
         sel("visStrength", "Strength", "How much it moves.", &[(json!("subtle"), "Subtle"), (json!("normal"), "Normal"), (json!("wild"), "Wild")]),
         note("What They Race In"),
@@ -231,7 +231,7 @@ fn rally_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
         sel("board", "Standings", "", &[(json!("left"), "On the Left"), (json!("right"), "On the Right"), (json!("off"), "Hidden")]),
         tog("lapShow", "Lap Count", "The lap count at the top."),
         tog("camShow", "Camera Name", "The shot's name in the corner, like LEADER CAM."),
-        tog("vignette", "Darker Edges", "A soft shadow round the edges of the screen."),
+        tog("vignette", "Darker Edges", "A soft shadow around the edges of the screen."),
         note("Viewers"),
         tog("colours", "Chat Colours", "Each racer is in their chat colour. Off, each gets a colour of its own."),
         tog("flair", "Badges and Trails", "Moderator, VIP, subscriber and giver badges by their names. Subscribers leave sparkles. Viewers who gave a tip, bits or Kicks this stream leave coins."),
@@ -273,7 +273,7 @@ fn pinball_fields(vals: &Map<String, Value>, base: &str) -> Vec<Value> {
         tog("again", "Start Another Straight After", "A new game starts 9 seconds after the last one ends, until you stop it."),
         sel("between", "Between Games", "Hidden leaves nothing on your stream between games. The Table shows it, with the time to the next game if Start One by Itself is on.", &[(json!("hide"), "Hidden"), (json!("table"), "The Table")]),
         note("The Plunger"),
-        note("You launch each ball. Hold the launch button to pull the plunger back, then let go. A short pull drops the ball into the top lanes; a full pull sends it round the top. Hold to Launch is in the pop-out window, and on a Stream Deck key (Launch Chat Pinball)."),
+        note("You launch each ball. Hold the launch button to pull the plunger back, then let go. A short pull drops the ball into the top lanes; a full pull sends it around the top. Hold to Launch is in the pop-out window, and on a Stream Deck key (Launch Chat Pinball)."),
         press("pinLaunch", "Launch the Ball", "Launch", "Launches the ball waiting now, at a medium pull. To choose how far, use the pop-out window or Stream Deck."),
         sel("autoLaunch", "Launch by Itself", "For when you're away: the ball goes by itself, at a random pull, this long after it's ready.", &[(json!("0"), "Off"), (json!("10"), "After 10 Seconds"), (json!("20"), "After 20 Seconds")]),
         note("The Game"),
@@ -530,7 +530,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 sel("corner", "Corners", "", &[(json!("theme"), "The Theme's"), (json!("square"), "Square"), (json!("soft"), "Slightly Round"), (json!("round"), "Round"), (json!("pill"), "Pill")]),
                 sel("width", "Width", "As Wide as the Words keeps short messages short.", &[(json!("full"), "Full Width"), (json!("fit"), "As Wide as the Words"), (json!("half"), "At Most Half")]),
                 sel("space", "Space Between Messages", "", &[(json!("tight"), "Tight"), (json!("normal"), "Normal"), (json!("roomy"), "Roomy")]),
-                tog("outline", "Letter Outline", "A thin black line round the letters, easier to read over a bright game."),
+                tog("outline", "Letter Outline", "A thin black line around the letters, easier to read over a bright game."),
             ]);
             // (Ribbon's own: its colours, its corner icon, its effects)
             if vals.get("style").and_then(|v| v.as_str()) == Some("ribbon") {

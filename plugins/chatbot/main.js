@@ -2958,7 +2958,7 @@ function suitePush() {
       theme: String(x.suiteTheme || "dark"),
       colors: suiteColors(),
       fonts: themeFonts(),
-      creators: [camOverlay(), panelSet(), hudSet(), sceneSet()],
+      creators: [camOverlay(), panelSet(), hudSet(), sceneSet(), sceneSet(true)],
       sponsors: sponsorPlug(),
       // (moderation, for the Chat Dock's panel: Auto-Ban's terms, Twitch's chat modes and Shield Mode, a lockdown)
       stats: sessionStats,
@@ -2997,18 +2997,23 @@ function camOverlay() {
 }
 // (OmniPulse's own site, for the Powered by panel: none yet, so the panel says what it is without a link)
 const OMNIPULSE_SITE = "";
-// (the Scene Creator's scene (WIP): your pictures and the widgets in it, each where it's put, in a scene of
-// 1920 x 1080; the last is on top)
-function sceneSet() {
+// (the Scene Creator's scenes (WIP): your pictures and the widgets in each, each where it's put, in a wide scene
+// of 1920 x 1080 (/scene) or a tall one of 1080 x 1920 (/scene?tall=1); the last is on top)
+function sceneSet(tall) {
   let items = [];
-  try { items = JSON.parse(String(S().sceneItems || "[]")); } catch (e) {}
-  return { id: "scene", kind: "scene", w: 1920, h: 1080, items: Array.isArray(items) ? items.filter((it) => it && typeof it === "object") : [] };
+  try { items = JSON.parse(String((tall ? S().sceneTallItems : S().sceneItems) || "[]")); } catch (e) {}
+  return { id: tall ? "scene-tall" : "scene", kind: "scene", w: tall ? 1080 : 1920, h: tall ? 1920 : 1080, items: Array.isArray(items) ? items.filter((it) => it && typeof it === "object") : [], colors: suiteColors() };
 }
 // (game HUD frames: where they're marked on the screenshot, in its pixels)
+// The frames are made in the Scene Creator now, as things in your scene: once there are some there, /hud (an
+// older Browser source) shows those, in the scene's pixels over its guide screenshot, so it keeps up
 function hudSet() {
   const x = S();
   let frames = [];
   try { frames = JSON.parse(String(x.hudFrames || "[]")); } catch (e) {}
+  let inScene = [];
+  try { inScene = (JSON.parse(String(x.sceneItems || "[]")) || []).filter((it) => it && it.kind === "frame"); } catch (e) {}
+  if (inScene.length) return { id: "hud", kind: "hud", shot: String(x.sceneGuide || ""), w: 1920, h: 1080, frames: inScene, colors: suiteColors() };
   return { id: "hud", kind: "hud", shot: String(x.hudShot || ""), w: num(x.hudW) || 1920, h: num(x.hudH) || 1080, frames: Array.isArray(frames) ? frames : [], colors: suiteColors() };
 }
 // (the Sponsor Plug: each "Name: its line" in turn, with its logo (the logos' list, in the same order))
@@ -4736,11 +4741,11 @@ async function dockDo(cmd) {
       await modRead();
       return String(cmd.tell || "").slice(0, 80);
     case "clearchat": {
-      // (Twitch's through its API; Kick's as its own /clear command, sent as you, the broadcaster)
+      // (Twitch's through its API. Kick's public API can't clear chat: "/clear" sent through it is posted as a
+      // message, so Kick isn't touched)
       const done = [];
       if (S().userId && apiToken) { await helix("DELETE", "moderation/chat?" + twitchMod); done.push("Twitch"); }
-      if (yes(S().kickOn) && S().kickToken && S().kickUserId) { await kickApi("POST", "chat", { content: "/clear", type: "user", broadcaster_user_id: Number(S().kickUserId || 0) }, false, "channel"); done.push("Kick"); }
-      if (!done.length) throw new Error("not connected to Twitch or Kick");
+      if (!done.length) throw new Error(yes(S().kickOn) ? "Kick doesn't let other apps clear its chat yet: type /clear in Kick's own chat" : "not connected to Twitch");
       return "Cleared chat on " + done.join(" and ") + ".";
     }
     // (a lockdown: what it's set to turn on, the modes as they were kept so lifting it puts them back)
@@ -5123,7 +5128,7 @@ OmniPulse.register({
     const s = OmniPulse.settings, was = {}, add = vals && typeof vals === "object" ? vals : {};
     for (const k of Object.keys(add)) { was[k] = Object.prototype.hasOwnProperty.call(s, k) ? { v: s[k] } : null; s[k] = add[k]; }
     let out;
-    try { out = { list: [camOverlay(), hudSet(), sceneSet()] }; } finally { for (const k of Object.keys(was)) { if (was[k]) s[k] = was[k].v; else delete s[k]; } }
+    try { out = { list: [camOverlay(), hudSet(), sceneSet(), sceneSet(true)] }; } finally { for (const k of Object.keys(was)) { if (was[k]) s[k] = was[k].v; else delete s[k]; } }
     return out;
   },
   // the Actions page's pickers: your rewards on Twitch and Kick, and OBS's scenes and sources (each one only

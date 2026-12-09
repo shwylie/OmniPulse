@@ -5,10 +5,12 @@
 <!--
   A whole scene (WIP), put together in the Stream Suite (Settings > Streaming > Suite > Scene Creator) from your own
   pictures and OmniPulse's widgets: one Browser source the size of your canvas in your streaming software, in
-  place of one source for each. /scene; it reads suite.creators (the one of kind "scene").
+  place of one source for each. /scene; it reads suite.creators (the one of kind "scene", id "scene").
+  /scene?tall=1 is the tall scene instead (id "scene-tall"), for a phone-shaped stream.
 
-  The scene is 1920 x 1080 and scales to the source. Each thing in it is a picture or a widget's own page (in a
-  frame, at the widget's own size, scaled to its box). They're kept between updates, so moving one in the app
+  The scene is 1920 x 1080 (the tall one 1080 x 1920) and scales to the source, in its middle. Each thing in it is a picture, your own words, a frame round
+  a part of your game's HUD (drawn by /frames.js, as /hud draws them), or a widget's own page (in a frame, at
+  the widget's own size, scaled to its box). They're kept between updates, so moving one in the app
   doesn't start its widget again. The list's order is the order they're drawn in: the last is on top.
 
   ?preview=1 shows it on a checked ground with each widget's sample; ?live=1 is the app's own preview (the scene
@@ -17,7 +19,9 @@
 <title>OmniPulse Scene</title>
 <style>
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-  body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff; }
+  body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #fff; --c1: #8e9bff; --c2: #ff7ac8; }
+  body.still .fr, body.still .fr * { animation: none !important; }
+  .it.fm { overflow: visible; width: 0; height: 0; }
   body.preview { background: #15151c repeating-conic-gradient(#1d1d27 0% 25%, #15151c 0% 50%) 0 0 / 32px 32px; }
   #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; overflow: hidden; }
   .it { position: absolute; overflow: hidden; }
@@ -34,21 +38,24 @@
 </head>
 <body>
 <div id="stage"></div>
+<script src="/frames.js"></script>
 <div id="empty">Your scene is empty. Add a picture, a widget or your own words in OmniPulse: Settings, Streaming, Suite, Scene Creator.</div>
 <script>
   "use strict";
   const PREVIEW = /[?&]preview=1/.test(location.search);
   const LIVEPREV = /[?&]live=1/.test(location.search);
+  const TALL = /[?&]tall=1/.test(location.search);
+  const mineOf = (list) => (Array.isArray(list) ? list : []).find((x) => x && x.kind === "scene" && (x.id === "scene-tall") === TALL);
   const stage = document.getElementById("stage");
   // (each thing's element, kept while it's in the scene: a widget's frame isn't loaded again when it's moved)
   const kept = new Map();
-  let sig = "", size = [1920, 1080];
+  let sig = "", size = TALL ? [1080, 1920] : [1920, 1080];
   document.body.classList.toggle("preview", PREVIEW && !LIVEPREV);
 
   // (only pictures you added in the app, and the widgets' own pages: never another site, never this page again)
   const okPicture = (src) => /^\/overlay\/[A-Za-z0-9.]+$/.test(src);
   const okWidget = (src) => /^\/[a-z0-9\/-]*$/.test(src) && !src.startsWith("//") && !src.startsWith("/scene");
-  const ok = (it) => it && (it.kind === "text" ? typeof it.text === "string" : typeof it.src === "string" && (it.kind === "img" ? okPicture(it.src) : it.kind === "widget" && okWidget(it.src)));
+  const ok = (it) => it && (it.kind === "text" ? typeof it.text === "string" : it.kind === "frame" ? Number.isFinite(Number(it.x)) && Number.isFinite(Number(it.y)) : typeof it.src === "string" && (it.kind === "img" ? okPicture(it.src) : it.kind === "widget" && okWidget(it.src)));
   // (a colour as kept: #rgb or #rrggbb, white when it isn't one)
   const colour = (c) => (typeof c === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c) ? c : "#ffffff");
   const n = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
@@ -57,12 +64,16 @@
     const k = Math.min(innerWidth / size[0], innerHeight / size[1]);
     stage.style.width = size[0] + "px";
     stage.style.height = size[1] + "px";
+    stage.style.left = Math.max(0, (innerWidth - size[0] * k) / 2) + "px";
+    stage.style.top = Math.max(0, (innerHeight - size[1] * k) / 2) + "px";
     stage.style.transform = "scale(" + k + ")";
   }
   function make(it) {
     const el = document.createElement("div");
     el.className = "it";
-    if (it.kind === "text") {
+    if (it.kind === "frame") {
+      el.classList.add("fm");
+    } else if (it.kind === "text") {
       el.classList.add("tx");
       const w = document.createElement("div");
       w.className = "w";
@@ -85,6 +96,12 @@
   function place(el, it, z) {
     const w = n(it.w, 1), h = n(it.h, 1);
     const op = Number(it.op);
+    if (it.kind === "frame") {
+      // (a frame places itself, its room round it and its label too: drawn again, as its look may have changed)
+      Object.assign(el.style, { left: "0px", top: "0px", zIndex: String(z + 1), opacity: Number.isFinite(op) && op > 0 ? String(Math.min(100, Math.max(10, op)) / 100) : "" });
+      el.replaceChildren(window.HudFrames ? HudFrames.frameEl(it, 1, 1) : document.createElement("div"));
+      return;
+    }
     Object.assign(el.style, { left: (Number(it.x) || 0) + "px", top: (Number(it.y) || 0) + "px", width: w + "px", height: h + "px", zIndex: String(z + 1), opacity: Number.isFinite(op) && op > 0 ? String(Math.min(100, Math.max(10, op)) / 100) : "" });
     const words = el.querySelector(".w");
     if (words) {
@@ -104,7 +121,7 @@
     }
   }
   function draw(sc) {
-    size = [n(sc.w, 1920), n(sc.h, 1080)];
+    size = [n(sc.w, size[0]), n(sc.h, size[1])];
     fit();
     const items = (Array.isArray(sc.items) ? sc.items : []).filter(ok);
     document.body.classList.toggle("none", !items.length);
@@ -113,7 +130,7 @@
     sig = next;
     const seen = new Set(), count = {};
     items.forEach((it, i) => {
-      const base = it.kind + "|" + it.src;
+      const base = it.kind + "|" + (it.kind === "frame" ? "" : it.src);
       count[base] = (count[base] || 0) + 1;
       const key = base + "|" + count[base];
       let el = kept.get(key);
@@ -133,8 +150,12 @@
   async function poll() {
     try {
       const s = await (await fetch("/now.json" + (PREVIEW ? "?preview=1" : ""), { cache: "no-store" })).json();
-      let sc = ((s.suite && s.suite.creators) || []).find((x) => x && x.kind === "scene");
-      if (LIVEPREV) { try { const pv = await (await fetch("/creators-preview.json", { cache: "no-store" })).json(); const mine = (Array.isArray(pv.list) ? pv.list : []).find((x) => x && x.kind === "scene"); if (mine) sc = mine; } catch (e) {} }
+      let sc = mineOf(s.suite && s.suite.creators);
+      if (LIVEPREV) { try { const pv = await (await fetch("/creators-preview.json", { cache: "no-store" })).json(); const mine = mineOf(pv.list); if (mine) sc = mine; } catch (e) {} }
+      // (the frames' colours: the Suite's, else your accent; still, if the Suite's motion is off)
+      const c = (sc && sc.colors && sc.colors.c1) ? sc.colors : s.accent ? { c1: s.accent, c2: s.accent2 || s.accent } : null;
+      if (c) { document.body.style.setProperty("--c1", c.c1); document.body.style.setProperty("--c2", c.c2 || c.c1); }
+      document.body.classList.toggle("still", !!(s.suite && s.suite.anim === "none"));
       if (LIVEPREV || PREVIEW || !off(s)) draw(sc || { items: [] });
     } catch (e) {}
     setTimeout(poll, PREVIEW || LIVEPREV ? 300 : 1500);
