@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-pub const BUILT_IN: [(&str, &str); 3] = [("local", "Your Files"), ("soundcloud", "SoundCloud"), ("youtube", "YouTube Music")];
+pub const BUILT_IN: [(&str, &str); 4] = [("local", "Your Files"), ("soundcloud", "SoundCloud"), ("youtube", "YouTube Music"), ("audius", "Audius")];
 /// a match good enough to play instead (versions::score: words, the artist, the length, version tags)
 const GOOD: f32 = 0.5;
 
@@ -134,6 +134,20 @@ pub fn own_first(prefs: &Value) -> bool {
 /// full from its own source here, so another's looked for even with Where You Liked It on.
 pub async fn find(t: &Track, prefs: &Value, locals: &[Track], elsewhere: bool) -> Option<Track> {
     if let Some(d) = decided(&t.key) { return d; }
+    // (one lookup of a song at a time: getting it ready and playing it can ask at once; the other waits, then
+    // takes what was decided)
+    let turn = FINDING.lock().unwrap_or_else(|e| e.into_inner()).entry(t.key.clone()).or_default().clone();
+    let r = { let _turn = turn.lock().await; find_now(t, prefs, locals, elsewhere).await };
+    let mut g = FINDING.lock().unwrap_or_else(|e| e.into_inner());
+    if std::sync::Arc::strong_count(&turn) <= 2 { g.remove(&t.key); }
+    r
+}
+
+/// Songs being looked for, each with its turn
+static FINDING: std::sync::LazyLock<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+
+async fn find_now(t: &Track, prefs: &Value, locals: &[Track], elsewhere: bool) -> Option<Track> {
+    if let Some(d) = decided(&t.key) { return d; }
     let own = source_of(t);
     let off = off(prefs);
     // (its own source switched off: never played from; the song from any source that's on, in your order)
@@ -161,6 +175,8 @@ async fn search(id: &str, t: &Track, q: &str, locals: &[Track]) -> Vec<Track> {
         "soundcloud" if omnipulse_core::soundcloud::signed_in() => crate::sources::sc_search(q, 8).await,
         "soundcloud" => Vec::new(),
         "youtube" => match versions::find(t).await { Some(v) if v.exact => vec![Track::youtube(&v.yt)], _ => Vec::new() },
+        // (Audius: free, no account; artists' own uploads, remixes above all)
+        "audius" => omnipulse_core::audius::search(q).await.map(|l| l.iter().map(Track::audius).collect()).unwrap_or_default(),
         p => match p.strip_prefix("plug:").and_then(crate::plugrun::get) {
             Some(plug) => plug.call("search", vec![serde_json::json!(q)]).await.map(|v| v.as_array().cloned().unwrap_or_default().iter().take(30).filter_map(|x| Track::plugin(&plug.id, x)).collect()).unwrap_or_default(),
             None => Vec::new(),
@@ -195,7 +211,7 @@ pub fn strong(t: &Track, c: &Track) -> bool {
         let y = as_yt(c);
         return versions::name_fits(&first, &c.artist) || (versions::same_titled_version(t, &y) && versions::same_version(t, &y));
     }
-    if !matches!(c.src, Src::SoundCloud(_)) || c.credited { return true; }
+    if !matches!(c.src, Src::SoundCloud(_) | Src::Audius(_)) || c.credited { return true; }
     versions::name_fits(&artist, &c.uploader)
 }
 
@@ -211,6 +227,11 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], t
             let found: Vec<Track> = search(id, t, q, locals).await.into_iter().filter(|c| !skip.contains(&c.key)).collect();
             let firm: Vec<Track> = found.iter().filter(|c| strong(t, c)).cloned().collect();
             if let Some(c) = best(t, firm) {
+                // (a cover the source sends the original's sound for: passed over, the next source asked)
+                if let Some(o) = sound_of_another(&c, &found).await {
+                    omnipulse_core::diag::note(&format!("Play From: {} - {} on {} sends the same sound as {} - {}: passed over", t.artist, t.title, id, o.artist, o.title));
+                    break;
+                }
                 omnipulse_core::diag::note(&format!("Play From: {} - {} plays from {} ({}), asked \"{q}\"", t.artist, t.title, id, c.key));
                 return Some(c);
             }
@@ -227,6 +248,40 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], t
     None
 }
 
+/// Another song in the same search with the same title, someone else's, as long to within 3 seconds (the
+/// original of a cover, say): the words and length can't tell them apart, so for a plugin's songs their sound
+/// is compared. Some sources send the original's sound for a cover (an addon played Justin Bieber's "Beauty
+/// And A Beat" for Rain Paris's, the files byte for byte the same). That other song, if it's so
+async fn sound_of_another(c: &Track, found: &[Track]) -> Option<Track> {
+    let Src::Plugin(pid, _) = &c.src else { return None };
+    let words = versions::match_words(&versions::match_title(c));
+    let first = c.artist.split(',').next().unwrap_or("").trim().to_string();
+    let twins: Vec<&Track> = found.iter().filter(|o| {
+        o.key != c.key && matches!(&o.src, Src::Plugin(p, _) if p == pid)
+            && versions::match_words(&versions::match_title(o)) == words
+            && !versions::name_fits(&first, &o.artist)
+            && (c.ms == 0 || o.ms == 0 || c.ms.abs_diff(o.ms) <= 3_000)
+    }).take(2).collect();
+    if twins.is_empty() { return None; }
+    let mine = sound_sample(c).await?;
+    for o in twins {
+        if sound_sample(o).await.as_deref() == Some(mine.as_slice()) { return Some(o.clone()); }
+    }
+    None
+}
+
+/// A little of a plugin song's sound, from a way in (past any tags at its start): 64 KB from 512 KB, or
+/// None if it can't be had
+async fn sound_sample(t: &Track) -> Option<Vec<u8>> {
+    let Src::Plugin(id, x) = &t.src else { return None };
+    let (url, _) = crate::plugrun::stream_url(id, x).await.ok()?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().ok()?;
+    let res = client.get(&url).header("Range", "bytes=524288-589823").send().await.ok()?;
+    if !res.status().is_success() { return None; }
+    let b = res.bytes().await.ok()?;
+    (b.len() >= 4096).then(|| b[..b.len().min(65536)].to_vec())
+}
+
 /// A re-upload's length against the song's: within 5 seconds, or 3% of a long one (164 s for 177 s isn't it)
 fn close_length(t: &Track, c: &Track) -> bool {
     if t.ms == 0 || c.ms == 0 { return true; }
@@ -237,12 +292,15 @@ fn close_length(t: &Track, c: &Track) -> bool {
 /// The song's own way failed (a preview, YouTube paused, no version of it): every source that's on asked,
 /// in your order, below its own too, before it's given up on. What's found is kept for the song. `failed`:
 /// ones found before that wouldn't play (SoundCloud says an upload's playable and then gives only its
-/// preview), passed over for the next
-pub async fn find_anywhere(t: &Track, prefs: &Value, locals: &[Track], failed: &[String]) -> Option<Track> {
+/// preview), passed over for the next. `own_tried`: the song's own way was tried and failed, so its own source
+/// is left out; when only a stand-in failed (one Play From found above it), its own is asked too, in its
+/// place in your order (a Spotify song's own is YouTube Music: left out, a SoundCloud stand-in that gave no
+/// stream meant nothing else was asked, and "Juke Box Hero" didn't play though YouTube Music has it)
+pub async fn find_anywhere(t: &Track, prefs: &Value, locals: &[Track], failed: &[String], own_tried: bool) -> Option<Track> {
     if t.is_mix() { return None; }
     let own = source_of(t);
     let off = off(prefs);
-    let ids: Vec<String> = sources(prefs).into_iter().map(|(i, _)| i).filter(|i| *i != own && !off.contains(i)).collect();
+    let ids: Vec<String> = sources(prefs).into_iter().map(|(i, _)| i).filter(|i| (!own_tried || *i != own) && !off.contains(i)).collect();
     if ids.is_empty() { return None; }
     omnipulse_core::diag::note(&format!("Play From: {} - {} couldn't play its own way: every source that's on asked", t.artist, t.title));
     let got = look_in(&ids, t, locals, failed, true).await;
@@ -266,8 +324,8 @@ mod tests {
         assert_eq!(order(&json!({}), &all), vec!["local", "soundcloud", "youtube"]);
         assert_eq!(order(&json!({ "playFrom": ["youtube", "plug:gone", "local"] }), &all), vec!["youtube", "local", "soundcloud"]);
         let p = json!({ "playFrom": ["local", "soundcloud", "youtube"] });
-        assert_eq!(moved_up(&p, "youtube"), vec!["local", "youtube", "soundcloud"]);
-        assert_eq!(moved_up(&p, "local"), vec!["local", "soundcloud", "youtube"]);
+        assert_eq!(moved_up(&p, "youtube"), vec!["local", "youtube", "soundcloud", "audius"]);
+        assert_eq!(moved_up(&p, "local"), vec!["local", "soundcloud", "youtube", "audius"]);
         // (switched off: still listed, and saved as off from the page's switches)
         let p = json!({ "playFromOff": ["soundcloud"] });
         assert_eq!(off(&p), vec!["soundcloud"]);
@@ -288,7 +346,7 @@ mod tests {
         forget_all();
         assert_eq!(rt.block_on(find(&yt, &json!({ "playFromOff": ["youtube"] }), &[strobe.clone()], false)).map(|c| c.key), Some("l:1".to_string()));
         forget_all();
-        assert!(rt.block_on(find(&yt, &json!({ "playFromOff": ["youtube", "local", "soundcloud"] }), &[strobe], false)).is_none());
+        assert!(rt.block_on(find(&yt, &json!({ "playFromOff": ["youtube", "local", "soundcloud", "audius"] }), &[strobe], false)).is_none());
         forget_all();
     }
 
@@ -362,5 +420,19 @@ mod tests {
         assert_eq!(as_played(&want).key, "plug:p:a");
         forget_all();
         assert_eq!(as_played(&want).key, "sp:1");
+    }
+
+    /// An Audius upload: "Artist - Title" taken apart, played from Audius, and a stranger's copy (uploaded by
+    /// someone other than the artist) only a stand-in when nothing better's found, as on SoundCloud
+    #[test]
+    fn an_audius_upload_is_split_and_a_strangers_copy_is_weak() {
+        use omnipulse_core::audius::AudiusTrack;
+        let own = Track::audius(&AudiusTrack { id: "x1".into(), title: "Holding On".into(), artist: "Dabin".into(), duration_ms: 181_000, link: String::new(), art: String::new() });
+        assert_eq!((own.key.as_str(), own.plat(), own.title.as_str(), own.artist.as_str()), ("au:x1", "audius", "Holding On", "Dabin"));
+        let copy = Track::audius(&AudiusTrack { id: "x2".into(), title: "Dabin - Holding On".into(), artist: "somefan".into(), duration_ms: 181_000, link: String::new(), art: String::new() });
+        assert_eq!(copy.title, "Holding On");
+        let t = Track { key: "sp:1".into(), src: Src::Spotify("spotify:track:1".into()), title: "Holding On".into(), artist: "Dabin".into(), ms: 181_000, ..Default::default() };
+        assert!(strong(&t, &own));
+        assert!(!strong(&t, &copy));
     }
 }

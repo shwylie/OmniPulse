@@ -287,6 +287,8 @@ pub static WIDGET_HIDDEN: std::sync::Mutex<String> = std::sync::Mutex::new(Strin
 /// A Seamless Mix under way, for the widget's crossfader: the two songs, when it began (ms since 1970) and
 /// how long it takes; None when there isn't one
 pub static CROSSFADE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+/// the playing song's lyrics' credit, where their place asks for one (Unison): { name, song_url, curator_url }
+pub static LYRICS_CREDIT: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
 
 pub fn widget_update(prefs: &Value, t: Option<&Track>, by: &str, pos_ms: u64, dur_ms: u64, playing: bool, accent: (&str, &str), lyrics: &[crate::player::Line]) {
     if !set(prefs, "widget") && !set(prefs, "lyricsWidget") && !set(prefs, "socials") && !crate::plugin_runs(prefs, crate::botpage::BOT) {
@@ -422,7 +424,9 @@ pub fn widget_state(prefs: &Value, t: Option<&Track>, by: &str, pos_ms: u64, dur
             let mut l = lyrics_look(prefs, accent);
             l["key"] = json!(t.key);
             l["lines_n"] = json!(lyrics.len());
-            l["text"] = json!(lyrics.iter().map(|l| json!([l.ms, l.text])).collect::<Vec<_>>());
+            // (a line synced word by word: its words too, [ms, end, text] each)
+            l["text"] = json!(lyrics.iter().map(|l| if l.words.is_empty() { json!([l.ms, l.text]) } else { json!([l.ms, l.text, l.words.iter().map(|w| json!([w.ms, w.end, w.text])).collect::<Vec<_>>()]) }).collect::<Vec<_>>());
+            if let Some(c) = LYRICS_CREDIT.lock().ok().and_then(|c| c.clone()) { l["credit"] = c; }
             o.insert("lyrics".into(), l);
             let outs: serde_json::Map<String, Value> = outputs_of(prefs, "lyricsw").iter().enumerate().map(|(i, over)| ((i + 2).to_string(), lyrics_look(&merged(prefs, over), accent))).collect();
             o.insert("lyricsOutputs".into(), Value::Object(outs));

@@ -16,6 +16,10 @@ pub struct AudiusTrack {
     /// who uploaded it (the artist, or whoever remixed it)
     pub artist: String,
     pub duration_ms: u64,
+    /// its page on audius.co ("" if not given)
+    pub link: String,
+    /// its cover (the 480 px one; "" if none)
+    pub art: String,
 }
 
 /// A search's songs: those anyone can play in full (not the ones kept for buyers or followers)
@@ -28,6 +32,8 @@ pub fn parse(v: &Value) -> Vec<AudiusTrack> {
             title: t["title"].as_str()?.trim().to_string(),
             artist: t["user"]["name"].as_str().unwrap_or("").trim().to_string(),
             duration_ms: t["duration"].as_u64().unwrap_or(0) * 1000,
+            link: t["permalink"].as_str().filter(|p| p.starts_with('/')).map(|p| format!("https://audius.co{p}")).unwrap_or_default(),
+            art: t["artwork"]["480x480"].as_str().filter(|a| a.starts_with("https://")).unwrap_or("").to_string(),
         })
     }).collect()).unwrap_or_default()
 }
@@ -57,7 +63,7 @@ mod tests {
             { "id": "bad/id", "title": "Odd", "user": { "name": "X" }, "duration": 100 },
         ] });
         let got = parse(&v);
-        assert_eq!(got, vec![AudiusTrack { id: "bvrxK".into(), title: "Holding On".into(), artist: "Dabin".into(), duration_ms: 181_000 }]);
+        assert_eq!(got, vec![AudiusTrack { id: "bvrxK".into(), title: "Holding On".into(), artist: "Dabin".into(), duration_ms: 181_000, link: String::new(), art: String::new() }]);
         assert_eq!(stream_url("bvrxK"), "https://api.audius.co/v1/tracks/bvrxK/stream?app_name=OmniPulse");
         assert!(parse(&json!({})).is_empty());
     }

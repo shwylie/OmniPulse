@@ -65,6 +65,10 @@ pub async fn open_source(t: &Track, rt: tokio::runtime::Handle) -> Result<Box<dy
             let refresh: omnipulse_audio::http::Refresh = Box::new(move || rt2.block_on(crate::plugrun::stream_url(&id2, &x2)).map(|(u, _)| u));
             tokio::task::spawn_blocking(move || omnipulse_audio::open_url_refreshing(&url, &ext, refresh).map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
         }
+        Src::Audius(id) => {
+            let url = core::audius::stream_url(id);
+            tokio::task::spawn_blocking(move || omnipulse_audio::open_url(&url, "mp3").map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
+        }
         Src::Local(path) => {
             let p = path.clone();
             tokio::task::spawn_blocking(move || Decoded::open_file(std::path::Path::new(&p)).map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
@@ -250,11 +254,25 @@ fn round_of(bytes: &[u8], size: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
 }
 
 // ---------- lyrics, from lrclib.net ----------
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Line {
     pub ms: u64,
     pub text: String,
+    /// its words, timed (Unison's lyrics, synced word by word): empty for a line timed as a whole
+    pub words: Vec<Word>,
 }
+
+/// A word (or a syllable of one) of a line, timed: its text keeps the space after it, where there is one
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Word {
+    pub ms: u64,
+    pub end: u64,
+    pub text: String,
+}
+
+/// Lyrics' credit, where the place asks for one (Unison: "Lyrics from Unison" linked to the song's page,
+/// and the person who synced them linked to theirs): { name, song_url, curator_url }, or null
+pub type Credit = Value;
 
 /// Synced lines ("[mm:ss.xx] words"), or the plain text as unsynced lines (ms 0)
 pub fn parse_lyrics(v: &Value) -> Vec<Line> {
@@ -266,40 +284,42 @@ pub fn parse_lyrics(v: &Value) -> Vec<Line> {
                 let (stamp, text) = rest.split_once(']')?;
                 let (m, s) = stamp.split_once(':')?;
                 let ms = m.trim().parse::<u64>().ok()? * 60_000 + (s.trim().parse::<f64>().ok()? * 1000.0) as u64;
-                Some(Line { ms, text: text.trim().to_string() })
+                Some(Line { ms, text: text.trim().to_string(), words: Vec::new() })
             })
             .collect();
         out.sort_by_key(|l| l.ms);
         return out;
     }
-    v["plainLyrics"].as_str().map(|p| p.lines().map(|l| Line { ms: 0, text: l.trim().to_string() }).collect()).unwrap_or_default()
+    v["plainLyrics"].as_str().map(|p| p.lines().map(|l| Line { ms: 0, text: l.trim().to_string(), words: Vec::new() }).collect()).unwrap_or_default()
 }
 
 /// The lyrics places, as the web app's LYRICS_PROVIDERS, in your order (prefs.lyricsOrder: [{ id, on }])
-const PROVIDERS: [&str; 4] = ["lrclib", "netease", "kugou", "youtube"];
+// (Unison first: its lyrics are synced by people, often word by word. Added after your order was saved,
+// it's put first in it, not last)
+const PROVIDERS: [&str; 5] = ["unison", "lrclib", "netease", "kugou", "youtube"];
 
-/// Every lyrics place, in your order, and whether it's on
-pub fn lyrics_all(prefs: &Value) -> Vec<(String, bool)> {
+fn saved_order(prefs: &Value) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = prefs["lyricsOrder"].as_array().into_iter().flatten()
         .filter_map(|x| Some((x["id"].as_str()?.to_string(), x["on"].as_bool() != Some(false))))
         .filter(|(id, _)| PROVIDERS.contains(&id.as_str()))
         .collect();
+    if !out.iter().any(|(id, _)| id == "unison") { out.insert(0, ("unison".to_string(), true)); }
     for p in PROVIDERS { if !out.iter().any(|(id, _)| id == p) { out.push((p.to_string(), true)); } }
     out
 }
 
+/// Every lyrics place, in your order, and whether it's on
+pub fn lyrics_all(prefs: &Value) -> Vec<(String, bool)> {
+    saved_order(prefs)
+}
+
 pub fn lyrics_order(prefs: &Value) -> Vec<String> {
-    let mut out: Vec<(String, bool)> = prefs["lyricsOrder"].as_array().into_iter().flatten()
-        .filter_map(|x| Some((x["id"].as_str()?.to_string(), x["on"].as_bool() != Some(false))))
-        .filter(|(id, _)| PROVIDERS.contains(&id.as_str()))
-        .collect();
-    for p in PROVIDERS { if !out.iter().any(|(id, _)| id == p) { out.push((p.to_string(), true)); } }
-    out.into_iter().filter(|(_, on)| *on).map(|(id, _)| id).collect()
+    saved_order(prefs).into_iter().filter(|(_, on)| *on).map(|(id, _)| id).collect()
 }
 
 /// A lyrics place's name, as shown ("Lyrics from KuGou")
 pub fn lyrics_name(id: &str) -> &'static str {
-    match id { "lrclib" => "LRCLIB", "netease" => "NetEase", "kugou" => "KuGou", "youtube" => "YouTube Music", _ => "" }
+    match id { "unison" => "Unison", "lrclib" => "LRCLIB", "netease" => "NetEase", "kugou" => "KuGou", "youtube" => "YouTube Music", _ => "" }
 }
 
 // The place you picked for a song's lyrics (Now Playing's other sources), kept by its key in
@@ -353,7 +373,7 @@ pub fn remix_tag(title: &str) -> Option<String> {
 /// else the first plain ones; and the place they're from ("" for none). A remix: its own lyrics if a
 /// place has them; if not, the original song's, untimed (their timing is the original's, not the
 /// remix's), and the place's name with "+original" after it
-pub async fn lyrics(t: &Track, prefs: &Value) -> (Vec<Line>, String) {
+pub async fn lyrics(t: &Track, prefs: &Value) -> (Vec<Line>, String, Credit) {
     let (artist, title, secs, video) = lyrics_query(t).await;
     let mut order = lyrics_order(prefs);
     let picked = lyrics_pick(&t.key).filter(|p| PROVIDERS.contains(&p.as_str()));
@@ -365,35 +385,35 @@ pub async fn lyrics(t: &Track, prefs: &Value) -> (Vec<Line>, String) {
         let named = format!("{title} {tag}");
         for p in order.iter().filter(|p| p.as_str() != "youtube") {
             let Ok(v) = core::lyrics::from(p, &artist, &named, secs, "").await else { continue };
-            if let Some(l) = timed(&v) { return (l, p.clone()); }
+            if let Some(l) = timed(&v) { return (l, p.clone(), v["credit"].clone()); }
         }
-        let (lines, from) = original_lyrics(&order, &artist, &title, secs, &video).await;
-        if lines.is_empty() { return (lines, from); }
-        return (lines.into_iter().map(|l| Line { ms: 0, text: l.text }).filter(|l| !l.text.is_empty()).collect(), format!("{from}+original"));
+        let (lines, from, credit) = original_lyrics(&order, &artist, &title, secs, &video).await;
+        if lines.is_empty() { return (lines, from, credit); }
+        return (lines.into_iter().map(|l| Line { ms: 0, text: l.text, words: Vec::new() }).filter(|l| !l.text.is_empty()).collect(), format!("{from}+original"), credit);
     }
     original_lyrics(&order, &artist, &title, secs, &video).await
 }
 
-async fn original_lyrics(order: &[String], artist: &str, title: &str, secs: u64, video: &str) -> (Vec<Line>, String) {
+async fn original_lyrics(order: &[String], artist: &str, title: &str, secs: u64, video: &str) -> (Vec<Line>, String, Credit) {
     let order = order.to_vec();
-    let mut plain: Option<(Value, String)> = None;
+    let mut plain: Option<(Value, String, Credit)> = None;
     for p in order {
         let Ok(v) = core::lyrics::from(&p, artist, title, secs, video).await else { continue };
         if v.is_null() { continue; }
         // (timed ones only if they are: a place can answer with an empty or untimed "synced")
-        if let Some(l) = timed(&v) { return (l, p); }
-        if plain.is_none() && v["plain"].as_str().is_some_and(|x| !x.trim().is_empty()) { plain = Some((serde_json::json!({ "plainLyrics": v["plain"] }), p)); }
+        if let Some(l) = timed(&v) { return (l, p, v["credit"].clone()); }
+        if plain.is_none() && v["plain"].as_str().is_some_and(|x| !x.trim().is_empty()) { plain = Some((serde_json::json!({ "plainLyrics": v["plain"] }), p, v["credit"].clone())); }
     }
-    plain.map(|(v, p)| (parse_lyrics(&v), p)).unwrap_or_default()
+    plain.map(|(v, p, c)| (parse_lyrics(&v), p, c)).unwrap_or((Vec::new(), String::new(), Value::Null))
 }
 
 /// A track's lyrics from one place (Now Playing's other sources): timed if it has them, else plain
-pub async fn lyrics_from(t: &Track, provider: &str) -> Vec<Line> {
+pub async fn lyrics_from(t: &Track, provider: &str) -> (Vec<Line>, Credit) {
     let (artist, title, secs, video) = lyrics_query(t).await;
-    let Ok(v) = core::lyrics::from(provider, &artist, &title, secs, &video).await else { return Vec::new() };
-    if let Some(l) = timed(&v) { return l; }
-    if v["plain"].as_str().is_some_and(|x| !x.trim().is_empty()) { return parse_lyrics(&serde_json::json!({ "plainLyrics": v["plain"] })); }
-    Vec::new()
+    let Ok(v) = core::lyrics::from(provider, &artist, &title, secs, &video).await else { return (Vec::new(), Value::Null) };
+    if let Some(l) = timed(&v) { return (l, v["credit"].clone()); }
+    if v["plain"].as_str().is_some_and(|x| !x.trim().is_empty()) { return (parse_lyrics(&serde_json::json!({ "plainLyrics": v["plain"] })), v["credit"].clone()); }
+    (Vec::new(), Value::Null)
 }
 
 /// A track's timed lyrics for Seamless Mix's voices' handoff: LRCLIB's, for a recording `secs` long (what
@@ -418,6 +438,15 @@ pub async fn mix_lyrics(t: &Track, secs: u64, prefs: &Value) -> Vec<(u64, String
 
 /// A place's timed lyrics, if they are timed (not empty, not untimed text in the timed field)
 fn timed(v: &Value) -> Option<Vec<Line>> {
+    // (Unison's, synced word by word: its lines with their words)
+    if let Some(ls) = v["lines"].as_array().filter(|l| !l.is_empty()) {
+        let l: Vec<Line> = ls.iter().map(|x| Line {
+            ms: x["ms"].as_u64().unwrap_or(0),
+            text: x["text"].as_str().unwrap_or("").to_string(),
+            words: x["words"].as_array().into_iter().flatten().map(|w| Word { ms: w["ms"].as_u64().unwrap_or(0), end: w["end"].as_u64().unwrap_or(0), text: w["text"].as_str().unwrap_or("").to_string() }).collect(),
+        }).collect();
+        if l.iter().any(|x| x.ms > 0) { return Some(l); }
+    }
     let l = parse_lyrics(&serde_json::json!({ "syncedLyrics": v["synced"].as_str()? }));
     l.iter().any(|x| x.ms > 0).then_some(l)
 }
@@ -429,15 +458,28 @@ mod tests {
     #[test]
     fn lyrics_places_in_your_order() {
         let p = serde_json::json!({ "lyricsOrder": [{ "id": "kugou", "on": true }, { "id": "lrclib", "on": false }, { "id": "nope" }] });
-        assert_eq!(lyrics_order(&p), ["kugou", "netease", "youtube"]);
-        assert_eq!(lyrics_order(&Value::Null), ["lrclib", "netease", "kugou", "youtube"]);
+        // (Unison, new since that order was saved: put first; switched off, it stays off where you put it)
+        assert_eq!(lyrics_order(&p), ["unison", "kugou", "netease", "youtube"]);
+        assert_eq!(lyrics_order(&Value::Null), ["unison", "lrclib", "netease", "kugou", "youtube"]);
+        let off = serde_json::json!({ "lyricsOrder": [{ "id": "lrclib" }, { "id": "unison", "on": false }] });
+        assert_eq!(lyrics_order(&off), ["lrclib", "netease", "kugou", "youtube"]);
+    }
+
+    /// Unison's lines come with their words timed; LRC's lines have none
+    #[test]
+    fn word_timed_lines_keep_their_words() {
+        let v = serde_json::json!({ "synced": "[00:01.00]Hi there", "lines": [{ "ms": 1000, "text": "Hi there", "words": [{ "ms": 1000, "end": 1200, "text": "Hi " }, { "ms": 1200, "end": 1600, "text": "there" }] }] });
+        let l = timed(&v).unwrap();
+        assert_eq!(l[0].words.len(), 2);
+        assert_eq!(l[0].words[1], Word { ms: 1200, end: 1600, text: "there".into() });
+        assert!(timed(&serde_json::json!({ "synced": "[00:01.00]Hi there" })).unwrap()[0].words.is_empty());
     }
 
     #[test]
     fn synced_lyrics_are_read_in_order() {
         let v = serde_json::json!({ "syncedLyrics": "[00:12.50] Second\n[00:01.00] First\n[01:02.00] Third" });
         let l = parse_lyrics(&v);
-        assert_eq!(l, vec![Line { ms: 1000, text: "First".into() }, Line { ms: 12500, text: "Second".into() }, Line { ms: 62000, text: "Third".into() }]);
+        assert_eq!(l, vec![Line { ms: 1000, text: "First".into(), words: vec![] }, Line { ms: 12500, text: "Second".into(), words: vec![] }, Line { ms: 62000, text: "Third".into(), words: vec![] }]);
         let p = parse_lyrics(&serde_json::json!({ "plainLyrics": "a\nb" }));
         assert_eq!(p.len(), 2);
         assert_eq!(p[0].ms, 0);
@@ -452,10 +494,10 @@ mod lyrics_live {
     fn lyrics_sources_live() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let t = crate::track::Track { src: crate::track::Src::YouTube("dQw4w9WgXcQ".into()), key: "yt:dQw4w9WgXcQ".into(), title: "Never Gonna Give You Up".into(), artist: "Rick Astley".into(), ms: 213_000, ..Default::default() };
-        let (first, from) = rt.block_on(super::lyrics(&t, &serde_json::Value::Null));
+        let (first, from, _) = rt.block_on(super::lyrics(&t, &serde_json::Value::Null));
         println!("in order: {} lines from {from}", first.len());
         for p in ["lrclib", "netease", "kugou", "youtube"] {
-            let l = rt.block_on(super::lyrics_from(&t, p));
+            let (l, _) = rt.block_on(super::lyrics_from(&t, p));
             println!("{}: {} lines, timed {}", super::lyrics_name(p), l.len(), l.iter().any(|x| x.ms > 0));
         }
         assert!(!first.is_empty() && !from.is_empty());

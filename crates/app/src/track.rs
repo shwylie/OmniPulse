@@ -15,6 +15,8 @@ pub enum Src {
     Catalog(String),
     /// a plugin's track: (the plugin's id, the track as the plugin gave it, as JSON)
     Plugin(String, String),
+    /// an Audius upload, by its id (Play From's Audius source)
+    Audius(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,6 +73,7 @@ impl Track {
             Src::Catalog(k) if k.starts_with("it:") => "itunes",
             Src::Catalog(_) => "musicbrainz",
             Src::Plugin(..) => "plugin",
+            Src::Audius(_) => "audius",
         }
     }
 
@@ -250,6 +253,23 @@ impl Track {
             plays: t["popularity"].as_f64().map(|p| 10f64.powf(2.0 + p * 0.07) as u64).unwrap_or(0),
             go_plus: false, ..Default::default()
         }.tidied())
+    }
+
+    /// An Audius upload ("Artist - Title" titles taken apart; whoever uploaded it kept as the uploader, so a
+    /// stranger's copy is told from the artist's own)
+    pub fn audius(a: &omnipulse_core::audius::AudiusTrack) -> Track {
+        let c = crate::versions::audius_candidate(a);
+        Track {
+            src: Src::Audius(a.id.clone()),
+            key: format!("au:{}", a.id),
+            title: c.title,
+            artist: c.artists,
+            ms: a.duration_ms,
+            art: a.art.clone(),
+            link: a.link.clone(),
+            uploader: a.artist.clone(),
+            ..Default::default()
+        }
     }
 
     pub fn youtube(t: &omnipulse_core::youtube::YtTrack) -> Track {

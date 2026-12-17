@@ -40,6 +40,7 @@ pub async fn set_like(t: &Track, on: bool) -> Result<(), String> {
             Ok(())
         }
         Src::Plugin(..) => Err("a plugin's track can't be liked (favourite it instead)".into()),
+        Src::Audius(_) => Err("an Audius track can't be liked here (favourite it instead)".into()),
         // a catalogue's song (Deezer's, Apple Music's, MusicBrainz's) plays from YouTube Music: its like
         // is kept with YouTube Music's, here (as the web app keeps them)
         Src::YouTube(_) | Src::Catalog(_) => {

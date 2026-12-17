@@ -1554,8 +1554,8 @@ component CenterToggle inherits VerticalLayout {
 component PlatIcon inherits Rectangle {
     in property <string> plat;
     in property <bool> title-bar;   // (YouTube Music's own mark there)
-    in property <brush> fill: root.plat == "xpl" ? transparent : root.plat == "spotify" ? #1ed760 : root.plat == "youtube" ? #ff0033 : root.plat == "local" ? #f2b544 : root.plat == "musicbrainz" ? #ba478f : root.plat == "plugin" ? #38bdf8 : root.plat == "deezer" ? #a238ff : root.plat == "itunes" ? #fa2d48 : root.plat == "blend" ? #ff7aa0 : #ff5500;
-    if root.plat != "xpl": Glyph { d: root.plat == "blend" ? Icons.blend : root.plat == "xpl" ? Icons.xpl : root.plat == "spotify" ? Icons.spotify : root.plat == "youtube" ? (root.title-bar ? Icons.youtube-mark : Icons.youtube) : root.plat == "local" ? Icons.local : root.plat == "musicbrainz" ? Icons.musicbrainz : root.plat == "plugin" ? Icons.plugin : root.plat == "deezer" ? Icons.deezer : root.plat == "itunes" ? Icons.itunes : Icons.soundcloud; fill: root.fill; width: parent.width; height: parent.height; }
+    in property <brush> fill: root.plat == "xpl" ? transparent : root.plat == "spotify" ? #1ed760 : root.plat == "youtube" ? #ff0033 : root.plat == "local" ? #f2b544 : root.plat == "musicbrainz" ? #ba478f : root.plat == "plugin" ? #38bdf8 : root.plat == "deezer" ? #a238ff : root.plat == "itunes" ? #fa2d48 : root.plat == "blend" ? #ff7aa0 : root.plat == "audius" ? #cc0fe0 : #ff5500;
+    if root.plat != "xpl": Glyph { d: root.plat == "blend" ? Icons.blend : root.plat == "xpl" ? Icons.xpl : root.plat == "spotify" ? Icons.spotify : root.plat == "youtube" ? (root.title-bar ? Icons.youtube-mark : Icons.youtube) : root.plat == "local" ? Icons.local : root.plat == "musicbrainz" ? Icons.musicbrainz : root.plat == "plugin" || root.plat == "audius" ? Icons.plugin : root.plat == "deezer" ? Icons.deezer : root.plat == "itunes" ? Icons.itunes : Icons.soundcloud; fill: root.fill; width: parent.width; height: parent.height; }
     // (a playlist on this PC: the web app's rainbow, as a picture: a gradient on a shape is drawn against the
     // window here, not the icon, and slides as the list does)
     if root.plat == "xpl": Image { source: @image-url("xpl.svg"); width: parent.width; height: parent.height; }
@@ -8501,6 +8501,14 @@ export component AppWindow inherits Window {
     in property <string> lyrics-from;
     in property <[string]> lyrics-others;
     callback lyrics-pick(int);
+    /// lyrics whose place asks for a credit (Unison): the person who synced them, and the two pages to link
+    /// ("Lyrics from Unison" to the song's, their name to theirs)
+    in property <string> lyrics-credit-name;
+    in property <string> lyrics-credit-song;
+    in property <string> lyrics-credit-curator;
+    /// the line being sung, synced word by word: its words, and how many of them are sung (lit)
+    in property <[string]> lyric-words;
+    in property <int> lyric-words-sung;
     // the queue and the bar
     in property <[Row]> queue-rows;
     in property <string> status;
@@ -11551,10 +11559,28 @@ export component AppWindow inherits Window {
                                 Chip { label: "Description"; on: npr.show-desc; clicked => { root.now-pane = "desc"; root.now-pane-picked("desc"); } }
                             }
                             if !npr.show-desc && root.lyrics-note != "": Text { text: root.lyrics-note; color: Theme.muted; }
+                            // (Unison's: "Lyrics from Unison · synced by <name>", both linked, as it asks, on a line of its own)
+                            if !npr.show-desc && root.lyrics-credit-song != "": HorizontalLayout {
+                                spacing: 4px;
+                                if root.lyrics-credit-song != "": ut := TouchArea {
+                                    width: utx.preferred-width;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-web(root.lyrics-credit-song); }
+                                    utx := Text { text: "Lyrics from Unison"; color: ut.has-hover ? Theme.text : Theme.accent; font-size: 12px; }
+                                }
+                                if root.lyrics-credit-song != "" && root.lyrics-credit-name != "": Text { text: "· synced by"; color: Theme.muted; font-size: 12px; }
+                                if root.lyrics-credit-song != "" && root.lyrics-credit-name != "": nt := TouchArea {
+                                    width: ntx.preferred-width;
+                                    mouse-cursor: root.lyrics-credit-curator != "" ? pointer : default;
+                                    clicked => { if (root.lyrics-credit-curator != "") { root.open-web(root.lyrics-credit-curator); } }
+                                    ntx := Text { text: root.lyrics-credit-name; color: nt.has-hover && root.lyrics-credit-curator != "" ? Theme.text : Theme.accent; font-size: 12px; }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
                             // where they're from, and the other places, a click each
                             if !npr.show-desc && (root.lyrics-from != "" || root.lyrics-others.length > 0): HorizontalLayout {
                                 spacing: 10px;
-                                Text { text: root.lyrics-from == "" ? "Other sources:" : root.lyrics-from + " Other sources:"; color: Theme.muted; font-size: 12px; overflow: elide; min-width: 0; horizontal-stretch: 0; }
+                                Text { text: root.lyrics-credit-song != "" || root.lyrics-from == "" ? "Other sources:" : root.lyrics-from + " Other sources:"; color: Theme.muted; font-size: 12px; overflow: elide; min-width: 0; horizontal-stretch: 0; }
                                 for name[i] in root.lyrics-others: lt := TouchArea {
                                     width: lx.preferred-width;
                                     mouse-cursor: pointer;
@@ -11573,7 +11599,24 @@ export component AppWindow inherits Window {
                                 visible: !npr.show-desc;
                                 for l[i] in root.lyrics: Rectangle {
                                     height: 40px;
+                                    clip: true;
+                                    // (the line being sung, synced word by word: lit a word at a time as it's sung)
+                                    property <bool> by-word: i == root.lyric-on && root.lyric-words.length > 0;
+                                    if by-word: HorizontalLayout {
+                                        x: 0;
+                                        alignment: start;
+                                        for w[j] in root.lyric-words: Text {
+                                            text: w;
+                                            vertical-alignment: center;
+                                            color: j < root.lyric-words-sung ? Theme.text : Theme.muted;
+                                            opacity: j < root.lyric-words-sung ? 1 : 0.65;
+                                            font-size: 21px;
+                                            font-weight: 700;
+                                            animate color, opacity { duration: Theme.motion ? 120ms : 0ms; easing: ease-out; }
+                                        }
+                                    }
                                     Text {
+                                        visible: !by-word;
                                         x: 0;
                                         text: l.text;
                                         color: i == root.lyric-on ? Theme.text : Theme.muted;

@@ -3557,7 +3557,7 @@ fn row_menu(a: &App, m: &Marks, t: &Track, mut r: Row) -> Row {
     r.liked = m.liked.contains(&t.key);
     r.fav_on = true;
     r.fav = m.favs.contains(&t.key);
-    r.open_label = if t.web_link().is_empty() { "".into() } else { match t.plat() { "spotify" => "Open in Spotify", "youtube" => "Open in YouTube Music", "musicbrainz" => "Open on MusicBrainz", "deezer" => "Open on Deezer", "itunes" => "Open in Apple Music", "local" => "", _ => "Open on SoundCloud" }.into() };
+    r.open_label = if t.web_link().is_empty() { "".into() } else { match t.plat() { "spotify" => "Open in Spotify", "youtube" => "Open in YouTube Music", "musicbrainz" => "Open on MusicBrainz", "deezer" => "Open on Deezer", "itunes" => "Open in Apple Music", "audius" => "Open on Audius", "local" => "", _ => "Open on SoundCloud" }.into() };
     r.cleared = streamsafe::menu_label(&a.web.prefs, t).map(|x| x.0).unwrap_or_default().into();
     r
 }
@@ -4029,6 +4029,7 @@ fn start(shared: &Shared) {
         SCROBBLED.with(|x| x.set(false));
         a.last_pos = 0;
         a.lyrics.clear();
+        if let Ok(mut c) = integrations::LYRICS_CREDIT.lock() { *c = None; }
         a.loaded = true;
         // (the place kept for the restored track: only if it's that track starting, not another you picked)
         let for_this = std::mem::take(&mut a.resume_key) == t.key;
@@ -4044,6 +4045,7 @@ fn start(shared: &Shared) {
     ui.set_track_loading(true);
     ui.set_lyrics_note("Looking for lyrics...".into());
     ui.set_lyric_on(-1);
+    show_credit(&ui, &serde_json::Value::Null);
     {
         let a = shared.borrow();
         a.lyric_lines.set_vec(Vec::new());
@@ -4119,9 +4121,11 @@ fn start(shared: &Shared) {
         let (src, version) = match src {
             Err(e) if fresh => {
                 let mut failed: Vec<String> = played_as.iter().map(|a| a.key.clone()).collect();
+                // (a stand-in that failed: the song's own way wasn't tried, so its own source is asked too)
+                let own_tried = played_as.is_none();
                 let mut got = None;
                 for _ in 0..3 {
-                    let Some(alt) = playfrom::find_anywhere(&t, &pf_prefs, &locals, &failed).await else { break };
+                    let Some(alt) = playfrom::find_anywhere(&t, &pf_prefs, &locals, &failed, own_tried).await else { break };
                     match player::open_source(&alt, h.clone()).await {
                         Ok(s) => { got = Some(s); break; }
                         Err(e2) => { omnipulse_core::diag::note(&format!("Play From: {} couldn't play \"{}\" either: {e2}", alt.plat(), t.title)); failed.push(alt.key.clone()); }
@@ -4344,7 +4348,7 @@ fn start(shared: &Shared) {
     let prefs = shared.borrow().web.prefs.clone();
     rt.spawn(async move {
         let art = player::fetch_art(t2.art.replace("-t200x200", "-t500x500"), 500).await;
-        let (lyrics, from) = player::lyrics(&t2, &prefs).await;
+        let (lyrics, from, credit) = player::lyrics(&t2, &prefs).await;
         let _ = weak2.upgrade_in_event_loop(move |ui| {
             SHARED.with(|s| {
                 let Some(shared) = s.borrow().clone() else { return };
@@ -4383,7 +4387,7 @@ fn start(shared: &Shared) {
                         ui.set_now_art_big(img);
                     }
                     let prefs = shared.borrow().web.prefs.clone();
-                    show_lyrics(&shared, &ui, &prefs, lyrics, &from);
+                    show_lyrics(&shared, &ui, &prefs, lyrics, &from, &credit);
                 };
                 // (a mix under way: the one going out's shown till it's over; with album-art colours on, its
                 // accent fading to the next cover's and back meanwhile)
@@ -4402,7 +4406,9 @@ thread_local! {
 
 /// A song's lyrics shown, with where they're from and the other places to try ("Lyrics from KuGou.
 /// Other sources: LRCLIB, NetEase, ..."), as the web app's
-fn show_lyrics(shared: &Shared, ui: &AppWindow, prefs: &serde_json::Value, lyrics: Vec<player::Line>, from: &str) {
+fn show_lyrics(shared: &Shared, ui: &AppWindow, prefs: &serde_json::Value, lyrics: Vec<player::Line>, from: &str, credit: &serde_json::Value) {
+    show_credit(ui, credit);
+    if let Ok(mut c) = integrations::LYRICS_CREDIT.lock() { *c = (!lyrics.is_empty() && credit.is_object()).then(|| credit.clone()); }
     // (a remix with none of its own: the original song's, said so)
     let (from, original) = match from.strip_suffix("+original") { Some(f) => (f, true), None => (from, false) };
     ui.set_lyrics_note(if lyrics.is_empty() { "No lyrics found for this one.".into() } else if original { "These are the original song's lyrics, so they may not match this remix. They aren't timed.".into() } else if lyrics.iter().all(|l| l.ms == 0) { "These lyrics aren't timed.".into() } else { "".into() });
@@ -4413,6 +4419,54 @@ fn show_lyrics(shared: &Shared, ui: &AppWindow, prefs: &serde_json::Value, lyric
     let a = &mut *shared.borrow_mut();
     a.lyric_lines.set_vec(lyrics.iter().map(|l| Line { text: l.text.clone().into() }).collect::<Vec<_>>());
     a.lyrics = lyrics;
+    LYRIC_WORDS.with(|w| w.set((usize::MAX, usize::MAX)));
+}
+
+/// The credit lyrics from Unison carry, shown by them (its name, and the two pages it links), or none
+fn show_credit(ui: &AppWindow, credit: &serde_json::Value) {
+    let s = |k: &str| slint::SharedString::from(credit[k].as_str().unwrap_or(""));
+    ui.set_lyrics_credit_name(s("name"));
+    ui.set_lyrics_credit_song(s("song_url"));
+    ui.set_lyrics_credit_curator(s("curator_url"));
+}
+
+thread_local! {
+    /// the line lit word by word in Now Playing, and how many of its words are lit
+    static LYRIC_WORDS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((usize::MAX, usize::MAX)) };
+}
+
+/// A line's words, as they're shown: a word's syllables together (lit as its first is sung), and when each
+/// starts
+fn word_groups(l: &player::Line) -> Vec<(u64, String)> {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    let mut open = false;
+    for w in &l.words {
+        if open { if let Some(g) = out.last_mut() { g.1.push_str(&w.text); } } else { out.push((w.ms, w.text.clone())); }
+        open = !w.text.ends_with(' ');
+    }
+    out
+}
+
+/// Now Playing's line being sung, synced word by word: its words lit as they're sung (every 40 ms)
+fn lyric_words(shared: &Shared) {
+    let Ok(a) = shared.try_borrow() else { return };
+    let Some(ui) = a.ui.upgrade() else { return };
+    let on = ui.get_lyric_on();
+    // (a mix under way shows the one going out, whose words aren't these)
+    let line = (on >= 0 && mix_show_pos().is_none()).then(|| a.lyrics.get(on as usize)).flatten().filter(|l| !l.words.is_empty());
+    let Some(line) = line else {
+        if LYRIC_WORDS.with(|w| w.replace((usize::MAX, usize::MAX))) != (usize::MAX, usize::MAX) { ui.set_lyric_words(ModelRc::default()); }
+        return;
+    };
+    let groups = word_groups(line);
+    let pos = a.engine.position_ms() + 100;
+    let sung = groups.iter().filter(|g| g.0 <= pos).count();
+    let (was_line, was_sung) = LYRIC_WORDS.with(|w| w.get());
+    if was_line != on as usize {
+        ui.set_lyric_words(ModelRc::from(Rc::new(VecModel::from(groups.iter().map(|g| slint::SharedString::from(g.1.as_str())).collect::<Vec<_>>()))));
+    }
+    if was_line != on as usize || was_sung != sung { ui.set_lyric_words_sung(sung as i32); }
+    LYRIC_WORDS.with(|w| w.set((on as usize, sung)));
 }
 
 /// One of the other places picked: the song's lyrics from there (kept as its choice), or a note that
@@ -4423,7 +4477,7 @@ fn lyrics_pick(shared: &Shared, i: usize) {
     let (rt, weak, token) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone(), a.token) };
     if let Some(ui) = weak.upgrade() { ui.set_status(format!("Lyrics from {}...", player::lyrics_name(&id)).into()); }
     rt.spawn(async move {
-        let lyrics = player::lyrics_from(&t, &id).await;
+        let (lyrics, credit) = player::lyrics_from(&t, &id).await;
         let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|s| {
             let Some(shared) = s.borrow().clone() else { return };
             if shared.borrow().token != token { return; }
@@ -4431,7 +4485,7 @@ fn lyrics_pick(shared: &Shared, i: usize) {
             ui.set_status("".into());
             player::lyrics_pick_set(&t.key, &id);
             let prefs = shared.borrow().web.prefs.clone();
-            show_lyrics(&shared, &ui, &prefs, lyrics, &id);
+            show_lyrics(&shared, &ui, &prefs, lyrics, &id, &credit);
         }));
     });
 }
@@ -5263,7 +5317,7 @@ fn mix_started(shared: &Shared) {
         let a = shared.borrow();
         let ui = a.ui.upgrade();
         match (a.queue.current().cloned(), a.queue.qi, ui) {
-            (Some(prev), Some(qi), Some(ui)) => Some((prev, qi, plan_at, SHOWN_DUR.with(|d| d.get()).max(1), a.lyrics.clone(), (ui.get_now_art(), ui.get_now_art_big()), a.lyric_lines.iter().collect::<Vec<_>>(), ui.get_lyric_on(), ui.get_lyrics_note(), ui.get_lyrics_from())),
+            (Some(prev), Some(qi), Some(ui)) => Some((prev, qi, plan_at, SHOWN_DUR.with(|d| d.get()).max(1), a.lyrics.clone(), (ui.get_now_art(), ui.get_now_art_big()), a.lyric_lines.iter().collect::<Vec<_>>(), ui.get_lyric_on(), ui.get_lyrics_note(), (ui.get_lyrics_from(), ui.get_lyrics_credit_name(), ui.get_lyrics_credit_song(), ui.get_lyrics_credit_curator()))),
             _ => None,
         }
     };
@@ -5279,7 +5333,10 @@ fn mix_started(shared: &Shared) {
             shared.borrow().lyric_lines.set_vec(lines);
             ui.set_lyric_on(on);
             ui.set_lyrics_note(note);
-            ui.set_lyrics_from(from);
+            ui.set_lyrics_from(from.0);
+            ui.set_lyrics_credit_name(from.1);
+            ui.set_lyrics_credit_song(from.2);
+            ui.set_lyrics_credit_curator(from.3);
         }
         paint_queue(&mut shared.borrow_mut());
     }
@@ -5511,7 +5568,7 @@ fn show_now(ui: &AppWindow, t: &Track) {
     ui.set_now_uploader(if apart { t.uploader.clone().into() } else { "".into() });
     ui.set_now_rhythm(rhythm_line(&t.key).into());
     ui.set_now_plat(t.plat().into());
-    ui.set_now_open(if t.web_link().is_empty() { "".into() } else { match t.plat() { "spotify" => "Open in Spotify", "youtube" => "Open in YouTube Music", "musicbrainz" => "Open on MusicBrainz", "deezer" => "Open on Deezer", "local" => "", _ => "Open on SoundCloud" }.into() });
+    ui.set_now_open(if t.web_link().is_empty() { "".into() } else { match t.plat() { "spotify" => "Open in Spotify", "youtube" => "Open in YouTube Music", "musicbrainz" => "Open on MusicBrainz", "deezer" => "Open on Deezer", "audius" => "Open on Audius", "local" => "", _ => "Open on SoundCloud" }.into() });
     ui.set_now_art(slint::Image::default());
     ui.set_now_art_big(slint::Image::default());
     now_desc(ui, t);
@@ -7835,6 +7892,8 @@ fn tick(shared: &Shared, events: &std::sync::mpsc::Receiver<Event>, n: u64) {
             let title = shared.borrow().queue.current().map(|t| t.title.clone()).unwrap_or_default();
             let why = if let Event::Error(e) = &ev { format!("an error: {e}") } else { "its sound ran out".into() };
             omnipulse_core::diag::note(&format!("song ended early: \"{title}\" at {} of {} ({why})", fmt_ms(pos), fmt_ms(raw_dur)));
+            // (its stream dropped partway: the song started again from where it stopped, not skipped)
+            if pos > CUT_RESUME_AFTER_MS && !engine.mixing() && !engine.crossfading() && resume_cut(shared, pos) { continue; }
         }
         match ev {
             Event::Mixed => mix_started(shared),
@@ -7868,6 +7927,51 @@ fn tick(shared: &Shared, events: &std::sync::mpsc::Receiver<Event>, n: u64) {
 thread_local! {
     /// the track (and its place in the queue) its end time has just ended, so it's done once
     static TRIM_ENDED: RefCell<String> = const { RefCell::new(String::new()) };
+    /// a song started again where its stream dropped: (its key, how many times, where it was last)
+    static CUT_RESUMES: RefCell<(String, u32, u64)> = const { RefCell::new((String::new(), 0, 0)) };
+}
+
+/// A song cut off this far in or more is picked up where it stopped (before that, it's started over anyway)
+const CUT_RESUME_AFTER_MS: u64 = 5_000;
+/// Times one song is picked up again before it's passed over
+const CUT_RESUMES_MAX: u32 = 2;
+
+/// Whether a cut-off song is picked up again here (`cut_resume_ok`), and if so it's started from there
+fn resume_cut(shared: &Shared, pos: u64) -> bool {
+    let Some(t) = shared.borrow().queue.current().cloned() else { return false };
+    let ok = CUT_RESUMES.with(|c| {
+        let mut c = c.borrow_mut();
+        let (n, last) = if c.0 == t.key { (c.1, c.2) } else { (0, 0) };
+        let go = cut_resume_ok(n, last, pos);
+        let n = if go && n > 0 && pos > last + CUT_PLAYED_ON_MS { 0 } else { n };
+        if go { *c = (t.key.clone(), n + 1, pos); }
+        go
+    });
+    if !ok { return false; }
+    {
+        let mut a = shared.borrow_mut();
+        a.resume_key = t.key.clone();
+        a.resume_ms = Some(pos);
+    }
+    omnipulse_core::diag::note(&format!("picked \"{}\" up again at {}: its stream dropped", t.title, fmt_ms(pos)));
+    start(shared);
+    let note = format!("\"{}\" cut out at {}, so it picked up from there.", t.title, fmt_time(pos));
+    let s2 = shared.clone();
+    // (after start's own "Loading..." note)
+    slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || {
+        if let Some(ui) = s2.borrow().ui.upgrade() { if ui.get_status().is_empty() { ui.set_status(note.into()); } }
+    });
+    true
+}
+
+/// It plays on this long after being picked up again: a later cut counts as a new one
+const CUT_PLAYED_ON_MS: u64 = 30_000;
+
+/// Picked up again: under the most times a song, and not cut again at once where it was picked up (a song
+/// that always stops there would go around for ever); `n` times so far, `last` where it was last
+fn cut_resume_ok(n: u32, last: u64, pos: u64) -> bool {
+    if n > 0 && pos > last + CUT_PLAYED_ON_MS { return true; }
+    n < CUT_RESUMES_MAX && (n == 0 || pos > last + 3_000)
 }
 
 /// A track's start and end times, as the web app keeps them (prefs.trackTrims[id] = { start, end }, ms)
@@ -13260,7 +13364,7 @@ fn pl_create(shared: &Shared, tracks: Vec<Track>) {
 
 // ---------- playlists as files (as the web app's js/playlistfiles.js, core::playlistfile) ----------
 fn plat_name(plat: &str) -> &'static str {
-    match plat { "soundcloud" => "SoundCloud", "spotify" => "Spotify", "youtube" => "YouTube Music", "local" => "Your files", "deezer" => "Deezer", "itunes" => "Apple Music", "musicbrainz" => "MusicBrainz", _ => "Plugin" }
+    match plat { "soundcloud" => "SoundCloud", "spotify" => "Spotify", "youtube" => "YouTube Music", "local" => "Your files", "deezer" => "Deezer", "itunes" => "Apple Music", "musicbrainz" => "MusicBrainz", "audius" => "Audius", _ => "Plugin" }
 }
 
 /// Any playlist as an M3U (each track's file or link) or a CSV (title, artist, album, length, platform, link)
@@ -14991,6 +15095,7 @@ fn listen_needs_version(t: &Track) -> bool {
         track::Src::Local(p) => std::path::Path::new(p).exists(),
         track::Src::Catalog(_) => false,
         track::Src::Plugin(id, _) => plugrun::get(id).is_some(),
+        track::Src::Audius(_) => true,
     };
     !ok && ytdlp
 }
@@ -18997,7 +19102,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // (the songs' measurements: the one big file of before moved into a small file each, once, in the background)
     rt.spawn_blocking(omnipulse_core::rhythm::migrate);
     // (the Stream Widget's page: the real widget over its preview, kept in place as the page scrolls)
-    let _live = { let t = slint::Timer::default(); let s = shared.clone(); t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || { if let Some(ui) = s.borrow().ui.upgrade() { web_tick(&ui); } live_widget(&s); words_view(&s); mod_view(&s); bot_live(&s); page_repaint(&s); }); t };
+    let _live = { let t = slint::Timer::default(); let s = shared.clone(); t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || { if let Some(ui) = s.borrow().ui.upgrade() { web_tick(&ui); } live_widget(&s); words_view(&s); lyric_words(&s); mod_view(&s); bot_live(&s); page_repaint(&s); }); t };
 
     // OMNIPULSE_SELFTEST=<folder>: visits each page, plays the first track silently, saves a picture of
     // each page and quits (for checking the app without anyone at the screen)
@@ -19532,6 +19637,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 w if w.starts_with("restore:") => { flows_restored(&s, botimport::restore_file(std::path::Path::new(&w[8..]))); println!("selftest: {}", ui.get_status()); }
                 w if w.starts_with("flowpick:") => ui.invoke_flow_pick(w[9..].parse().unwrap_or(0)),
                 // (Library or Rediscover: List or Tiles)
+                // (a YouTube song played by its video, "playyt:<id>|<title>|<artist>|<ms>", no search; and a jump in it)
+                w if w.starts_with("playyt:") => {
+                    let f: Vec<&str> = w[7..].split('|').collect();
+                    let t = Track { src: track::Src::YouTube(f[0].into()), key: format!("yt:{}", f[0]), title: f.get(1).unwrap_or(&"").to_string(), artist: f.get(2).unwrap_or(&"").to_string(), ms: f.get(3).and_then(|x| x.parse().ok()).unwrap_or(0), ..Default::default() };
+                    play_list(&s, vec![t], 0);
+                }
+                w if w.starts_with("seekto:") => { let ms = w[7..].parse::<u64>().unwrap_or(0); s.borrow().engine.seek(ms); }
+                "lyrwords" => { let a = s.borrow(); println!("selftest: lyrics from \"{}\", credit {:?} {:?}, line {} words {} sung {}, at {} ms", ui.get_lyrics_from(), ui.get_lyrics_credit_name(), ui.get_lyrics_credit_song(), ui.get_lyric_on(), ui.get_lyric_words().row_count(), ui.get_lyric_words_sung(), a.engine.position_ms()); }
                 w if w.starts_with("trackview:") => { ui.set_track_view(w[10..].into()); ui.invoke_track_view_set(w[10..].into()); }
                 // (Library: its first N songs marked missing, then Hide Missing Songs switched)
                 w if w.starts_with("libmissing:") => {
@@ -20323,6 +20436,18 @@ thread_local! {
 
 #[cfg(test)]
 mod trim_tests {
+    use super::cut_resume_ok;
+
+    #[test]
+    fn a_cut_song_is_picked_up_twice_at_most_and_never_in_a_loop() {
+        assert!(cut_resume_ok(0, 0, 60_000));
+        assert!(cut_resume_ok(1, 60_000, 70_000));
+        // (cut again where it was picked up: passed over, not started there for ever)
+        assert!(!cut_resume_ok(1, 60_000, 61_000));
+        assert!(!cut_resume_ok(2, 70_000, 80_000));
+        // (it played on a good while: a new cut, picked up again)
+        assert!(cut_resume_ok(2, 70_000, 120_000));
+    }
     #[test]
     fn start_and_end_times() {
         let p = serde_json::json!({ "trackTrims": { "1": { "start": 10000, "end": 50000 }, "2": { "start": 0, "end": 0 }, "3": { "start": 9000, "end": 5000 } } });

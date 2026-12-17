@@ -22,15 +22,18 @@ const AHEAD: u64 = 32;
 /// asked) still keeps well ahead of the sound
 const WORKERS: usize = 3;
 
-/// Tries in a row a piece can fail before the fetcher gives up (each a little longer after the last)
-const TRIES: u32 = 8;
+/// The longest wait between tries of a piece that fails. The fetcher never gives up while the song is open:
+/// some servers turn away a piece far ahead of where they've got to (an addon's answered 502 at about 15 MB
+/// into every song) and send it gladly once playback nears it, and giving up made every piece after it wait
+/// on the network as it played, the sound stopping for each
+const WAIT_MAX_MS: u64 = if cfg!(test) { 40 } else { 3000 };
 
 /// What's fetched, by piece (PIECE bytes from piece * PIECE), shared with the fetcher that runs ahead
 struct Pieces {
     have: std::collections::HashMap<u64, Vec<u8>>,
     /// the ones being fetched ahead right now
     busy: std::collections::HashSet<u64>,
-    /// fetches that failed in a row (tried again, after a short wait, until there've been TRIES)
+    /// fetches that failed in a row (each tried again after a short wait)
     errs: u32,
     /// the piece being read (the fetcher keeps AHEAD pieces past it)
     want: u64,
@@ -39,7 +42,7 @@ struct Pieces {
     /// the asking): gone back to for a new one if `url` stops being accepted
     origin: Option<String>,
     refreshed: u32,
-    /// the fetcher gave up, after TRIES failures in a row (reading fetches what it needs itself)
+    /// the fetcher gave up (it no longer does: kept for a stream with no fetcher)
     failed: bool,
     stop: bool,
 }
@@ -190,6 +193,7 @@ impl HttpStream {
                         let wait = match got {
                             Ok(b) => {
                                 p.have.insert(k, b);
+                                if p.errs > 0 { eprintln!("stream ahead: piece {k} of {last} came after {} failed tries", p.errs); }
                                 p.errs = 0;
                                 // (only what's near: a piece or two behind, and what's ahead)
                                 let want = p.want;
@@ -198,14 +202,8 @@ impl HttpStream {
                             }
                             Err(e) => {
                                 p.errs += 1;
-                                if p.errs >= TRIES {
-                                    p.failed = true;
-                                    eprintln!("stream ahead: gave up after {TRIES} failures in a row (the last at piece {k} of {last}: {e}); pieces are fetched as they're played now");
-                                    None
-                                } else {
-                                    if p.errs == 1 { eprintln!("stream ahead: piece {k} of {last} failed ({e}); trying again"); }
-                                    Some(Duration::from_millis((250u64 << p.errs.min(4)).min(4000)))
-                                }
+                                if p.errs == 1 { eprintln!("stream ahead: piece {k} of {last} failed ({e}); trying again until it comes"); }
+                                Some(Duration::from_millis((250u64 << p.errs.min(4)).min(WAIT_MAX_MS)))
                             }
                         };
                         drop(p);
@@ -421,5 +419,35 @@ mod tests {
         let mut all = Vec::new();
         st.read_to_end(&mut all).unwrap();
         assert!(all == *data);
+    }
+
+    /// A server that turns a piece away many times (as an addon's does far ahead of where it's got to): the
+    /// fetcher keeps trying until it comes, then fetches the rest ahead as before, never giving up
+    #[test]
+    fn a_piece_turned_away_many_times_is_waited_for_not_given_up_on() {
+        let data: Arc<Vec<u8>> = Arc::new((0..(PIECE as u32 * 10)).map(|i| (i % 251) as u8).collect());
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let refused = Arc::new(AtomicUsize::new(0));
+        let (d, f) = (data.clone(), refused.clone());
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let r = req.headers().iter().find(|h| h.field.equiv("Range")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+                let (a, b) = r.trim_start_matches("bytes=").split_once('-').unwrap();
+                let a: usize = a.parse().unwrap();
+                let b: usize = b.parse::<usize>().unwrap_or(d.len() - 1).min(d.len() - 1);
+                if a == 5 * PIECE as usize && f.fetch_add(1, Ordering::SeqCst) < 20 { let _ = req.respond(tiny_http::Response::empty(502)); continue; }
+                let res = tiny_http::Response::from_data(d[a..=b].to_vec()).with_status_code(206)
+                    .with_header(tiny_http::Header::from_bytes("Content-Range", format!("bytes {a}-{b}/{}", d.len())).unwrap());
+                let _ = req.respond(res);
+            }
+        });
+        let st = HttpStream::open(&format!("http://127.0.0.1:{port}/a")).unwrap();
+        let t0 = std::time::Instant::now();
+        while st.ahead.0.lock().unwrap().have.len() < 10 && t0.elapsed() < Duration::from_secs(15) { std::thread::sleep(Duration::from_millis(20)); }
+        let p = st.ahead.0.lock().unwrap();
+        assert_eq!(p.have.len(), 10);
+        assert!(!p.failed);
+        assert!(refused.load(Ordering::SeqCst) > 20);
     }
 }

@@ -61,6 +61,10 @@
   body.highlight .line.now span { background: linear-gradient(var(--hdir), var(--h1), var(--h2)); -webkit-background-clip: text; background-clip: text; }
   body.shadow .line, body.shadow #title { filter: drop-shadow(0 0.05em 0.08em rgba(0, 0, 0, 0.7)); }
   #none { font-size: 0.5em; opacity: 0.7; color: var(--t1); }
+  /* the credit lyrics from Unison ask for, small under them */
+  #credit { font-size: 0.3em; opacity: 0.75; color: var(--t1); margin-top: 0.6em; letter-spacing: 0.02em; }
+  body.center #credit { text-align: center; }
+  body.right #credit { text-align: right; }
 </style>
 </head>
 <body class="center karaoke shadow">
@@ -68,6 +72,7 @@
   <div id="title"></div>
   <div id="view" class="gone"><div id="lines"></div></div>
   <div id="none" hidden></div>
+  <div id="credit" hidden></div>
 </div>
 <script>
 (() => {
@@ -157,6 +162,19 @@
       box.replaceChildren(...lines.map((ln) => {
         const d = document.createElement("div");
         d.className = "line";
+        // (a line synced word by word: a span a word, its syllables' times kept on it, filled as each is sung)
+        const groups = wordGroups(ln[2]);
+        if (groups.length) {
+          groups.forEach((g, k) => {
+            if (k) d.appendChild(document.createTextNode(" "));
+            const sp = document.createElement("span");
+            sp.textContent = g.text;
+            sp.dataset.t = g.text;
+            sp.w = g.parts;
+            d.appendChild(sp);
+          });
+          return d;
+        }
         const sp = document.createElement("span");
         sp.textContent = ln[1] || "♪";
         sp.dataset.t = sp.textContent;
@@ -197,6 +215,33 @@
     $("view").style.maskImage = mask;
   }
 
+  // a line's words ([ms, end, text] each, a space after a word's last syllable): the words, each with its
+  // syllables' times and lengths
+  function wordGroups(ws) {
+    const out = [];
+    let open = false;
+    for (const w of Array.isArray(ws) ? ws : []) {
+      const t = String(w[2] || "");
+      const part = [Number(w[0]) || 0, Number(w[1]) || 0, t.trim().length];
+      if (open && out.length) { const g = out[out.length - 1]; g.text += t.trim(); g.parts.push(part); }
+      else out.push({ text: t.trim(), parts: [part] });
+      open = !/\s$/.test(t);
+    }
+    return out.filter((g) => g.text);
+  }
+
+  // how much of a word is sung at p: its syllables sung so far, the one being sung part of the way
+  function wordSung(parts, p) {
+    const total = parts.reduce((n, x) => n + x[2], 0) || 1;
+    let done = 0;
+    for (const [ms, end, len] of parts) {
+      if (p >= end) { done += len; continue; }
+      if (p > ms) done += len * (p - ms) / Math.max(1, end - ms);
+      break;
+    }
+    return Math.max(0, Math.min(100, (done / total) * 100));
+  }
+
   // whether the lines are to be seen now: from a moment before the first words (or the next words, after a
   // long gap) to a while after the last sung
   function seen(p) {
@@ -222,7 +267,10 @@
     for (let i = 0; i < lines.length; i++) { if (lines[i][0] <= p) at = i; else break; }
     build(Math.max(0, at));
     const now = document.querySelector(".line.now span");
-    if (now && at >= 0) {
+    // (synced word by word: each word filled as it's sung)
+    if (now && now.w) {
+      for (const sp of document.querySelectorAll(".line.now span")) sp.style.setProperty("--p", (sp.w ? wordSung(sp.w, p) : 0).toFixed(1) + "%");
+    } else if (now && at >= 0) {
       const start = lines[at][0], next = at + 1 < lines.length ? lines[at + 1][0] : start + 4000;
       const span = Math.min(next - start, 6000);
       const pct = Math.max(0, Math.min(100, ((p - start) / Math.max(1, span)) * 100));
@@ -264,6 +312,10 @@
       const tb = $("title").firstElementChild || $("title").appendChild(document.createElement("b"));
       if (tb.textContent !== info) { tb.textContent = info; tb.dataset.t = info; }
       $("none").hidden = !none;
+      // (Unison's lyrics: "Lyrics from Unison · synced by <name>", as it asks wherever they're shown)
+      const c = !sample && !none && l.credit && l.credit.song_url ? "Lyrics from Unison" + (l.credit.name ? " · synced by " + l.credit.name : "") : "";
+      if ($("credit").textContent !== c) $("credit").textContent = c;
+      $("credit").hidden = !c;
       $("none").textContent = none ? (text.length ? "No timed lyrics for this song" : "No lyrics for this song") : "";
     } catch (e) { if (preview) console.error("lyrics widget:", e); }
     setTimeout(poll, preview ? 250 : 500);

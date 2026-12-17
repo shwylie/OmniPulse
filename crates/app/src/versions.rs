@@ -142,7 +142,7 @@ pub fn match_title(t: &Track) -> String {
     upload_title(&title)
 }
 
-fn match_words(s: &str) -> Vec<String> {
+pub fn match_words(s: &str) -> Vec<String> {
     static ORIGINAL: OnceLock<Regex> = OnceLock::new();
     static FILLER: OnceLock<Regex> = OnceLock::new();
     let s = rx(&ORIGINAL, r"(?i)[(\[]\s*original( mix| version)?\s*[)\]]|\boriginal mix\b").replace_all(s, " ").to_lowercase();
@@ -290,8 +290,21 @@ pub struct Version {
 
 const NONE_TTL_SECS: u64 = 86_400;
 
+/// Songs whose version is being looked for, each with its turn
+static FINDING: std::sync::LazyLock<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+
 /// The version of a Go+ track to play: one kept from before, the best close match, or the closest
+/// (one lookup of a song at a time: getting it ready, playing it, looking ahead and measuring it can all
+/// ask at once; the others wait, then take what it found, kept by then)
 pub async fn find(t: &Track) -> Option<Version> {
+    let turn = FINDING.lock().unwrap_or_else(|e| e.into_inner()).entry(t.key.clone()).or_default().clone();
+    let r = { let _turn = turn.lock().await; find_now(t).await };
+    let mut g = FINDING.lock().unwrap_or_else(|e| e.into_inner());
+    if std::sync::Arc::strong_count(&turn) <= 2 { g.remove(&t.key); }
+    r
+}
+
+async fn find_now(t: &Track) -> Option<Version> {
     let saved = with_saved(|m| m.get(&t.key).cloned());
     // (one found by itself before who's featured counted ("fv"): looked for again, once; yours stay)
     let featured = !omnipulse_core::ranking::featured(&match_title(t)).0.is_empty() || t.artist.contains(',');
@@ -413,7 +426,7 @@ mod tests {
     #[test]
     fn an_audius_upload_is_the_song_only_when_its_the_same_one() {
         use omnipulse_core::audius::AudiusTrack;
-        let au = |title: &str, artist: &str, ms: u64| audius_candidate(&AudiusTrack { id: "a".into(), title: title.into(), artist: artist.into(), duration_ms: ms });
+        let au = |title: &str, artist: &str, ms: u64| audius_candidate(&AudiusTrack { id: "a".into(), title: title.into(), artist: artist.into(), duration_ms: ms, link: String::new(), art: String::new() });
         let t = Track { src: Src::Spotify("s".into()), key: "sp:s".into(), title: "Holding On - Rome in Silver Remix".into(), artist: "Dabin, Rome in Silver".into(), ms: 181_500, ..Default::default() };
         // (as Audius names a remix: "Artist - Title (X Remix)", uploaded by X)
         assert!(audius_fits(&t, &au("Dabin - Holding On (Rome in Silver Remix)", "Rome in Silver", 181_000)));
