@@ -76,10 +76,14 @@ RAM: {mb:.0} MB") } else { "OmniPulse".into() }));
         failed
     }
 
-    /// What's been pressed since last time (a chatbot hotkey's: "hotkey:" and its keys)
+    /// What's been pressed since last time (a chatbot hotkey's: "hotkey:" and its keys; let go of, "hotkeyup:")
     pub fn poll(&self) -> Vec<String> {
         let mut out = Vec::new();
         while let Ok(e) = GlobalHotKeyEvent::receiver().try_recv() {
+            if e.state == HotKeyState::Released {
+                if let Some((_, keys)) = self.extra.borrow().iter().find(|(h, _)| h.id() == e.id) { out.push(format!("hotkeyup:{keys}")); }
+                continue;
+            }
             if e.state == HotKeyState::Pressed {
                 if let Some((_, a)) = self.keys.iter().find(|(id, _)| *id == e.id) {
                     out.push(a.to_string());
@@ -610,4 +614,58 @@ pub fn memory_mb() -> f64 {
         if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut p, p.cb) } != 0 { return p.ws as f64 / 1_048_576.0; }
     }
     0.0
+}
+
+/// Start With Windows (Settings > About): OmniPulse in the list of what starts when you sign in to Windows
+/// (your own Run key, as Task Manager's Startup apps lists it), started minimized ("--startup")
+pub mod autostart {
+    #[cfg(windows)]
+    const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    #[cfg(windows)]
+    const NAME: &str = "OmniPulse";
+
+    /// What Windows starts: this OmniPulse, minimized
+    pub fn command() -> Option<String> {
+        std::env::current_exe().ok().map(|p| format!("\"{}\" --startup", p.display()))
+    }
+
+    #[cfg(windows)]
+    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+
+    /// Whether it's on: there, and starting this OmniPulse
+    #[cfg(windows)]
+    pub fn is_on() -> bool {
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        let (k, n) = (wide(RUN), wide(NAME));
+        let mut buf = vec![0u16; 2048];
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as _), Some(&mut len)) };
+        if r.is_err() { return false; }
+        let got = String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]);
+        command().is_some_and(|c| got.eq_ignore_ascii_case(&c))
+    }
+
+    /// Switched on (this OmniPulse added, or put right if it pointed elsewhere) or off (taken out)
+    #[cfg(windows)]
+    pub fn set(on: bool) -> Result<(), String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+        use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+        let (k, n) = (wide(RUN), wide(NAME));
+        let r = if on {
+            let c = wide(&command().ok_or("OmniPulse couldn't find where it's installed")?);
+            unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr()), REG_SZ.0, Some(c.as_ptr() as _), (c.len() * 2) as u32) }
+        } else {
+            let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(n.as_ptr())) };
+            if r == ERROR_FILE_NOT_FOUND { return Ok(()); }
+            r
+        };
+        if r.is_err() { Err(format!("Windows said no ({})", r.0)) } else { Ok(()) }
+    }
+
+    #[cfg(not(windows))]
+    pub fn is_on() -> bool { false }
+    #[cfg(not(windows))]
+    pub fn set(_on: bool) -> Result<(), String> { Err("only on Windows".into()) }
 }

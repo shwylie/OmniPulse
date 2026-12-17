@@ -46,10 +46,38 @@ const EVENTS: &[(&str, &str)] = &[
     ("vip", "A New VIP"), ("mod", "A New Moderator"), ("watchstreak", "A Watch Streak"), ("donation", "A Donation (Streamlabs, StreamElements)"), ("online", "Going Live"), ("offline", "Going Offline"), ("adbreak", "An Ad Break"),
     ("hypelevel", "A Hype Level Reached"), ("wheel", "The Wheel Landing"), ("voteskip", "Chat Skipping a Song"), ("tunewin", "Name That Tune Won"), ("suitetrain", "A Hype Train Starting (Every Platform)"), ("suitetrainend", "A Hype Train Ending (Every Platform)"),
     ("gamewon", "A Chat Game Won"),
+    ("sharedstart", "Shared Chat Starting"), ("sharedend", "Shared Chat Ending"), ("banned", "A Viewer Banned or Timed Out"),
+    ("adsoon", "An Ad Break Coming Up"),
+];
+const PAD: &[(&str, &str)] = &[("any", "Any"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4")];
+const PAD_BUTTON: &[(&str, &str)] = &[
+    ("A", "A"), ("B", "B"), ("X", "X"), ("Y", "Y"), ("LB", "LB"), ("RB", "RB"), ("LT", "LT"), ("RT", "RT"),
+    ("Up", "Up"), ("Down", "Down"), ("Left", "Left"), ("Right", "Right"), ("Start", "Start"), ("Back", "Back"),
+    ("Left Stick", "Left Stick (Pressed In)"), ("Right Stick", "Right Stick (Pressed In)"),
+];
+const MIDI_IN: &[(&str, &str)] = &[("note", "A Note"), ("noteoff", "A Note Let Go"), ("control", "A Knob or Slider")];
+const MIDI_OUT: &[(&str, &str)] = &[("note", "A Note"), ("noteoff", "A Note Off"), ("control", "A Control")];
+const WL_WHEN: &[(&str, &str)] = &[("connected", "It Connects"), ("disconnected", "It Disconnects"), ("focus", "The App You're In Changes"), ("heard", "The Mix You Hear Changes"), ("mix", "A Mix Changes")];
+const WL_CHANNEL_DO: &[(&str, &str)] = &[("volume", "Set the Volume"), ("mute", "Mute"), ("unmute", "Unmute"), ("toggle", "Mute or Unmute")];
+const WL_INPUT_DO: &[(&str, &str)] = &[("mute", "Mute"), ("unmute", "Unmute"), ("toggle", "Mute or Unmute"), ("gain", "Set the Gain"), ("balance", "Set the Mic / PC Balance"), ("gainlock", "Lock the Gain"), ("gainunlock", "Unlock the Gain")];
+const WL_OUTPUT_DO: &[(&str, &str)] = &[("main", "Listen Through It"), ("volume", "Set Its Volume"), ("mute", "Mute"), ("unmute", "Unmute"), ("toggle", "Mute or Unmute")];
+const QUEUE_DO: &[(&str, &str)] = &[
+    ("next", "Let the Next One Run"), ("random", "Let a Random One Run"), ("named", "Let an Action's Run Go Next"),
+    ("pause", "Pause It"), ("resume", "Carry On"), ("togglepause", "Pause or Carry On"), ("shuffle", "Shuffle What's Waiting"), ("clear", "Clear What's Waiting"),
 ];
 const OBS_WHEN: &[(&str, &str)] = &[
     ("scene", "The Scene Changes"), ("streamstart", "Streaming Starts"), ("streamstop", "Streaming Stops"),
     ("recordstart", "Recording Starts"), ("recordstop", "Recording Stops"),
+    ("outputstart", "An Output Starts (Aitum Multistream)"), ("outputstop", "An Output Stops (Aitum Multistream)"),
+];
+const AITUM_APP: &[(&str, &str)] = &[("vertical", "Aitum Vertical"), ("multistream", "Aitum Multistream")];
+const AITUM_DO: &[(&str, &str)] = &[
+    ("switch_scene", "Switch Scene (Vertical)"), ("start_streaming", "Start Streaming"), ("stop_streaming", "Stop Streaming"), ("toggle_streaming", "Start or Stop Streaming"),
+    ("start_recording", "Start Recording (Vertical)"), ("stop_recording", "Stop Recording (Vertical)"), ("toggle_recording", "Start or Stop Recording (Vertical)"),
+    ("pause_recording", "Pause Recording (Vertical)"), ("unpause_recording", "Carry On Recording (Vertical)"), ("add_chapter", "Add a Chapter (Vertical)"),
+    ("start_backtrack", "Start the Replay Buffer (Vertical)"), ("stop_backtrack", "Stop the Replay Buffer (Vertical)"), ("save_backtrack", "Save the Replay (Vertical)"),
+    ("start_virtual_camera", "Start the Virtual Camera (Vertical)"), ("stop_virtual_camera", "Stop the Virtual Camera (Vertical)"),
+    ("start_output", "Start an Output (Multistream)"), ("stop_output", "Stop an Output (Multistream)"),
 ];
 const RULES: &[(&str, &str)] = &[
     ("links", "A Link"), ("caps", "Mostly Capitals"), ("words", "A Banned Word"), ("long", "Too Long"), ("emotes", "Too Many Emotes"),
@@ -71,7 +99,7 @@ const MEDIA_DO: &[(&str, &str)] = &[("play", "Play"), ("pause", "Pause"), ("rest
 const PLACES: &[(&str, &str)] = &[("top", "At the Top"), ("middle", "In the Middle"), ("bottom", "At the Bottom"), ("roll", "Rolling Up (Like Credits)")];
 const START_STOP: &[(&str, &str)] = &[("start", "Start"), ("stop", "Stop"), ("toggle", "Start or Stop")];
 const SHOW_HIDE: &[(&str, &str)] = &[("show", "Show"), ("hide", "Hide"), ("toggle", "Show or Hide")];
-const SOFTWARE: &[(&str, &str)] = &[("any", "Any"), ("obs", "OBS"), ("meld", "Meld Studio"), ("slobs", "Streamlabs Desktop")];
+const SOFTWARE: &[(&str, &str)] = &[("any", "Any"), ("obs", "OBS"), ("meld", "Meld Studio"), ("slobs", "Streamlabs Desktop"), ("aitum", "Aitum Vertical or Multistream")];
 const ON_OFF_TOGGLE: &[(&str, &str)] = &[("on", "On"), ("off", "Off"), ("toggle", "On or Off")];
 const MELD_EVENTS: &[(&str, &str)] = &[
     ("CONFETTIPOP_TRIGGER", "Confetti Pop"), ("CONFETTIFALL_TRIGGER", "Confetti Fall"), ("WHEELSPIN_SPIN", "Spin the Wheel"),
@@ -90,6 +118,7 @@ const TESTS: &[(&str, &str)] = &[
 ];
 const LIGHT_DO: &[(&str, &str)] = &[("colour", "Change Colour"), ("flash", "Flash"), ("pulse", "Pulse"), ("strobe", "Strobe"), ("on", "Turn On"), ("off", "Turn Off")];
 const FILE_DO: &[(&str, &str)] = &[("replace", "Replace What's There"), ("append", "Add a Line to the End")];
+const KEY_WHEN: &[(&str, &str)] = &[("press", "Pressed"), ("release", "Let Go")];
 const ALERTS: &[(&str, &str)] = &[
     ("follow", "Follow"), ("sub", "Sub"), ("gift", "Gifted Subs"), ("bits", "Bits"), ("donation", "Donation"),
     ("raid", "Raid"), ("hypetrain", "Hype Train"), ("poll", "Poll"),
@@ -97,7 +126,7 @@ const ALERTS: &[(&str, &str)] = &[
 
 /// What can start an action
 pub const TRIGGERS: &[Kind] = &[
-    Kind { id: "command", label: "A Chat Command", note: "Gives its steps %user% (who typed it), %rawInput% (what came after it) and %input0%, %input1%... (each word of that).", fields: &[
+    Kind { id: "command", label: "A Chat Command", note: "Gives its steps %user% (who typed it), %rawInput% (what came after it), %input0%, %input1%... (each word of that), %emotes% and %emoteurls% (the message's emotes and their pictures), and %fromchannel% (the channel it was typed in: in a Twitch Shared Chat, it can be a partner's).", fields: &[
         f("command", "Command", "text", "!hello", "What's typed, with its !."),
         f("aliases", "Also As", "text", "", "Other names for it, with commas between (optional)."),
         pick("who", "Who Can Use It", WHO, "everyone", ""),
@@ -105,7 +134,7 @@ pub const TRIGGERS: &[Kind] = &[
         f("usercooldown", "Cooldown per Viewer", "number", "15", "Seconds before the same viewer can again."),
         pick("from", "On", FROM, "any", ""),
     ] },
-    Kind { id: "message", label: "A Chat Message", note: "Gives its steps %user% and %message% (all they wrote).", fields: &[
+    Kind { id: "message", label: "A Chat Message", note: "Gives its steps %user%, %message% (all they wrote), %emotes% and %emoteurls% (its emotes and their pictures), %fromchannel% (the channel it was sent in) and %inmychannel% (yes, or no for a Shared Chat partner's chat).", fields: &[
         pick("match", "When It", MATCH, "contains", ""),
         f("text", "Words", "text", "hello", "Not case-sensitive."),
         pick("who", "From", WHO, "everyone", ""),
@@ -118,7 +147,7 @@ pub const TRIGGERS: &[Kind] = &[
         pick("exempt", "Except From", EXEMPT, "subscribers", "Them and anyone above them (you always are)."),
         pick("from", "On", FROM, "any", ""),
     ] },
-    Kind { id: "event", label: "A Channel Event", note: "Gives the steps %user%, %amount% (bits, months, viewers, subs gifted or the donation) and %message%. Donations also give %currency%.", fields: &[
+    Kind { id: "event", label: "A Channel Event", note: "Gives the steps %user%, %amount% (bits, months, viewers, subs gifted or the donation) and %message%. Donations also give %currency%. A ban or time-out gives %reason%, %by% (the moderator), %permanent% (yes or no) and %amount% (the time-out's seconds). Shared Chat gives %host% and %channels% (everyone in it). Any step can use %sharedchat% (yes while a Shared Chat is on).", fields: &[
         pick("event", "Event", EVENTS, "follow", ""),
         f("min", "At Least", "number", "0", "The smallest amount that counts, in bits, raiders or subs gifted. Use 0 for any amount."),
         f("reward", "Reward", "reward", "", "For a Channel Points reward: pick one of yours, or make a new one. Leave it empty for any reward."),
@@ -132,6 +161,28 @@ pub const TRIGGERS: &[Kind] = &[
     ] },
     Kind { id: "hotkey", label: "A Hotkey", note: "A keyboard shortcut, from anywhere (OmniPulse in the background too).", fields: &[
         f("keys", "Keys", "text", "Ctrl+Shift+F1", "Ctrl, Shift, Alt or Win, with + between, and a key (F1 to F24, A to Z, 0 to 9, Home, PageUp, Space...)."),
+        pick("when", "When They're", KEY_WHEN, "press", "Let Go runs it when you take your fingers off the keys. With two actions on the same keys, one can start something and the other stop it."),
+    ] },
+    Kind { id: "pad", label: "A Controller Button", note: "An Xbox or other PC game controller's button. Gives the steps %button% and %controller%.", fields: &[
+        pick("button", "Button", PAD_BUTTON, "A", ""),
+        pick("when", "When It's", KEY_WHEN, "press", ""),
+        pick("pad", "Controller", PAD, "any", "With more than one plugged in."),
+    ] },
+    Kind { id: "midi", label: "A MIDI Message", note: "From a MIDI controller plugged into this PC. Gives the steps %midivalue% (how hard, or where the knob is: 0 to 127), %midinumber%, %midichannel% and %mididevice%.", fields: &[
+        pick("kind", "When", MIDI_IN, "note", ""),
+        f("number", "Note or Control Number", "number", "", "0 to 127. Leave it empty for any."),
+        f("channel", "Channel", "number", "", "1 to 16. Leave it empty for any."),
+        f("device", "Device", "text", "", "Its name, or part of it. Leave it empty for any."),
+    ] },
+    Kind { id: "voice", label: "A Voice Command", note: "You say a phrase into your microphone. Windows' own speech recognition hears it, on this PC: nothing is sent anywhere. It listens only while an action like this is on. Gives the steps %phrase%.", fields: &[
+        f("phrase", "Phrase", "text", "", "Words to say, like next scene. Several with commas. Short, distinct phrases work best."),
+    ] },
+    Kind { id: "wavelink", label: "Elgato Wave Link", note: "Wave Link 3, switched on in the Suite's Connections. For The App You're In Changes: gives the steps %app% and %channel% (the channel it's in). For The Mix You Hear Changes: gives %mix%.", fields: &[
+        pick("when", "When", WL_WHEN, "connected", ""),
+    ] },
+    Kind { id: "clock", label: "At a Set Time", note: "At a time of day, on the days you pick. Gives the steps %time% and %day%.", fields: &[
+        f("time", "Time", "text", "20:00", "Like 20:00 or 8pm. Several with commas: 12:00, 18:30."),
+        f("days", "Days", "text", "", "Like Mon, Wed, Fri, or weekdays, or weekends. Leave it empty for every day."),
     ] },
     Kind { id: "timer", label: "Every Few Minutes", note: "No one's asked: %user% is empty.", fields: &[
         f("minutes", "Every", "number", "15", "Minutes."),
@@ -140,7 +191,7 @@ pub const TRIGGERS: &[Kind] = &[
     Kind { id: "song", label: "The Music", note: "Gives the steps %song% and %artist%. For a request, %user% is who asked.", fields: &[
         pick("when", "When", &[("start", "A Song Starts"), ("request", "A Song Is Requested")], "start", ""),
     ] },
-    Kind { id: "obs", label: "Streaming Software", note: "OBS, Meld Studio or Streamlabs Desktop, switched on in the Suite's Connections. Gives its steps %scene% (the scene now) and %software% (which it was).", fields: &[
+    Kind { id: "obs", label: "Streaming Software", note: "OBS, Meld Studio or Streamlabs Desktop, switched on in the Suite's Connections. Aitum Vertical and Aitum Multistream work through OBS: pick them in In (Any leaves them out). Gives its steps %scene% (the scene now), %software% (which it was) and, for Multistream, %output% (the output's name).", fields: &[
         pick("when", "When", OBS_WHEN, "scene", ""),
         pick("app", "In", SOFTWARE, "any", "Any is whichever you have connected."),
         f("scene", "Scene", "scene", "", "For a scene change: pick it, or type its name. Leave it empty for any scene."),
@@ -173,6 +224,7 @@ pub const STEPS: &[Kind] = &[
     Kind { id: "sound", label: "Play a Sound", note: "Plays over the music through OmniPulse's speakers, like your alert sounds.", fields: &[
         f("file", "Sound File", "text", "", "Where the file is on this PC (mp3, wav, ogg or flac). In File Explorer, right-click it and choose Copy as Path."),
         f("volume", "Volume", "number", "80", "0 to 100."),
+        f("wait", "Wait Until It Ends", "toggle", "false", "The next step starts after the sound has played."),
     ] },
     Kind { id: "ifblock", label: "If", note: "The steps after it run only if this is so, up to Otherwise or End If.", fields: &[
         f("left", "This", "text", "%input0%", ""),
@@ -183,6 +235,12 @@ pub const STEPS: &[Kind] = &[
     Kind { id: "endif", label: "End If", note: "", fields: &[] },
     Kind { id: "repeat", label: "Repeat", note: "The steps after it, up to End Repeat, again and again (%loop% is which time it is).", fields: &[f("times", "Times", "number", "3", "At most 100.")] },
     Kind { id: "endrepeat", label: "End Repeat", note: "", fields: &[] },
+    Kind { id: "eachline", label: "For Each Line in a File", note: "The steps after it, up to End Each Line, once for each line of a text file that has the words in it (500 at most). %line% is the line, %linenumber% its number.", fields: &[
+        f("file", "File", "text", "C:\\Stream\\list.txt", "A text file's whole place. In File Explorer, right-click it and choose Copy as Path."),
+        f("find", "With", "text", "", "Words the line must have. Leave it empty for every line that isn't blank."),
+        f("case", "Capitals Count", "toggle", "false", ""),
+    ] },
+    Kind { id: "endeachline", label: "End Each Line", note: "", fields: &[] },
     Kind { id: "randomblock", label: "Pick One at Random", note: "Only one of the steps after it runs, picked at random, up to End Pick.", fields: &[] },
     Kind { id: "endrandom", label: "End Pick", note: "", fields: &[] },
     Kind { id: "stop", label: "Stop Here", note: "The action ends: nothing after this runs.", fields: &[] },
@@ -267,6 +325,10 @@ pub const STEPS: &[Kind] = &[
         pick("colour", "Colour", COLOURS, "primary", ""),
     ] },
     Kind { id: "marker", label: "Add a Stream Marker", note: "Shows in your stream's video, to find later. Live only.", fields: &[f("text", "Note", "text", "%user%: %rawInput%", "")] },
+    Kind { id: "randomclip", label: "Pick a Random Clip", note: "Twitch. One of a channel's clips, from its 50 most watched. Gives the steps after it %clip% (its link), %cliptitle% and %clipby% (who made it).", fields: &[
+        f("who", "Channel", "text", "", "Leave it empty for yours. %input0% picks the channel typed after a command."),
+        f("featured", "Featured Clips Only", "toggle", "false", "The ones the channel picked to feature."),
+    ] },
     Kind { id: "clip", label: "Make a Clip", note: "Of the last 30 seconds or so. Gives the steps after it %clip% (its link). Live only.", fields: &[] },
     Kind { id: "title", label: "Set the Stream Title", note: "", fields: &[f("text", "Title", "text", "%rawInput%", "")] },
     Kind { id: "game", label: "Set the Category", note: "The category, like a game or Just Chatting, by its name.", fields: &[
@@ -311,9 +373,11 @@ pub const STEPS: &[Kind] = &[
         pick("what", "", BAN_DO, "ban", ""),
         f("reason", "Reason", "text", "", ""),
     ] },
-    Kind { id: "role", label: "VIP or Moderator", note: "Twitch.", fields: &[
+    Kind { id: "role", label: "VIP or Moderator", note: "Twitch. A VIP for a while is taken away by itself when their time is up, if OmniPulse is running then (or the next time it starts). Gives the steps after it %viphours%, the hours they have left.", fields: &[
         f("who", "Viewer", "text", "%input0%", ""),
         pick("what", "", ROLE_DO, "vip", ""),
+        f("hours", "VIP For", "number", "0", "Hours, then their VIP is taken away (0: for good). 24 is a day, 168 a week."),
+        f("extend", "Add to Their Time", "toggle", "true", "A VIP for a while already gets this much more. Off, their time starts again from now."),
     ] },
     Kind { id: "discord", label: "Send to Discord", note: "Posts through a channel's webhook. In Discord, open the channel's settings, then Integrations > Webhooks > New Webhook, and click Copy Webhook URL.", fields: &[
         f("webhook", "Webhook", "text", "https://discord.com/api/webhooks/", ""),
@@ -358,12 +422,106 @@ pub const STEPS: &[Kind] = &[
         pick("what", "", ON_OFF, "on", ""),
     ] },
     Kind { id: "obsrecord", label: "OBS: Recording", note: "", fields: &[pick("what", "", START_STOP, "start", "")] },
+    Kind { id: "aitum", label: "Aitum Vertical or Multistream", note: "OBS plugins, reached through OBS (switched on in the Suite's Connections). Vertical is your vertical canvas; Multistream sends your stream to more places.", fields: &[
+        pick("app", "In", AITUM_APP, "vertical", ""),
+        pick("what", "Do", AITUM_DO, "start_streaming", ""),
+        f("scene", "Scene", "text", "", "For Switch Scene: a scene in Aitum Vertical."),
+        f("name", "Name", "text", "", "A chapter's name, the replay's file name, or the Multistream output to start or stop."),
+    ] },
+    Kind { id: "aitumsource", label: "Aitum Vertical: Show or Hide", note: "A source in a scene of Aitum Vertical's canvas. Needs OBS 32 or later.", fields: &[
+        f("scene", "Scene", "text", "", "Leave it empty for the scene it's showing."),
+        f("source", "Source", "text", "", ""),
+        pick("show", "", SHOW_HIDE, "toggle", ""),
+    ] },
+    Kind { id: "wlchannel", label: "Wave Link: Channel Volume or Mute", note: "A channel in Wave Link 3, like Music or Game. Pick a mix to change it in that one only.", fields: &[
+        f("channel", "Channel", "text", "", "Its name, as Wave Link shows it."),
+        pick("what", "Do", WL_CHANNEL_DO, "volume", ""),
+        f("value", "Volume", "text", "50", "0 to 100. Or +10 or -10 to turn it up or down."),
+        f("mix", "In the Mix", "text", "", "A mix's name, like Stream Mix. Leave it empty for the channel itself."),
+    ] },
+    Kind { id: "wleffect", label: "Wave Link: Channel Effect On or Off", note: "", fields: &[
+        f("channel", "Channel", "text", "", ""),
+        f("effect", "Effect", "text", "", "Its name, as Wave Link shows it."),
+        pick("what", "", &[("on", "On"), ("off", "Off"), ("toggle", "On or Off")], "on", ""),
+    ] },
+    Kind { id: "wlmix", label: "Wave Link: Mix Volume or Mute", note: "A whole mix, like your Monitor Mix or Stream Mix.", fields: &[
+        f("mix", "Mix", "text", "", "Its name, as Wave Link shows it."),
+        pick("what", "Do", WL_CHANNEL_DO, "volume", ""),
+        f("value", "Volume", "text", "50", "0 to 100. Or +10 or -10."),
+    ] },
+    Kind { id: "wlinput", label: "Wave Link: Microphone", note: "An input, like your Wave microphone: mute it, its gain, or its Mic / PC balance.", fields: &[
+        f("input", "Input", "text", "", "Its name, or its device's."),
+        pick("what", "Do", WL_INPUT_DO, "mute", ""),
+        f("value", "Value", "text", "50", "For gain or balance: 0 to 100, or +10 or -10."),
+    ] },
+    Kind { id: "wloutput", label: "Wave Link: Output", note: "The headphones or speakers you hear Wave Link through.", fields: &[
+        f("output", "Output", "text", "", "Its name, as Wave Link shows it."),
+        pick("what", "Do", WL_OUTPUT_DO, "main", ""),
+        f("value", "Volume", "text", "50", "For Set Its Volume: 0 to 100, or +10 or -10."),
+    ] },
+    Kind { id: "wlmonitor", label: "Wave Link: Mix You Hear", note: "Which mix your headphones play: switch to the Stream Mix to hear what your viewers hear. Gives the next steps %wlmix%, the mix it plays now.", fields: &[
+        pick("what", "Do", &[("set", "Switch to a Mix"), ("toggle", "Swap Between Two Mixes")], "set", ""),
+        f("mix", "Mix", "text", "", "Its name, as Wave Link shows it, like Personal Mix."),
+        f("mix2", "Or the Mix", "text", "", "For Swap Between Two Mixes: the other one, like Stream Mix."),
+        f("output", "Output", "text", "", "Your headphones or speakers, by name. Leave it empty for the ones you listen through now."),
+    ] },
+    Kind { id: "wladdapp", label: "Wave Link: Add the App You're In to a Channel", note: "Moves the app you're using now into a channel, like Wave Link's own Add to Channel.", fields: &[
+        f("channel", "Channel", "text", "", ""),
+    ] },
+    Kind { id: "wlsound", label: "Wave Link: Play a Soundboard Sound", note: "A sound from Wave Link's own soundboard.", fields: &[
+        f("sound", "Sound", "text", "", "Its name, as Wave Link shows it."),
+    ] },
+    Kind { id: "wlinfo", label: "Wave Link: Read a Channel", note: "Gives the next steps %wlvolume% (0 to 100), %wlmuted% (yes or no), and each mix's as %wlmix_streammix% (the mix's name, no spaces).", fields: &[
+        f("channel", "Channel", "text", "", ""),
+    ] },
+    Kind { id: "wlraw", label: "Wave Link: Any Request", note: "Any of Wave Link 3's own requests, like getChannels. Gives the next steps %wavelink%, with its answer.", fields: &[
+        f("method", "Request", "text", "getChannels", ""),
+        f("params", "Parameters", "text", "", "JSON, or empty."),
+    ] },
+    Kind { id: "midiout", label: "Send a MIDI Message", note: "To a MIDI device on this PC, like a controller's lights or a synth.", fields: &[
+        f("device", "Device", "text", "", "Its name, or part of it. Leave it empty for the first."),
+        pick("kind", "Send", MIDI_OUT, "note", ""),
+        f("channel", "Channel", "number", "1", "1 to 16."),
+        f("number", "Note or Control Number", "number", "60", "0 to 127."),
+        f("value", "Value", "number", "127", "0 to 127: how hard, or the control's value."),
+    ] },
+    Kind { id: "queue", label: "One at a Time: Control a Queue", note: "Actions with One at a Time on wait in their group's queue (actions in no group share one). Pause a queue and nothing in it runs until you let one out, or carry on. Paused stays paused after a restart.", fields: &[
+        f("queue", "Group", "text", "", "The group's name. Leave it empty for actions in no group."),
+        pick("what", "Do", QUEUE_DO, "next", ""),
+        f("action", "Action", "text", "", "For Let an Action's Run Go Next: its name."),
+    ] },
+    Kind { id: "queuestate", label: "One at a Time: How a Queue Is", note: "Gives the next steps %queuecount% (runs waiting), %queuepaused% and %queuebusy% (yes or no).", fields: &[
+        f("queue", "Group", "text", "", "Leave it empty for actions in no group."),
+    ] },
+    Kind { id: "vtshotkey", label: "VTube Studio: Hotkey", note: "Runs one of your model's hotkeys in VTube Studio, like an animation or a change of outfit. Switch VTube Studio on in the Suite's Connections.", fields: &[
+        f("hotkey", "Hotkey", "text", "", "Its name, as VTube Studio's hotkey settings have it."),
+    ] },
+    Kind { id: "vtsexpression", label: "VTube Studio: Expression On or Off", note: "", fields: &[
+        f("expression", "Expression", "text", "", "Its file's name, like Smile or Smile.exp3.json."),
+        pick("what", "", ON_OFF, "on", ""),
+    ] },
+    Kind { id: "vtsmodel", label: "VTube Studio: Load a Model", note: "", fields: &[f("model", "Model", "text", "", "Its name, as VTube Studio lists it.")] },
+    Kind { id: "vtsraw", label: "VTube Studio: Any Request", note: "Any request in VTube Studio's API, by its name, like ItemListRequest. Gives the next steps %vts%, with its answer.", fields: &[
+        f("request", "Request", "text", "", ""),
+        f("data", "Data", "text", "", "JSON, or empty."),
+    ] },
     Kind { id: "obsstream", label: "OBS: Streaming", note: "", fields: &[pick("what", "", START_STOP, "start", "")] },
     Kind { id: "quoteadd", label: "Add a Quote", note: "Kept with the date. Gives the steps after it %quotenumber%.", fields: &[f("text", "Quote", "text", "%rawInput%", "")] },
     Kind { id: "quote", label: "Pick a Quote", note: "Gives the next steps %quote%, with its words, number and date.", fields: &[f("number", "Number", "text", "%input0%", "Empty, or not a number: one at random.")] },
     Kind { id: "points", label: "Give or Take Points", note: "Your own points currency. Set its name and how many viewers get for chatting in the Suite's settings. When taking points, the action stops here if they don't have enough.", fields: &[
         f("who", "Who", "text", "%user%", ""),
         f("amount", "Points", "number", "10", "Take away with a minus."),
+        f("currency", "Currency", "text", "", "Leave it empty for your points. Type another name, like tickets, for a currency of its own."),
+    ] },
+    Kind { id: "pointsgive", label: "Give Points to Someone", note: "One viewer gives some of theirs to another, like !give @friend 50. Stops here if they haven't enough. Gives the next steps %given% and %balance% (what the giver has left).", fields: &[
+        f("from", "From", "text", "%user%", ""),
+        f("to", "To", "text", "%input0%", ""),
+        f("amount", "How Many", "text", "%input1%", ""),
+        f("currency", "Currency", "text", "", "Leave it empty for your points."),
+    ] },
+    Kind { id: "pointscheck", label: "Check Points", note: "Gives the next steps %balance%: how many they have.", fields: &[
+        f("who", "Who", "text", "%user%", ""),
+        f("currency", "Currency", "text", "", "Leave it empty for your points."),
     ] },
     Kind { id: "gamble", label: "Gamble Points", note: "Roulette: a chance to win back several times the bet. Gives the next steps %bet%, %winnings% and %won% (yes or no).", fields: &[
         f("bet", "Bet", "text", "%input0%", "A number, or all."),
@@ -415,6 +573,12 @@ pub const STEPS: &[Kind] = &[
         f("seconds", "Time Out For", "number", "600", "Seconds."),
         f("banat", "Ban At", "number", "3", "Strikes (0: never)."),
         f("forget", "Forgotten After", "number", "24", "Hours without one."),
+    ] },
+    Kind { id: "readfile", label: "Read From a File", note: "The first line of a text file with the words in it, as %line%, and its number as %linenumber% (0 if none has them). Leave the words empty for the whole file, and %linenumber% is how many lines it has.", fields: &[
+        f("file", "File", "text", "C:\\Stream\\list.txt", "A text file's whole place. In File Explorer, right-click it and choose Copy as Path."),
+        f("find", "Find", "text", "%input0%", ""),
+        f("case", "Capitals Count", "toggle", "false", ""),
+        f("into", "As", "text", "line", "%line%, or whatever you name it. Its number is that name with number on the end, like %linenumber%."),
     ] },
     Kind { id: "writefile", label: "Write to a File", note: "A text file on this PC. An OBS Text source can show it, like a counter or the latest follower.", fields: &[
         f("file", "File", "text", "C:\\Stream\\latest.txt", "A .txt file's whole place."),
@@ -521,7 +685,7 @@ pub fn trigger_menu() -> Vec<MenuItem> {
     m.push(item("Donations", "Twitch Charity", "event", json!({ "event": "charity", "from": "twitch" })));
     // (streaming software: whichever's connected, or one of them)
     for (w, l) in OBS_WHEN { m.push(item("Streaming Software", l, "obs", json!({ "when": w, "app": "any" }))); }
-    for (cat, app) in [("OBS", "obs"), ("Meld Studio", "meld"), ("Streamlabs Desktop", "slobs")] {
+    for (cat, app) in [("OBS", "obs"), ("Meld Studio", "meld"), ("Streamlabs Desktop", "slobs"), ("Aitum (in OBS)", "aitum")] {
         for (w, l) in OBS_WHEN { m.push(item(cat, l, "obs", json!({ "when": w, "app": app }))); }
     }
     m.push(item("OmniPulse", "A Song Starting", "song", json!({ "when": "start" })));
@@ -532,8 +696,13 @@ pub fn trigger_menu() -> Vec<MenuItem> {
     m.push(item("This PC", "A Program Starting", "process", json!({ "when": "start" })));
     m.push(item("This PC", "A Program Closing", "process", json!({ "when": "stop" })));
     m.push(item("This PC", "A File Changing", "file", json!({})));
+    m.push(item("This PC", "A Controller Button", "pad", json!({})));
+    for (w, l) in WL_WHEN { m.push(item("Elgato Wave Link", l, "wavelink", json!({ "when": w }))); }
+    m.push(item("This PC", "A MIDI Message", "midi", json!({})));
+    m.push(item("This PC", "A Voice Command", "voice", json!({})));
     m.push(item("Timers", "Every Few Minutes", "timer", json!({})));
     m.push(item("Timers", "Each Viewer, Every Few Minutes", "presence", json!({})));
+    m.push(item("Timers", "At a Set Time", "clock", json!({})));
     m
 }
 
@@ -541,17 +710,19 @@ pub fn trigger_menu() -> Vec<MenuItem> {
 pub fn step_menu() -> Vec<MenuItem> {
     let cats: &[(&'static str, &[&'static str])] = &[
         ("Chat", &["say", "random", "announce", "delete", "timeout", "ban", "shoutout", "chatmode", "role"]),
-        ("Logic", &["ifblock", "else", "endif", "if", "repeat", "endrepeat", "randomblock", "endrandom", "wait", "stop", "run", "groupstate", "note"]),
+        ("Logic", &["ifblock", "else", "endif", "if", "repeat", "endrepeat", "eachline", "endeachline", "randomblock", "endrandom", "wait", "stop", "run", "groupstate", "queue", "queuestate", "note"]),
         ("Variables", &["setvar", "addvar", "math", "randomnum", "text", "userinfo"]),
-        ("Twitch and Kick", &["title", "game", "marker", "clip", "poll", "pollend", "predict", "predictend", "reward", "ad", "raid"]),
-        ("OBS", &["obsscene", "obssource", "obstext", "obsmute", "obsfilter", "obsmedia", "obsbrowser", "obsreplay", "obsshot", "obsrecord", "obsstream", "obsraw"]),
+        ("Twitch and Kick", &["title", "game", "marker", "clip", "randomclip", "poll", "pollend", "predict", "predictend", "reward", "ad", "raid"]),
+        ("OBS", &["obsscene", "obssource", "obstext", "obsmute", "obsfilter", "obsmedia", "obsbrowser", "obsreplay", "obsshot", "obsrecord", "obsstream", "obsraw", "aitum", "aitumsource"]),
+        ("VTube Studio", &["vtshotkey", "vtsexpression", "vtsmodel", "vtsraw"]),
+        ("Elgato Wave Link", &["wlmonitor", "wlchannel", "wlmix", "wlinput", "wleffect", "wloutput", "wladdapp", "wlsound", "wlinfo", "wlraw"]),
         ("Meld Studio", &["meldscene", "meldlayer", "meldeffect", "meldmute", "meldstream", "meldrecord", "meldclip", "meldshot", "meldwidget"]),
         ("Streamlabs Desktop", &["slobsscene", "slobssource", "slobsmute", "slobsstream", "slobsrecord", "slobsreplay"]),
         ("OmniPulse", &["request", "wrongsong", "nowplaying", "skip", "playpause", "alert", "overlay", "speak", "sound", "status", "credits"]),
-        ("Points and Games", &["points", "gamble", "slots", "duel", "heist", "trivia", "strike", "quote", "quoteadd", "giveenter", "givepick", "chatgames"]),
+        ("Points and Games", &["points", "pointsgive", "pointscheck", "gamble", "slots", "duel", "heist", "trivia", "strike", "quote", "quoteadd", "giveenter", "givepick", "chatgames"]),
         ("Fun", &["spin", "hypeadd", "emoterain", "tune"]),
         ("Lights (WIP)", &["lights"]),
-        ("This PC and the Web", &["keys", "open", "writefile", "fetch", "discord"]),
+        ("This PC and the Web", &["keys", "open", "readfile", "writefile", "fetch", "midiout", "discord"]),
     ];
     let mut m = Vec::new();
     for (cat, ids) in cats {
@@ -569,6 +740,39 @@ pub fn menu_find<'a>(menu: &'a [MenuItem], v: &Value) -> Option<&'a MenuItem> {
     menu.iter().filter(|m| m.id == id)
         .filter(|m| m.preset.as_object().is_none_or(|p| p.iter().all(|(k, x)| v.get(k).is_some_and(|y| y == x) || ((k == "from" || k == "app") && x == "any" && v[k].is_null()))))
         .max_by_key(|m| m.preset.as_object().map_or(0, |p| p.len()))
+}
+
+/// The menus' sections for what you don't use, left out (Mix It Up's hiding of platforms' actions and events):
+/// Kick, Meld Studio, Streamlabs Desktop and OBS until they're switched on; Twitch when you use Kick without
+/// it. `set`: the chatbot's settings. Actions that have them already keep them, as they are
+pub fn hidden_cats(set: &Value) -> Vec<&'static str> {
+    let on = |k: &str| set[k].as_bool() == Some(true) || set[k].as_str() == Some("true");
+    let mut out = Vec::new();
+    if !on("kickOn") { out.push("Kick"); }
+    if on("kickOn") && set["login"].as_str().unwrap_or("").is_empty() { out.push("Twitch"); }
+    if !on("obsOn") { out.push("OBS"); out.push("Aitum (in OBS)"); }
+    if !on("meldOn") { out.push("Meld Studio"); }
+    if !on("slobsOn") { out.push("Streamlabs Desktop"); }
+    if !on("vtsOn") { out.push("VTube Studio"); }
+    if !on("wlOn") { out.push("Elgato Wave Link"); }
+    if !on("obsOn") && !on("meldOn") && !on("slobsOn") { out.push("Streaming Software"); }
+    out
+}
+
+/// A step and, if it opens a block (If, Repeat, Pick, For Each Line), every step to its end, nested ones too
+pub fn step_block(steps: &[Value], i: usize) -> Vec<Value> {
+    let Some(first) = steps.get(i) else { return Vec::new() };
+    let close = |t: &str| match t { "ifblock" => Some("endif"), "repeat" => Some("endrepeat"), "randomblock" => Some("endrandom"), "eachline" => Some("endeachline"), _ => None };
+    let Some(end) = close(first["type"].as_str().unwrap_or("")) else { return vec![first.clone()] };
+    let open = first["type"].as_str().unwrap_or("").to_string();
+    let mut depth = 0;
+    for (j, st) in steps.iter().enumerate().skip(i) {
+        let t = st["type"].as_str().unwrap_or("");
+        if t == open { depth += 1; }
+        if t == end { depth -= 1; if depth == 0 { return steps[i..=j].to_vec(); } }
+    }
+    // (left open: to the last step, as it runs)
+    steps[i..].to_vec()
 }
 
 pub fn kind_of(list: &'static [Kind], id: &str) -> Option<&'static Kind> {
@@ -757,6 +961,27 @@ pub fn summary(a: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_leave_out_what_you_dont_use() {
+        let none = hidden_cats(&json!({}));
+        assert!(none.contains(&"Kick") && none.contains(&"Meld Studio") && none.contains(&"Streaming Software") && !none.contains(&"Twitch"));
+        let kick_only = hidden_cats(&json!({ "kickOn": true, "obsOn": "true" }));
+        assert!(kick_only.contains(&"Twitch") && !kick_only.contains(&"Kick") && !kick_only.contains(&"OBS") && !kick_only.contains(&"Streaming Software"));
+        assert!(!hidden_cats(&json!({ "kickOn": true, "login": "me" })).contains(&"Twitch"));
+    }
+
+    #[test]
+    fn a_copied_block_takes_its_steps_to_its_end() {
+        let st = |t: &str| json!({ "type": t });
+        let l = vec![st("say"), st("ifblock"), st("say"), st("repeat"), st("say"), st("endrepeat"), st("else"), st("say"), st("endif"), st("say")];
+        assert_eq!(step_block(&l, 0).len(), 1);
+        assert_eq!(step_block(&l, 1).len(), 8);
+        assert_eq!(step_block(&l, 3).len(), 3);
+        assert!(step_block(&l, 20).is_empty());
+        // (an If left open: to the end)
+        assert_eq!(step_block(&[st("ifblock"), st("say")], 0).len(), 2);
+    }
 
     #[test]
     fn new_actions_page_has_every_template_under_a_heading() {

@@ -47,6 +47,10 @@ pub struct Govee { pub addr: String, pub device: String, pub sku: String }
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Nano { pub addr: String, pub token: String, pub name: String }
 
+/// An Elgato light (Key Light, Key Light Air, Ring Light, Light Strip): its local HTTP API at address:9123, no key
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
+pub struct Elgato { pub addr: String, pub name: String }
+
 /// A Home Assistant, linked: its address (http://homeassistant.local:8123), a long-lived token made in it,
 /// and its lights (their entity ids, "light.desk", and names) as last read
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug)]
@@ -71,6 +75,8 @@ pub struct Store {
     /// and said what they are
     #[serde(default)]
     pub tuya: Vec<tuya::Light>,
+    #[serde(default)]
+    pub elgato: Vec<Elgato>,
 }
 
 /// What a step asks for: which lights ("" for all; names, commas between), what to do ("colour", "flash",
@@ -83,6 +89,7 @@ const GOVEE_PORT: u16 = 4003;
 const GOVEE_ANSWERS: u16 = 4002;
 const GOVEE_SCAN: &str = "239.255.255.250:4001";
 const NANO_PORT: u16 = 16021;
+const ELGATO_PORT: u16 = 9123;
 
 // ---------- what's linked ----------
 static STORE: Mutex<Option<Store>> = Mutex::new(None);
@@ -117,6 +124,7 @@ pub fn names(s: &Store) -> Vec<String> {
     }
     for g in &s.govee { out.push(govee_name(g)); }
     for n in &s.nanoleaf { out.push(format!("{} (Nanoleaf)", n.name)); }
+    for e in &s.elgato { out.push(format!("{} (Elgato)", e.name)); }
     for t in s.tuya.iter().filter(|t| tuya_ready(t)) { out.push(format!("{} (Smart Life)", t.name)); }
     if let Some(a) = &s.ha { for l in &a.lights { out.push(format!("{} (Home Assistant)", l.name)); } }
     if !out.is_empty() { out.insert(0, ALL.into()); }
@@ -258,6 +266,8 @@ enum Part {
     Ha(String),
     /// a Smart Life or Tuya light, with its key
     Tuya(tuya::Light),
+    /// an Elgato light, by its address
+    Elgato(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -277,6 +287,7 @@ impl Plan {
                 (Part::Nano { addr, .. }, _) => out.push(format!("nano:{addr}")),
                 (Part::Ha(id), _) => out.push(format!("ha:{id}")),
                 (Part::Tuya(l), _) => out.push(format!("tuya:{}", l.id)),
+                (Part::Elgato(a), _) => out.push(format!("elgato:{a}")),
                 _ => {}
             }
         }
@@ -297,6 +308,7 @@ fn plan(s: &Store, lights: &str) -> (Plan, Vec<String>) {
         for g in &s.govee { p.parts.push(Part::Govee { addr: g.addr.clone(), device: g.device.clone() }); }
         for n in &s.nanoleaf { p.parts.push(Part::Nano { addr: n.addr.clone(), token: n.token.clone() }); }
         for t in s.tuya.iter().filter(|t| tuya_ready(t)) { p.parts.push(Part::Tuya(t.clone())); }
+        for e in &s.elgato { p.parts.push(Part::Elgato(e.addr.clone())); }
         if let Some(a) = &s.ha { for l in &a.lights { p.parts.push(Part::Ha(l.id.clone())); } }
         return (p, Vec::new());
     }
@@ -312,6 +324,7 @@ fn plan(s: &Store, lights: &str) -> (Plan, Vec<String>) {
         }
         for g in s.govee.iter().filter(|g| is(w, &govee_name(g), &g.device)) { p.parts.push(Part::Govee { addr: g.addr.clone(), device: g.device.clone() }); }
         for n in s.nanoleaf.iter().filter(|n| is(w, &format!("{} (Nanoleaf)", n.name), &n.name)) { p.parts.push(Part::Nano { addr: n.addr.clone(), token: n.token.clone() }); }
+        for e in s.elgato.iter().filter(|e| is(w, &format!("{} (Elgato)", e.name), &e.name)) { p.parts.push(Part::Elgato(e.addr.clone())); }
         for t in s.tuya.iter().filter(|t| tuya_ready(t) && (is(w, &format!("{} (Smart Life)", t.name), &t.name) || *w == t.id.to_lowercase())) { p.parts.push(Part::Tuya(t.clone())); }
         // (Home Assistant's: by its name, or its entity id, "light.desk")
         if let Some(a) = &s.ha { for l in a.lights.iter().filter(|l| is(w, &format!("{} (Home Assistant)", l.name), &l.name) || *w == l.id.to_lowercase()) { p.parts.push(Part::Ha(l.id.clone())); } }
@@ -343,6 +356,7 @@ fn read(plan: &Plan, key: &str, answers: u16) -> Option<Value> {
             }
             Part::Govee { addr, device } if key == format!("govee:{device}") => return govee_status(addr, answers),
             Part::Tuya(l) if key == format!("tuya:{}", l.id) => return tuya::status(l),
+            Part::Elgato(a) if key == format!("elgato:{a}") => return elgato_get(a),
             Part::Nano { addr, token } if key == format!("nano:{addr}") => {
                 let c = http(false).ok()?;
                 let mut st: Value = c.get(nano_url(addr, token, "/state")).send().ok()?.json().ok()?;
@@ -384,6 +398,9 @@ fn put_back(plan: &Plan, key: &str, was: &Value) {
                 if was["onOff"].as_u64() == Some(0) { let _ = govee_send(addr, "turn", json!({ "value": 0 })); return; }
                 let _ = govee_send(addr, "colorwc", json!({ "color": was["color"], "colorTemInKelvin": was["colorTemInKelvin"].as_u64().unwrap_or(0) }));
                 let _ = govee_send(addr, "brightness", json!({ "value": was["brightness"].as_u64().unwrap_or(100).clamp(1, 100) }));
+            }
+            Part::Elgato(a) if key == format!("elgato:{a}") => {
+                if let Err(e) = elgato_put(a, was.clone()) { crate::diag::note(&format!("[lights] an Elgato light couldn't be put back: {e}")); }
             }
             Part::Tuya(l) if key == format!("tuya:{}", l.id) => {
                 if let Err(e) = tuya::set(l, tuya::back_dps(&l.layout, was)) { crate::diag::note(&format!("[lights] a Smart Life light couldn't be put back: {e}")); }
@@ -476,6 +493,18 @@ fn tell(plan: &Plan, turn: u64, t: Tell) -> usize {
                     Tell::Blink(_) => Ok(()),
                     // (dimmed right down, not switched off: these fade slowly on and off)
                     Tell::Dark => tuya::set(l, tuya::colour_dps(&l.layout, last(), 1)),
+                }
+            }
+            (Part::Elgato(a), _) => {
+                if !mine(&format!("elgato:{a}"), turn) { continue; }
+                // (white light only: a colour picks how warm it is, red-ish warm, blue-ish cool)
+                let bri = |b: u8| u64::from(b.clamp(3, 100));
+                match t {
+                    Tell::Colour(c, b) => elgato_put(a, json!({ "on": 1, "brightness": bri(b), "temperature": elgato_warmth(c) })),
+                    Tell::Bright(b, _) | Tell::Lit(b) => elgato_put(a, json!({ "on": 1, "brightness": bri(b) })),
+                    Tell::On => elgato_put(a, json!({ "on": 1 })),
+                    Tell::Off | Tell::Dark => elgato_put(a, json!({ "on": 0 })),
+                    Tell::Blink(_) => Ok(()),
                 }
             }
             (Part::Ha(id), _) => {
@@ -736,6 +765,56 @@ pub fn govee_find() -> Result<usize, String> {
     Ok(store().govee.len())
 }
 
+// ---------- Elgato lights ----------
+fn elgato_url(addr: &str, path: &str) -> String { if addr.contains(':') { format!("http://{addr}{path}") } else { format!("http://{addr}:{ELGATO_PORT}{path}") } }
+
+/// How it is: { on, brightness, temperature }
+fn elgato_get(addr: &str) -> Option<Value> {
+    let v: Value = http(false).ok()?.get(elgato_url(addr, "/elgato/lights")).timeout(Duration::from_secs(3)).send().ok()?.json().ok()?;
+    Some(v["lights"][0].clone()).filter(|x| x.is_object())
+}
+
+/// Told: any of on (0 or 1), brightness (3 to 100), temperature (143 to 344: 7000 K to 2900 K)
+fn elgato_put(addr: &str, light: Value) -> Result<(), String> {
+    let mut l = json!({});
+    for k in ["on", "brightness", "temperature"] { if !light[k].is_null() { l[k] = light[k].clone(); } }
+    let r = http(false)?.put(elgato_url(addr, "/elgato/lights")).json(&json!({ "numberOfLights": 1, "lights": [l] })).timeout(Duration::from_secs(3)).send().map_err(|e| e.to_string())?;
+    if r.status().is_success() { Ok(()) } else { Err(format!("an Elgato light said {}", r.status())) }
+}
+
+/// A colour as an Elgato light's warmth: red over blue warmer (up to 344), blue over red cooler (down to 143)
+fn elgato_warmth((r, _, b): (u8, u8, u8)) -> u64 {
+    let lean = (f64::from(r) - f64::from(b) + 255.0) / 510.0;
+    (143.0 + lean * 201.0).round().clamp(143.0, 344.0) as u64
+}
+
+/// The Elgato lights on the home network, found (by their own name for themselves on it, then each one's name
+/// as Control Center has it) and kept. How many there are
+pub fn elgato_find() -> usize {
+    let found = mdns("_elg._tcp.local.", Duration::from_secs(3));
+    let lights: Vec<Elgato> = found.into_iter().map(|(ip, port, name)| {
+        let addr = if port == ELGATO_PORT || port == 0 { ip } else { format!("{ip}:{port}") };
+        let info: Value = http(false).ok().and_then(|c| c.get(elgato_url(&addr, "/elgato/accessory-info")).timeout(Duration::from_secs(3)).send().ok()).and_then(|r| r.json().ok()).unwrap_or(Value::Null);
+        let shown = info["displayName"].as_str().filter(|x| !x.trim().is_empty()).or(info["productName"].as_str()).map(String::from).unwrap_or(name);
+        Elgato { addr, name: shown }
+    }).collect();
+    let n = lights.len();
+    if n > 0 { keep(|s| { for l in lights { s.elgato.retain(|x| x.addr != l.addr); s.elgato.push(l); } }); }
+    store().elgato.len().max(n)
+}
+
+/// An Elgato light by its address, typed (when the network doesn't say where it is): kept, if it answers
+pub fn elgato_add(addr: &str) -> Result<Elgato, String> {
+    let addr = addr.trim().trim_start_matches("http://").trim_end_matches('/').to_string();
+    if addr.is_empty() { return Err("Type the light's address first, or click Find My Elgato Lights.".into()); }
+    if elgato_get(&addr).is_none() { return Err(format!("Nothing at {addr} answered as an Elgato light. Check the address in Control Center (the light's settings).")); }
+    let info: Value = http(false)?.get(elgato_url(&addr, "/elgato/accessory-info")).send().ok().and_then(|r| r.json().ok()).unwrap_or(Value::Null);
+    let e = Elgato { addr: addr.clone(), name: info["displayName"].as_str().filter(|x| !x.trim().is_empty()).or(info["productName"].as_str()).unwrap_or("Elgato Light").to_string() };
+    let kept = e.clone();
+    keep(|s| { s.elgato.retain(|x| x.addr != kept.addr); s.elgato.push(kept); });
+    Ok(e)
+}
+
 /// The Nanoleaf panels on the home network: (address:port, name)
 pub fn nano_find() -> Vec<(String, String)> {
     mdns("_nanoleafapi._tcp.local.", Duration::from_secs(3)).into_iter().map(|(ip, port, name)| (format!("{ip}:{port}"), name)).collect()
@@ -879,13 +958,26 @@ pub fn tuya_refresh() -> Result<TuyaLook, String> {
 
 /// A make's lights unlinked ("hue", "govee", "nanoleaf", "ha", "tuya")
 pub fn forget(make: &str) {
-    keep(|s| match make { "hue" => s.hue = None, "govee" => s.govee.clear(), "nanoleaf" => s.nanoleaf.clear(), "ha" => s.ha = None, "tuya" => s.tuya.clear(), _ => {} });
+    keep(|s| match make { "hue" => s.hue = None, "govee" => s.govee.clear(), "nanoleaf" => s.nanoleaf.clear(), "ha" => s.ha = None, "tuya" => s.tuya.clear(), "elgato" => s.elgato.clear(), _ => {} });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn an_elgato_lights_warmth_follows_the_colour() {
+        assert_eq!(elgato_warmth((255, 120, 0)), 344);
+        assert_eq!(elgato_warmth((0, 120, 255)), 143);
+        let mid = elgato_warmth((255, 255, 255));
+        assert!(mid > 200 && mid < 290, "{mid}");
+        let s = Store { elgato: vec![Elgato { addr: "10.0.0.9".into(), name: "Key Light".into() }], ..Default::default() };
+        assert!(names(&s).contains(&"Key Light (Elgato)".to_string()));
+        let (p, missing) = plan(&s, "key light");
+        assert!(missing.is_empty() && p.keys() == vec!["elgato:10.0.0.9".to_string()]);
+        assert_eq!(elgato_url("10.0.0.9", "/elgato/lights"), "http://10.0.0.9:9123/elgato/lights");
+    }
 
     /// A made-up bridge or set of panels on this PC: answers as `answer` says, and keeps what it was asked
     /// ("PUT /api/k/lights/1/state {...}")
@@ -947,7 +1039,7 @@ mod tests {
         assert_eq!(h.lights.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Desk", "Shelf", "Lamp"]);
         assert_eq!(h.rooms, vec![HueRoom { id: "1".into(), name: "Office".into(), lights: vec!["1".into(), "2".into()] }]);
         let ha = Ha { addr: "http://10.0.0.7:8123".into(), token: "x".into(), lights: vec![HueLight { id: "light.bed".into(), name: "Bed".into() }] };
-        let s = Store { hue: Some(h), govee: vec![Govee { addr: "10.0.0.9".into(), device: "1F:80:C5:32:32:36:72:4E".into(), sku: "H6159".into() }], nanoleaf: vec![Nano { addr: "10.0.0.8:16021".into(), token: "t".into(), name: "Shapes".into() }], ha: Some(ha), tuya: Vec::new() };
+        let s = Store { hue: Some(h), govee: vec![Govee { addr: "10.0.0.9".into(), device: "1F:80:C5:32:32:36:72:4E".into(), sku: "H6159".into() }], nanoleaf: vec![Nano { addr: "10.0.0.8:16021".into(), token: "t".into(), name: "Shapes".into() }], ha: Some(ha), tuya: Vec::new(), elgato: vec![] };
         assert_eq!(names(&s), ["All Your Lights", "Office (Hue Room)", "Desk (Hue)", "Shelf (Hue)", "Lamp (Hue)", "Govee H6159 72:4E", "Shapes (Nanoleaf)", "Bed (Home Assistant)"]);
         assert_eq!(counts(&s), (3, 1, 1, 1, 0));
         assert!(names(&Store::default()).is_empty());

@@ -13,6 +13,7 @@ mod playfrom;
 mod plugrun;
 mod collab;
 mod desktop;
+mod inputs;
 mod instance;
 // (a measuring build: every allocation counted, so the heap in use can be told from the rest)
 #[cfg(feature = "memcount")]
@@ -5664,6 +5665,7 @@ fn flows_open(shared: &Shared) {
     let list = flows_load(shared);
     let sel = if list.is_empty() { -1 } else { 0 };
     FLOW.with(|f| *f.borrow_mut() = (list, sel));
+    FLOW_HIDE.with(|h| *h.borrow_mut() = flows::hidden_cats(&shared.borrow().web.prefs["pluginSettings"][BOT]));
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     let strs = |v: Vec<&str>| ModelRc::from(Rc::new(VecModel::from(v.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     ui.set_flow_trigger_types(strs(flows::TRIGGERS.iter().map(|k| k.label).collect()));
@@ -5701,13 +5703,21 @@ fn flow_req_set(shared: &Shared, key: &str, v: &str) {
     if value.is_boolean() || key == "srWho" { flow_req_paint(shared); }
 }
 
+thread_local! {
+    /// the actions menus' sections left out, for what you don't use (flows::hidden_cats)
+    static FLOW_HIDE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether a menu item is shown (its section isn't left out)
+fn menu_shown(m: &flows::MenuItem) -> bool { !FLOW_HIDE.with(|h| h.borrow().contains(&m.cat)) }
+
 /// A menu's entries: each category's heading, then what's in it; hit: what matches the search (its name or
 /// its category's)
 fn menu_entries(menu: &[flows::MenuItem], find: &str) -> Vec<MenuEntry> {
     let find = find.trim().to_lowercase();
     let mut out = Vec::new();
     let mut last = "";
-    for m in menu {
+    for m in menu.iter().filter(|m| menu_shown(m)) {
         if m.cat != last { out.push(MenuEntry { cat: m.cat.into(), label: "".into(), head: true, hit: false }); last = m.cat; }
         let hit = !find.is_empty() && format!("{} {}", m.cat, m.label).to_lowercase().contains(&find);
         out.push(MenuEntry { cat: m.cat.into(), label: m.label.clone().into(), head: false, hit });
@@ -5719,7 +5729,7 @@ fn menu_entries(menu: &[flows::MenuItem], find: &str) -> Vec<MenuEntry> {
 fn menu_at(menu: &[flows::MenuItem], k: i32) -> Option<&flows::MenuItem> {
     let mut n = -1;
     let mut last = "";
-    for m in menu {
+    for m in menu.iter().filter(|m| menu_shown(m)) {
         if m.cat != last { n += 1; last = m.cat; if n == k { return None; } }
         n += 1;
         if n == k { return Some(m); }
@@ -5852,10 +5862,10 @@ fn flows_paint(shared: &Shared) {
     let mut depth = 0i32;
     let steps: Vec<FlowNode> = a["steps"].as_array().into_iter().flatten().map(|s| {
         let t = s["type"].as_str().unwrap_or("");
-        if matches!(t, "endif" | "endrepeat" | "endrandom" | "else") { depth = (depth - 1).max(0); }
+        if matches!(t, "endif" | "endrepeat" | "endrandom" | "endeachline" | "else") { depth = (depth - 1).max(0); }
         let mut n = flow_node(flows::STEPS, s);
         n.depth = depth;
-        if matches!(t, "ifblock" | "repeat" | "randomblock" | "else") { depth += 1; }
+        if matches!(t, "ifblock" | "repeat" | "randomblock" | "eachline" | "else") { depth += 1; }
         n
     }).collect();
     ui.set_flow_steps(ModelRc::from(Rc::new(VecModel::from(steps))));
@@ -6294,11 +6304,45 @@ fn flow_clip(shared: &Shared, cut: bool) {
     }
 }
 
+/// Steps copied (Mix It Up's copy and paste of actions between commands): one, or a block's start with every
+/// step to its end (an If's Otherwise and End If too), kept on the clipboard so any action can take them
+fn flow_steps_copy(shared: &Shared, i: usize) {
+    let steps = FLOW.with(|f| { let f = f.borrow(); (f.1 >= 0).then(|| f.0.get(f.1 as usize).and_then(|a| a["steps"].as_array().cloned())).flatten() }).unwrap_or_default();
+    let taken = flows::step_block(&steps, i);
+    if taken.is_empty() { return; }
+    let n = taken.len();
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "omnipulseSteps": 1, "steps": taken })).unwrap_or_default();
+    let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)).is_ok();
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    if !ok { ui.set_status("Couldn't copy it.".into()); return; }
+    ui.set_flow_steps_copied(n as i32);
+    ui.set_status(if n == 1 { "Copied the step. Open any action and click Paste the Copied Step.".to_string() } else { format!("Copied {n} steps (the block and what's in it). Open any action and click Paste.") }.into());
+}
+
+/// The copied steps, at the end of the action that's open
+fn flow_steps_paste(shared: &Shared) {
+    let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap_or(serde_json::Value::Null);
+    let steps = v["steps"].as_array().filter(|_| v["omnipulseSteps"].is_number()).cloned().unwrap_or_default();
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    if steps.is_empty() { ui.set_flow_steps_copied(0); ui.set_status("Nothing to paste: copy a step first, with its Copy button.".into()); return; }
+    let n = steps.len();
+    flow_snap();
+    flow_change(shared, |a| {
+        if !a["steps"].is_array() { a["steps"] = serde_json::json!([]); }
+        if let Some(l) = a["steps"].as_array_mut() { l.extend(steps); }
+    });
+    flows_paint(shared);
+    ui.set_status(if n == 1 { "Pasted the step at the end. Ctrl+Z takes it away again.".to_string() } else { format!("Pasted {n} steps at the end. Ctrl+Z takes them away again.") }.into());
+}
+
 /// Ctrl+V: an action copied from OmniPulse, as a new one after the picked one (a name of its own); anything
 /// else, as Paste does (a Streamer.bot import code)
 fn flow_clip_paste(shared: &Shared) {
     let text = arboard::Clipboard::new().and_then(|mut c| c.get_text()).unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(text.trim()).unwrap_or(serde_json::Value::Null);
+    // (steps copied: into the action that's open)
+    if v["omnipulseSteps"].is_number() { return flow_steps_paste(shared); }
     let list: Vec<serde_json::Value> = if v["omnipulseAction"].is_number() { vec![v["action"].clone()] }
         else if v["trigger"].is_object() && v["steps"].is_array() { vec![v.clone()] }
         else { Vec::new() };
@@ -6648,12 +6692,16 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
             if !a["steps"].is_array() { a["steps"] = serde_json::json!([]); }
             if let Some(l) = a["steps"].as_array_mut() {
                 l.push(flows::defaults(flows::STEPS, kind.id));
-                let end = match kind.id { "ifblock" => Some("endif"), "repeat" => Some("endrepeat"), "randomblock" => Some("endrandom"), _ => None };
+                let end = match kind.id { "ifblock" => Some("endif"), "repeat" => Some("endrepeat"), "randomblock" => Some("endrandom"), "eachline" => Some("endeachline"), _ => None };
                 if let Some(e) = end { l.push(flows::defaults(flows::STEPS, e)); }
             }
         });
         flows_paint(&s);
     });
+    let s = shared.clone();
+    ui.on_flow_step_copy(move |i| flow_steps_copy(&s, i as usize));
+    let s = shared.clone();
+    ui.on_flow_step_paste(move || flow_steps_paste(&s));
     let s = shared.clone();
     ui.on_flow_step_move(move |i, by| {
         flow_change(&s, |a| {
@@ -9061,6 +9109,7 @@ fn bot_poll(shared: &Shared) {
         rt.spawn(async move {
             let st = p.call("status", vec![]).await.unwrap_or(serde_json::Value::Null);
             let _ = weak.upgrade_in_event_loop(move |_| {
+                if let (Some(h), Ok(mut to)) = (st["history"].as_array(), botpage::HISTORY.lock()) { *to = h.clone(); }
                 BOT_STATUS.with(|b| *b.borrow_mut() = st);
                 SHARED.with(|s| if let Some(sh) = s.borrow().clone() { bot_paint(&sh); });
             });
@@ -9350,6 +9399,15 @@ fn lights_act(shared: &Shared, what: &str) {
                 None => done("No Nanoleaf panels answered on your home network. If you have some, type their address.".into(), None),
             } });
         }
+        "elgato:find" => {
+            say("Looking for Elgato lights...");
+            std::thread::spawn(move || { let n = lights::elgato_find(); done(if n == 0 { "No Elgato lights answered on your home network. If you have one, type its address and click Add by Address.".into() } else { format!("{} linked.", plural(n, "Elgato light", "Elgato lights")) }, None) });
+        }
+        "elgato:add" => {
+            let addr = typed("elgatoAddress");
+            say("Asking the light...");
+            std::thread::spawn(move || match lights::elgato_add(&addr) { Ok(e) => done(format!("Linked: {}.", e.name), Some(("elgatoAddress", String::new()))), Err(e) => done(e, None) });
+        }
         "nano:link" => {
             let addr = typed("nanoAddress");
             say("Asking your panels. Hold their power button until its light flashes...");
@@ -9401,8 +9459,8 @@ fn lights_act(shared: &Shared, what: &str) {
             say("Listening for your lights. This takes about 10 seconds...");
             std::thread::spawn(move || match lights::tuya_refresh() { Ok(l) => done(tuya_look_line(l), None), Err(e) => done(e, None) });
         }
-        "hue:forget" | "govee:forget" | "nano:forget" | "ha:forget" | "tuya:forget" => {
-            lights::forget(match what { "hue:forget" => "hue", "govee:forget" => "govee", "ha:forget" => "ha", "tuya:forget" => "tuya", _ => "nanoleaf" });
+        "hue:forget" | "govee:forget" | "nano:forget" | "ha:forget" | "tuya:forget" | "elgato:forget" => {
+            lights::forget(match what { "hue:forget" => "hue", "govee:forget" => "govee", "ha:forget" => "ha", "tuya:forget" => "tuya", "elgato:forget" => "elgato", _ => "nanoleaf" });
             say("Unlinked.");
             bot_paint(shared);
         }
@@ -16109,7 +16167,12 @@ fn status_act(shared: &Shared, i: usize) {
 thread_local! {
     /// a newer release, once one's known
     static UPDATE: RefCell<Option<updater::Release>> = const { RefCell::new(None) };
+    /// its installer, downloaded and checked in the background (Get Updates Ready by Themselves): (version, file)
+    static UPDATE_READY: RefCell<Option<(String, std::path::PathBuf)>> = const { RefCell::new(None) };
 }
+
+/// How often it looks again while it runs (Mix It Up looks hourly)
+const UPDATE_EVERY_SECS: u64 = 3 * 3600;
 
 /// Beta Updates: offered (its switch shown under Updates, and betas given with it on). Off for now: the
 /// switch and all it does stay built, for when there are betas to test
@@ -16125,10 +16188,18 @@ fn update_check(shared: &Shared, said: bool) {
         let _ = weak.upgrade_in_event_loop(move |ui| {
             match r {
                 Ok(Some(rel)) => {
+                    // (got ready already: said again only when asked)
+                    if UPDATE_READY.with(|r| r.borrow().as_ref().is_some_and(|x| x.0 == rel.version)) {
+                        if said { update_ready_say(&ui, &rel.version); }
+                        return;
+                    }
                     ui.set_update_note(format!("OmniPulse {} is out (this is {}). {}", rel.version, updater::VERSION, rel.notes).into());
                     ui.set_update_label("Update".into());
-                    say_with(&ui, &format!("OmniPulse {} is out.", rel.version), vec![("Update", StatusAct::Update), ("Later", StatusAct::Dismiss)]);
-                    UPDATE.with(|u| *u.borrow_mut() = Some(rel));
+                    let ahead = SHARED.with(|s| s.borrow().as_ref().is_some_and(|sh| sh.borrow().web.prefs["updatesAhead"].as_bool() != Some(false)));
+                    UPDATE.with(|u| *u.borrow_mut() = Some(rel.clone()));
+                    // (Get Updates Ready by Themselves: downloaded now, quietly; said once it's ready)
+                    if ahead && std::env::var_os("OMNIPULSE_SELFTEST").is_none() { SHARED.with(|s| if let Some(sh) = s.borrow().clone() { update_ahead(&sh, rel); }); }
+                    else { say_with(&ui, &format!("OmniPulse {} is out.", rel.version), vec![("Update", StatusAct::Update), ("Later", StatusAct::Dismiss)]); }
                 }
                 Ok(None) => {
                     ui.set_update_note(format!("OmniPulse {}: up to date.", updater::VERSION).into());
@@ -16140,7 +16211,42 @@ fn update_check(shared: &Shared, said: bool) {
     });
 }
 
+/// A new version's installer downloaded and checked in the background; then Restart and Update offered
+fn update_ahead(shared: &Shared, rel: updater::Release) {
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    rt.spawn(async move {
+        let got = updater::download(&rel).await;
+        let _ = weak.upgrade_in_event_loop(move |ui| match got {
+            Ok(path) => {
+                UPDATE_READY.with(|r| *r.borrow_mut() = Some((rel.version.clone(), path)));
+                update_ready_say(&ui, &rel.version);
+            }
+            // (couldn't: offered the usual way, downloaded when you click Update)
+            Err(e) => {
+                omnipulse_core::diag::note(&format!("update {} not got ready: {e}", rel.version));
+                say_with(&ui, &format!("OmniPulse {} is out.", rel.version), vec![("Update", StatusAct::Update), ("Later", StatusAct::Dismiss)]);
+            }
+        });
+    });
+}
+
+/// The update's ready: Settings > About's button, and the status line's
+fn update_ready_say(ui: &AppWindow, version: &str) {
+    ui.set_update_label("Restart and Update".into());
+    ui.set_update_note(format!("OmniPulse {version} is ready to install (this is {}). Click Restart and Update when it suits you.", updater::VERSION).into());
+    say_with(ui, &format!("OmniPulse {version} is ready."), vec![("Restart and Update", StatusAct::Update), ("Later", StatusAct::Dismiss)]);
+}
+
 fn update_act(shared: &Shared) {
+    // (got ready already: installed now)
+    if let Some((_, path)) = UPDATE_READY.with(|r| r.borrow().clone()).filter(|(_, p)| p.is_file()) {
+        crash_marker(false);
+        match updater::install(&path) {
+            Ok(()) => { save_session(&shared.borrow()); let _ = slint::quit_event_loop(); }
+            Err(e) => { crash_marker(true); if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_update_note(format!("Couldn't update: {e}").into()); } }
+        }
+        return;
+    }
     let Some(rel) = UPDATE.with(|u| u.borrow().clone()) else { return update_check(shared, true) };
     let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
     if let Some(ui) = weak.upgrade() { ui.set_update_note(format!("Downloading OmniPulse {}...", rel.version).into()); ui.set_update_label("...".into()); }
@@ -16158,6 +16264,23 @@ fn update_act(shared: &Shared) {
                 }
                 Err(e) => { crash_marker(true); ui.set_update_note(format!("Couldn't update: {e}").into()); ui.set_update_label("Update".into()); }
             }
+        }));
+    });
+}
+
+/// The first start of a new version: kept as seen, and (Show What's New After an Update on, and not a first
+/// install) its release notes shown
+fn whats_new(shared: &Shared) {
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { return; }
+    let (was, on, rt, weak) = { let a = shared.borrow(); (a.web.prefs["lastVersion"].as_str().unwrap_or("").to_string(), a.web.prefs["whatsNew"].as_bool() != Some(false), a.rt.clone(), a.ui.clone()) };
+    if was == updater::VERSION { return; }
+    set_look_pref(shared, "lastVersion", serde_json::json!(updater::VERSION));
+    if was.is_empty() || !on || !updater::newer(updater::VERSION, &was) { return; }
+    rt.spawn(async move {
+        let Some(notes) = updater::notes_now().await else { return };
+        let _ = weak.upgrade_in_event_loop(move |_ui| SHARED.with(|s| {
+            let Some(sh) = s.borrow().clone() else { return };
+            ask(&sh, &format!("What's New in OmniPulse {}", updater::VERSION), &format!("{notes}\n\nYou can turn this off in Settings > About."), "OK", |_| {});
         }));
     });
 }
@@ -16489,7 +16612,21 @@ thread_local! {
 }
 
 /// A sound file of yours played over the music, on the speakers OmniPulse plays to (at most three minutes)
-fn play_sound(path: &str, vol: f32) -> Result<(), String> {
+fn play_sound(path: &str, vol: f32) -> Result<(), String> { play_sound_then(path, vol, None) }
+
+/// A text file's words, for the chatbot: a whole place on this PC, a text kind of file, 1 MB at most
+fn read_text_file(path: &str) -> Result<String, String> {
+    let p = std::path::Path::new(path.trim());
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    if !p.is_absolute() || !matches!(ext.as_str(), "txt" | "csv" | "log" | "md" | "json" | "ini") { return Err("give it a text file's whole place (C:\\...\\name.txt): .txt, .csv, .log, .md, .json or .ini".into()); }
+    let meta = std::fs::metadata(p).map_err(|_| format!("there's no file at {}", path.trim()))?;
+    if meta.len() > 1_048_576 { return Err(format!("{} is bigger than 1 MB", path.trim())); }
+    let bytes = std::fs::read(p).map_err(|e| format!("couldn't read {}: {e}", path.trim()))?;
+    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_string())
+}
+
+/// A sound file played, and `then` called once it's over (played to its end, failed, or after 3 minutes)
+fn play_sound_then(path: &str, vol: f32, then: Option<Box<dyn FnOnce()>>) -> Result<(), String> {
     let p = std::path::Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     if !matches!(ext.as_str(), "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "opus") { return Err("that isn't a sound file (mp3, wav, ogg or flac)".into()); }
@@ -16505,10 +16642,12 @@ fn play_sound(path: &str, vol: f32) -> Result<(), String> {
     let d2 = done.clone();
     let began = std::time::Instant::now();
     let t = slint::Timer::default();
+    let then = RefCell::new(then);
     t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
         let _keep = &player;
+        if d2.get() { return; }
         let over = began.elapsed() > std::time::Duration::from_secs(180) || events.as_ref().is_some_and(|rx| rx.try_iter().any(|ev| matches!(ev, omnipulse_audio::Event::Ended | omnipulse_audio::Event::Error(_))));
-        if over { player.pause(); d2.set(true); }
+        if over { player.pause(); d2.set(true); if let Some(f) = then.borrow_mut().take() { f(); } }
     });
     // (the ones that are over let go of, this one kept)
     SOUNDS.with(|s| { let mut s = s.borrow_mut(); s.retain(|(d, _)| !d.get()); s.push((done, t)); });
@@ -16720,10 +16859,35 @@ fn plugin_app(shared: &Shared, plugin: &str, ask: serde_json::Value, answer: Box
             })();
             send(match wrote { Ok(()) => serde_json::json!({ "ok": true }), Err(e) => serde_json::json!({ "error": format!("couldn't write {path}: {e}") }) });
         }
+        // (a text file of yours, read: a chatbot's Read From a File and For Each Line; 1 MB at most)
+        // (Wave Link 3's port, as it writes it down for Elgato's Stream Deck plugin; 0 if it hasn't)
+        "waveLinkPort" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            let port = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Packages").join("Elgato.WaveLink_g54w8ztgkx496").join("LocalState").join("ws-info.json"))
+                .and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["port"].as_u64()).unwrap_or(0);
+            send(serde_json::json!({ "port": port }));
+        }
+        "midiOut" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            let n = |i: usize| args.get(i).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))).unwrap_or(0.0).clamp(0.0, 127.0) as u8;
+            if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { return send(serde_json::json!({ "ok": true })); }
+            send(match inputs::midi_send(&arg(0), &arg(1), n(2).max(1), n(3), n(4)) { Ok(()) => serde_json::json!({ "ok": true }), Err(e) => serde_json::json!({ "error": e }) });
+        }
+        "readFile" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            send(match read_text_file(&arg(0)) { Ok(text) => serde_json::json!({ "ok": true, "text": text }), Err(e) => serde_json::json!({ "error": e }) });
+        }
         // (a sound file of yours, over the music: a chatbot's Play a Sound)
         "sound" => {
             let vol = args.get(1).and_then(|v| v.as_f64()).unwrap_or(80.0);
-            send(match play_sound(&arg(0), (vol / 100.0).clamp(0.0, 1.0) as f32) { Ok(()) => serde_json::json!({ "ok": true }), Err(e) => serde_json::json!({ "error": e }) });
+            // (Wait Until It Ends: answered once it's over, so the action's next step waits for it)
+            let wait = args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
+            let later = send.clone();
+            let then: Option<Box<dyn FnOnce()>> = wait.then(|| Box::new(move || later(serde_json::json!({ "ok": true }))) as Box<dyn FnOnce()>);
+            match play_sound_then(&arg(0), (vol / 100.0).clamp(0.0, 1.0) as f32, then) {
+                Ok(()) => { if !wait { send(serde_json::json!({ "ok": true })); } }
+                Err(e) => send(serde_json::json!({ "error": e })),
+            }
         }
         // (the player: the next song, or play / pause)
         "control" => {
@@ -17022,6 +17186,28 @@ fn cue_play(shared: &Shared, set: &serde_json::Map<String, serde_json::Value>) {
     });
 }
 
+/// One of inputs' lines, to the chatbot: "pad:1:A:down", "midi:<device>|note|1|60|100", "voice:<phrase>", or
+/// "voiceerror:<why>" (said)
+fn input_event(shared: &Shared, line: &str) {
+    if let Some(why) = line.strip_prefix("voiceerror:") {
+        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Voice commands aren't listening: {why}").into()); }
+        return;
+    }
+    let (kind, data) = if let Some(x) = line.strip_prefix("pad:") {
+        let p: Vec<&str> = x.splitn(3, ':').collect();
+        ("pad", serde_json::json!({ "pad": p.first().copied().unwrap_or("1"), "button": p.get(1).copied().unwrap_or(""), "up": p.get(2) == Some(&"up") }))
+    } else if let Some(x) = line.strip_prefix("midi:") {
+        let p: Vec<&str> = x.split('|').collect();
+        ("midi", serde_json::json!({ "device": p.first().copied().unwrap_or(""), "kind": p.get(1).copied().unwrap_or(""), "channel": p.get(2).copied().unwrap_or(""), "number": p.get(3).copied().unwrap_or(""), "value": p.get(4).copied().unwrap_or("") }))
+    } else if let Some(x) = line.strip_prefix("voice:") {
+        ("voice", serde_json::json!({ "phrase": x }))
+    } else { return };
+    if let Some(p) = plugrun::get(BOT) {
+        let rt = shared.borrow().rt.clone();
+        rt.spawn(async move { let _ = p.call("appEvent", vec![serde_json::json!(kind), data]).await; });
+    }
+}
+
 /// The chatbot's hotkeys from its actions (on, with it running), and the Chat Dock's own, to be registered
 fn hotkeys_update(shared: &Shared) {
     let prefs = &shared.borrow().web.prefs;
@@ -17034,6 +17220,14 @@ fn hotkeys_update(shared: &Shared) {
     // (the Chat Dock's: there's chat only while the chatbot runs)
     if on { for k in chat_keys(prefs) { if !k.is_empty() && !list.iter().any(|x| x.eq_ignore_ascii_case(&k)) { list.push(k); } } }
     HOTKEYS_WANTED.with(|h| *h.borrow_mut() = Some(list));
+    // (a controller, MIDI, voice commands: only while an action waits for one; never in a self-test, which
+    // mustn't listen to this PC's microphone)
+    if std::env::var_os("OMNIPULSE_SELFTEST").is_none() {
+        let acts: Vec<&serde_json::Value> = if !on { Vec::new() } else { prefs["pluginSettings"][BOT]["actions"].as_array().into_iter().flatten().filter(|a| a["on"].as_bool() != Some(false)).collect() };
+        let has = |t: &str| acts.iter().any(|a| a["trigger"]["type"] == t);
+        let phrases = acts.iter().filter(|a| a["trigger"]["type"] == "voice").flat_map(|a| a["trigger"]["phrase"].as_str().unwrap_or("").split(',').map(|x| x.trim().to_string()).collect::<Vec<_>>()).collect();
+        inputs::want(has("pad"), has("midi"), phrases);
+    }
     // (and the programs its actions wait for: told to it as each starts)
     let progs: Vec<String> = if !on { Vec::new() } else {
         prefs["pluginSettings"][BOT]["actions"].as_array().into_iter().flatten()
@@ -17057,6 +17251,14 @@ fn hotkeys_update(shared: &Shared) {
 }
 
 fn desktop_action(shared: &Shared, action: &str) {
+    // (a hotkey let go of: only the chatbot's actions set to Let Go)
+    if let Some(keys) = action.strip_prefix("hotkeyup:") {
+        if let Some(p) = plugrun::get(BOT) {
+            let (keys, rt) = (keys.to_string(), shared.borrow().rt.clone());
+            rt.spawn(async move { let _ = p.call("appEvent", vec![serde_json::json!("hotkey"), serde_json::json!({ "keys": keys, "up": true })]).await; });
+        }
+        return;
+    }
     if let Some(keys) = action.strip_prefix("hotkey:") {
         // (the Chat Dock's own: a highlighted message dismissed, or all of them)
         let [one, all] = chat_keys(&shared.borrow().web.prefs);
@@ -17412,6 +17614,9 @@ fn apply_look(shared: &Shared) {
     ui.set_close_to_tray(min_to_tray(prefs));
     ui.set_taskbar_widget(prefs["taskbarWidget"].as_bool() == Some(true));
     ui.set_send_crash_logs(crash_opted_in(prefs));
+    ui.set_updates_ahead(prefs["updatesAhead"].as_bool() != Some(false));
+    ui.set_whats_new_on(prefs["whatsNew"].as_bool() != Some(false));
+    ui.set_start_with_windows(desktop::autostart::is_on());
     ui.set_widget_progress(prefs["widgetProgress"].as_bool() != Some(false));
     ui.set_widget_viz(prefs["widgetViz"].as_bool() == Some(true));
     ui.set_widget_big_art(prefs["widgetBigArt"].as_bool() != Some(false));
@@ -17812,6 +18017,19 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         let s = shared.clone();
         slint::Timer::single_shot(std::time::Duration::from_secs(20), move || update_check(&s, false));
+        // (and again every few hours while it runs, so a long stream still gets one ready)
+        let s = shared.clone();
+        let again = slint::Timer::default();
+        again.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(UPDATE_EVERY_SECS), move || if UPDATE_READY.with(|r| r.borrow().is_none()) { update_check(&s, false) });
+        std::mem::forget(again);
+        // (started by Windows as you signed in (Start With Windows): minimized, to the tray with that on)
+        if std::env::args().any(|a| a == "--startup") {
+            let s = shared.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || minimize(&s));
+        }
+        // (the first start after an update: what's new in it)
+        let s = shared.clone();
+        slint::Timer::single_shot(std::time::Duration::from_secs(4), move || whats_new(&s));
         // (and the Seamless Mix ratings made since the last launch, sent once: with Send My Ratings on)
         let s = shared.clone();
         slint::Timer::single_shot(std::time::Duration::from_secs(30), move || {
@@ -17997,7 +18215,19 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_close_to_tray_changed(move |on| set_look_pref(&s, "minToTray", serde_json::json!(on)));
     let s = shared.clone();
     ui.on_app_pref(move |key, on| {
+        // (Start With Windows: Windows' own list, not a setting; never changed by a self-test)
+        if key == "startWithWindows" {
+            let r = if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: start with windows {on} (not changed)"); Ok(()) } else { desktop::autostart::set(on) };
+            if let Some(ui) = s.borrow().ui.upgrade() {
+                match r {
+                    Ok(()) => ui.set_status(if on { "OmniPulse starts when you sign in to Windows." } else { "OmniPulse no longer starts with Windows." }.into()),
+                    Err(e) => { ui.set_start_with_windows(desktop::autostart::is_on()); ui.set_status(format!("Couldn't change Start With Windows: {e}").into()); }
+                }
+            }
+            return;
+        }
         set_look_pref(&s, &key, serde_json::json!(on));
+        if key == "updatesAhead" && on { update_check(&s, false); }
         if key == "nativeGpu" { if let Some(ui) = s.borrow().ui.upgrade() { say_with(&ui, "Hardware Acceleration changes the next time OmniPulse starts.", vec![("Restart Now", StatusAct::Restart), ("Later", StatusAct::Dismiss)]); } }
         if let Some(ui) = s.borrow().ui.upgrade() { windows_now(&s, &ui); }
     });
@@ -19079,6 +19309,8 @@ fn main() -> Result<(), slint::PlatformError> {
         for a in desk.poll() {
             desktop_action(&s, &a);
         }
+        // (a controller's buttons, MIDI, voice commands: to the chatbot)
+        for line in inputs::take() { input_event(&s, &line); }
         // (the tray icon's hover tip: the memory in use, every few seconds)
         if n % 12 == 1 { desk.show_memory(); }
         // (the chatbot's hotkeys, as its actions have them now)

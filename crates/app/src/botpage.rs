@@ -416,7 +416,10 @@ pub fn title_case(label: &str) -> String {
 }
 
 /// Every page of the Suite, for Settings' search
-pub const SHEETS: [&str; 41] = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+/// Action History: the chatbot's last runs, newest first (main.rs puts them here from its status)
+pub static HISTORY: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+pub const SHEETS: [&str; 44] = ["history", "twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "vts", "wavelink", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
 
 /// A long page's tabs: each tab's name and the heading it starts at (its label's start, as written). A widget's
 /// page with a Look section has two: its settings, then its look (with its timing and motion)
@@ -424,7 +427,7 @@ fn tab_breaks(id: &str, lines: &[Field]) -> Vec<(&'static str, &'static str)> {
     match id {
         "games" => vec![("On Stream", "Chat Games on Stream"), ("Screens", "Full Screen"), ("The Games", "The Games"), ("Rounds and Prizes", "Rounds and Prizes"), ("Points Games", "Games on Points")],
         "hype" => vec![("Settings", "In Your Streaming Software"), ("Special Trains and Chat", "Special Trains"), ("Look and Motion", "Look, for every widget")],
-        "lights" => vec![("Philips Hue", "Philips Hue"), ("Govee", "Govee"), ("Nanoleaf", "Nanoleaf"), ("Smart Life", "Smart Life"), ("Home Assistant", "Home Assistant"), ("Try Them", "Try Them")],
+        "lights" => vec![("Philips Hue", "Philips Hue"), ("Govee", "Govee"), ("Nanoleaf", "Nanoleaf"), ("Elgato", "Elgato"), ("Smart Life", "Smart Life"), ("Home Assistant", "Home Assistant"), ("Try Them", "Try Them")],
         "panels" => vec![("Your Panels", "1. Your panels"), ("How They Look", "2. How they look"), ("Templates", "3. Templates")],
         "emoterain" => vec![("What Rains", "In Your Streaming Software"), ("How It Rains", "How it rains"), ("Bursts", "What pours a burst")],
         _ if lines.iter().any(|x| x.kind == "head" && x.label.starts_with("Look, for every widget")) => {
@@ -997,6 +1000,23 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let step = |k: i32, label: &str, value: &str, url: &str, tip: &str| { let mut x = f("step", "", label, tip, value, url); x.n = k; x };
     let account = |key: &str, label: &str, who: &str, bot: bool, plat: &str| f("account", key, label, if bot { "bot" } else { "channel" }, who, plat);
     match id {
+        "history" => ("Action History".into(), {
+            let find = s(cur, "historyFind").trim().to_lowercase();
+            let all = HISTORY.lock().map(|h| h.clone()).unwrap_or_default();
+            let mut v = vec![
+                f("note", "", "Every time an action ran, newest first: the last 300 since the chatbot started.", "", "", ""),
+                f("text", "historyFind", "Find", "An action's name, a viewer, or what started it.", s(cur, "historyFind"), "Type to find"),
+            ];
+            let t = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
+            let hits: Vec<&Value> = all.iter().filter(|x| find.is_empty() || [t(x, "name"), t(x, "who"), t(x, "from")].iter().any(|y| y.to_lowercase().contains(&find))).collect();
+            if hits.is_empty() { v.push(f("note", "", if all.is_empty() { "Nothing has run yet." } else { "Nothing matches that." }, "", "", "")); }
+            for x in hits.into_iter().take(150) {
+                let by = [t(x, "who"), t(x, "from")].into_iter().filter(|y| !y.is_empty()).collect::<Vec<_>>().join(", ");
+                let how = if t(x, "error").is_empty() { format!("{} ms", x["ms"].as_u64().unwrap_or(0)) } else { format!("didn't finish: {}", t(x, "error")) };
+                v.push(f("note", "", &format!("{}  {}{}  ({how})", t(x, "time"), t(x, "name"), if by.is_empty() { String::new() } else { format!(", from {by}") }), "", "", ""));
+            }
+            v
+        }),
         "twitch" => ("Twitch".into(), { let own = own_app(cur, "twitch"); let mut v = vec![
             f("head", "", "Make your own Twitch app (once, about 3 minutes)", "", "", ""),
             step(1, "Open the Twitch developer console and click Register Your Application. Give it any name.", "", "https://dev.twitch.tv/console/apps/create", "Open the Twitch developer console"),
@@ -1015,6 +1035,9 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             // (Twitch Shared Chat: a partner's chatters in your chat)
             v.push(f("head", "", "Shared Chat", "", "", ""));
             v.push(f("toggle", "sharedCommands", "Their chatters can use your commands", "When you share chat with another streamer, their viewers' messages show in your Chat Dock, marked with their channel. With this off, they can't use your song requests, actions, games or points. Auto-Ban applies to them either way.", if on(cur, "sharedCommands", false) { "true" } else { "false" }, ""));
+            // (a Channel Points reward with a message: a "!command" typed in it isn't run as one, if you say so)
+            v.push(f("head", "", "Channel Points", "", "", ""));
+            v.push(f("toggle", "rewardCommandsOff", "Ignore commands typed in a reward's message", "When a viewer redeems a reward that asks for a message and types a command in it, like !sr, it isn't run as a command. The reward's own actions still run.", if on(cur, "rewardCommandsOff", false) { "true" } else { "false" }, ""));
             v }),
         "kick" => ("Kick".into(), { let own = own_app(cur, "kick"); let mut v = vec![
             f("toggle", "kickOn", "Use Kick", "The chatbot also answers your Kick chat.", if on(cur, "kickOn", false) { "true" } else { "false" }, ""),
@@ -1126,6 +1149,11 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(step(3, "Click Link. You have 30 seconds.", "", "", ""));
             v.push(f("text", "nanoAddress", "Panels' Address", "Find My Nanoleaf fills this in. Or type it: the Nanoleaf app shows it in the device's settings, as its IP address.", s(cur, "nanoAddress"), "192.168.1.30"));
             v.push(f("buttons", "", "", "", "", if st.nanoleaf.is_empty() { "lights:nano:find=Find My Nanoleaf|lights:nano:link=Link" } else { "lights:nano:find=Find My Nanoleaf|lights:nano:link=Link|lights:nano:forget=Unlink" }));
+            v.push(f("head", "", "Elgato (WIP)", "", "", ""));
+            if !st.elgato.is_empty() { v.push(f("status", "", &format!("Linked: {}.", st.elgato.iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")), "ok", "", "")); }
+            v.push(step(1, "Click Find My Elgato Lights. This works for Key Light, Key Light Air, Ring Light and Light Strip, on the same network as this PC. Nothing needs switching on in Control Center.", "", "", ""));
+            v.push(f("text", "elgatoAddress", "Light's Address", "If it isn't found, type its IP address: Control Center shows it in the light's settings.", s(cur, "elgatoAddress"), "192.168.1.40"));
+            v.push(f("buttons", "", "", "Elgato lights are white only: a colour sets how warm the light is.", "", if st.elgato.is_empty() { "lights:elgato:find=Find My Elgato Lights|lights:elgato:add=Add by Address" } else { "lights:elgato:find=Find My Elgato Lights|lights:elgato:add=Add by Address|lights:elgato:forget=Forget Them" }));
             v.push(f("head", "", "Smart Life and Tuya (WIP)", "", "", ""));
             let ready = omnipulse_core::lights::counts(&st).4;
             let waiting = st.tuya.len() - ready.min(st.tuya.len());
@@ -1190,6 +1218,18 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             step(2, "Click Show Connect Info. Copy the password and paste it below.", "", "", ""),
             f("password", "obsPassword", "Password", "", s(cur, "obsPassword"), "Paste the OBS password here"),
             f("text", "obsAddress", "Address", "Leave this as it is if OBS runs on this PC.", s(cur, "obsAddress"), "127.0.0.1:4455"),
+            f("note", "", "Use Aitum Vertical or Aitum Multistream in OBS? Your actions can reach them too, through this connection. Nothing else needs setting up.", "", "", ""),
+        ]),
+        "wavelink" => ("Elgato Wave Link (WIP)".into(), vec![
+            f("toggle", "wlOn", "Connect to Wave Link", "Your actions can change Wave Link's channels, mixes and microphone: volumes, mutes, effects, and which headphones you hear it through.", if on(cur, "wlOn", false) { "true" } else { "false" }, ""),
+            step(1, "Open Wave Link 3 on this PC. Nothing needs setting up in it: OmniPulse finds it.", "", "", ""),
+            f("note", "", "Wave Link 3 only. Elgato hasn't published a way for other apps to control it, so this talks to it the way Elgato's own Stream Deck plugin does. An update to Wave Link could stop it working until OmniPulse catches up.", "", "", ""),
+        ]),
+        "vts" => ("VTube Studio".into(), vec![
+            f("toggle", "vtsOn", "Connect to VTube Studio", "Your actions can run your model's hotkeys, turn expressions on or off, and load a model.", if on(cur, "vtsOn", false) { "true" } else { "false" }, ""),
+            step(1, "In VTube Studio, open Settings, then General. Turn on Start API.", "", "", ""),
+            step(2, "Switch Connect to VTube Studio on above. VTube Studio asks whether to allow OmniPulse: click Allow.", "", "", ""),
+            f("text", "vtsAddress", "Address", "Leave this as it is if VTube Studio runs on this PC.", s(cur, "vtsAddress"), "127.0.0.1:8001"),
         ]),
         "youtube" => ("YouTube".into(), vec![
             f("toggle", "ytOn", "Read your YouTube live chat", "YouTube chat shows in your Chat Dock and the Multichat Overlay, its commands start your actions, and Super Chats, new members and gifted memberships become alerts.", if on(cur, "ytOn", false) { "true" } else { "false" }, ""),
@@ -1217,7 +1257,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let app = if s(cur, "streamApp").is_empty() { if on(cur, "meldOn", false) { "meld" } else if on(cur, "slobsOn", false) { "slobs" } else { "obs" } } else { s(cur, "streamApp") };
             let mut v = vec![
                 f("note", "", "The app you stream with. Your actions can switch its scenes, show or hide sources, and more, and its scene changes can start actions. You can connect more than one.", "", "", ""),
-                f("chips", "streamApp", "Your App", "", app, "obs=OBS|meld=Meld Studio|slobs=Streamlabs Desktop"),
+                f("chips", "streamApp", "Your App", "", app, "obs=OBS|meld=Meld Studio|slobs=Streamlabs Desktop|vts=VTube Studio|wavelink=Wave Link"),
             ];
             v.extend(sheet_of(app, cur).1);
             v
@@ -1992,6 +2032,12 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                     f("number", "pointsAmount", "Points Each Time", "Given to each viewer who chatted since the last time.", &n(cur, "pointsAmount"), "10"),
                     f("number", "pointsEvery", "How often (minutes)", "", &n(cur, "pointsEvery"), "10"),
                     f("toggle", "pointsOffline", "Also while you're offline", "When this is off, viewers only earn points while you're live.", if on(cur, "pointsOffline", false) { "true" } else { "false" }, ""),
+                    f("toggle", "pointsLurkers", "Lurkers earn too", "Everyone in your Twitch chat earns, not only those who chatted. Kick and YouTube don't list who's watching, so there it's still those who chatted.", if on(cur, "pointsLurkers", false) { "true" } else { "false" }, ""),
+                    f("number", "pointsSubX", "Subscribers Earn Times", "Like 2 for double. 1 is the same as everyone.", &n(cur, "pointsSubX"), "1"),
+                    f("number", "pointsVipX", "VIPs Earn Times", "", &n(cur, "pointsVipX"), "1"),
+                    f("number", "pointsModX", "Moderators Earn Times", "", &n(cur, "pointsModX"), "1"),
+                    f("number", "pointsCap", "Most a Viewer Can Earn", "They stop earning from chatting at this many. 0 means no limit. Games and actions can still give more.", &n(cur, "pointsCap"), "0"),
+                    f("note", "", "Want a second currency, like tickets? Use Give or Take Points in an action and type its name in Currency. Give Points to Someone lets viewers pass points on.", "", "", ""),
                 ]);
             }
             let by = s(cur, "pointsRankBy");
@@ -2101,7 +2147,7 @@ fn shared(cur: &Map<String, Value>, st: &Value) -> (&'static str, String, &'stat
 /// Your streaming software, in one tile: OBS, Meld Studio or Streamlabs Desktop, whichever are on
 fn software(cur: &Map<String, Value>, st: &Value) -> (&'static str, String, &'static str, String, String) {
     let up = |k: &str| st[k]["up"].as_bool().unwrap_or(false);
-    let apps = [("obs", "OBS", on(cur, "obsOn", false)), ("meld", "Meld Studio", on(cur, "meldOn", false)), ("slobs", "Streamlabs Desktop", on(cur, "slobsOn", false) && !s(cur, "slobsToken").is_empty())];
+    let apps = [("obs", "OBS", on(cur, "obsOn", false)), ("meld", "Meld Studio", on(cur, "meldOn", false)), ("slobs", "Streamlabs Desktop", on(cur, "slobsOn", false) && !s(cur, "slobsToken").is_empty()), ("vts", "VTube Studio", on(cur, "vtsOn", false)), ("wavelink", "Wave Link", on(cur, "wlOn", false))];
     let set: Vec<_> = apps.iter().filter(|a| a.2).collect();
     if set.is_empty() { return ("software", "Streaming Software".into(), "off", "Not connected".into(), "OBS, Meld Studio or Streamlabs Desktop".into()); }
     let ok = set.iter().any(|a| up(a.0));
@@ -2115,8 +2161,9 @@ fn lights_now() -> omnipulse_core::lights::Store { if cfg!(test) { Default::defa
 /// Your lights, in one tile: how many are linked, by make
 fn lights_tile() -> (&'static str, String, &'static str, String, String) {
     let (h, g, n, a, t) = omnipulse_core::lights::counts(&lights_now());
-    if h + g + n + a + t == 0 { return ("lights", "Lights (WIP)".into(), "off", "Not set up".into(), "Hue, Govee, Nanoleaf, Smart Life, Home Assistant".into()); }
-    let line = [(h, "Hue"), (g, "Govee"), (n, "Nanoleaf"), (t, "Smart Life"), (a, "Home Assistant")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", ");
+    let e = lights_now().elgato.len();
+    if h + g + n + a + t + e == 0 { return ("lights", "Lights (WIP)".into(), "off", "Not set up".into(), "Hue, Govee, Nanoleaf, Smart Life, Home Assistant".into()); }
+    let line = [(h, "Hue"), (g, "Govee"), (n, "Nanoleaf"), (e, "Elgato"), (t, "Smart Life"), (a, "Home Assistant")].iter().filter(|x| x.0 > 0).map(|x| format!("{} {}", x.0, x.1)).collect::<Vec<_>>().join(", ");
     ("lights", "Lights (WIP)".into(), "ok", line, "For your actions".into())
 }
 
@@ -2531,7 +2578,7 @@ mod tests {
         // (nothing to make: no Client ID to paste, only the accounts and the switch for your own app)
         let keys = |id: &str, cur: &Map<String, Value>| sheet(id, cur).1.into_iter().map(|x| x.key).filter(|k| !k.is_empty()).collect::<Vec<_>>();
         // (and Shared Chat's switch: whether a partner's chatters use your commands)
-        assert_eq!(keys("twitch", &m(json!({}))), vec!["twitch:channel", "twitch:bot", "twitchOwnApp", "sharedCommands"]);
+        assert_eq!(keys("twitch", &m(json!({}))), vec!["twitch:channel", "twitch:bot", "twitchOwnApp", "sharedCommands", "rewardCommandsOff"]);
         assert_eq!(keys("kick", &m(json!({}))), vec!["kickOn", "kickChannel", "kick:channel", "kick:bot", "kickOwnApp"]);
         assert!(keys("twitch", &m(json!({ "twitchOwnApp": true }))).contains(&"twitchClientId".to_string()));
         // (and a sign-in's given them, Kick's to be finished by the relay)
@@ -2566,7 +2613,7 @@ mod tab_tests {
     #[test]
     fn long_pages_split_at_their_headings() {
         let cur = serde_json::Map::new();
-        for (id, n) in [("games", 5), ("hype", 3), ("lights", 6), ("panels", 3), ("emoterain", 3), ("goals", 2), ("wheel", 2), ("tune", 2), ("credits", 2), ("quotes", 2), ("timer", 2), ("latest", 2)] {
+        for (id, n) in [("games", 5), ("hype", 3), ("lights", 7), ("panels", 3), ("emoterain", 3), ("goals", 2), ("wheel", 2), ("tune", 2), ("credits", 2), ("quotes", 2), ("timer", 2), ("latest", 2)] {
             let lines = super::sheet(id, &cur).1;
             let tabs = super::tabs_of(id, &lines);
             assert_eq!(tabs.len(), n, "{id}: {:?}", tabs.iter().map(|t| &t.0).collect::<Vec<_>>());

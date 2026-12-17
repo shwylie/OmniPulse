@@ -50,6 +50,8 @@ const TWITCH_SCOPES_CHANNEL = [
   "moderator:manage:shield_mode", "moderator:read:shield_mode", "user:read:emotes", "moderator:read:chatters",
   // (the Mod Suite's too, as it shares this sign-in: the channels you moderate, and AutoMod's held messages)
   "user:read:moderated_channels", "moderator:manage:automod",
+  // (A Viewer Banned's: Twitch's channel.ban needs it)
+  "channel:moderate",
 ].join(" ");
 const TWITCH_SCOPES_BOT = "chat:read chat:edit";
 
@@ -233,6 +235,16 @@ function connectChat(token, login, onLine, channel) {
 const counts = { replies: 0, requests: 0, alerts: 0, actions: 0 };
 let myName = "";
 const recent = [];
+// Action History: every run (the last 300), newest last: its action, what started it, who, when, how long, and
+// what went wrong if it didn't finish
+const history = [];
+function ranOnce(a, ctx, started, error) {
+  const t = new Date(started);
+  history.push({ name: String(a.name || ""), from: String(ctx.command ? ctx.command : ctx.fromEvent || (a.trigger && a.trigger.type) || ""), who: String(ctx.user || ""), platform: String(ctx.platform || ""),
+    time: t.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + t.toLocaleTimeString(), ms: Date.now() - started, error: error ? String(error).slice(0, 160) : "" });
+  while (history.length > 300) history.shift();
+}
+
 function noted(who, heard, did, platform) {
   recent.push({ who: String(who || ""), heard: String(heard || "").slice(0, 80), did: String(did || "").slice(0, 120), platform: platform || "twitch", at: Date.now() });
   while (recent.length > 30) recent.shift();
@@ -339,15 +351,18 @@ async function onChat(m) {
   const id = m.tags.id;
   // (moderation first: a message Auto-Ban takes down starts nothing; the check is at once, only taking it down
   // waits, so nothing else is held up for it)
+  // (typed in a Channel Points reward's message: never a command, with that set)
+  const viaReward = platform === "twitch" && !!m.tags["custom-reward-id"] && yes(S().rewardCommandsOff);
   const banned = autobanHit(m, text, user, platform);
   if (banned) { autoban(m, text, user, id, platform, banned); return; }
   // (Shared Chat: a partner channel's chatter can't use your commands, requests, games or points unless you
   // let them; their messages still show, and Auto-Ban still takes them down)
   if (platform === "twitch" && sharedFrom(m) && !yes(S().sharedCommands)) return;
   seen[(m.nick || user).toLowerCase()] = Date.now();
+  seenRank[(m.nick || user).toLowerCase()] = rank(m.tags || {});
   present[platform + "|" + (m.nick || user).toLowerCase()] = { at: Date.now(), user, userId: m.tags["user-id"] || "", platform };
   viewerSeen(platform, m.nick || user, user, m.tags["user-id"] || "", badges, m.tags.color || "");
-  onActions(m, text, cmd, args, user, id);
+  onActions(m, text, cmd, args, user, id, viaReward);
   gameChat(user, text, platform);
   funChat(user, platform);
   qaChat(user, text, platform, id, badges.includes("broadcaster/"));
@@ -361,7 +376,9 @@ async function onChat(m) {
     fire("firstwords", Object.assign({ user, userId: m.tags["user-id"] || "", message: text, rawInput: text, msgId: id, platform, isMod }, words(text)));
   }
   if (platform === "twitch" && m.tags["first-msg"] === "1") onEvent("first.message", { user_name: user, user_id: m.tags["user-id"] || "", message: { text }, msg_id: id });
-  if (!text.startsWith("!")) return;
+  // (Kick and YouTube don't say: a viewer this chatbot has never seen talk, and with no points from chatting before)
+  else if ((platform === "kick" || platform === "youtube") && !sharedFrom(m) && firstEver(platform, m.nick || user)) fire("firstmsg", { user, userId: m.tags["user-id"] || "", message: text, rawInput: text, msgId: id, platform, isMod });
+  if (!text.startsWith("!") || viaReward) return;
   // (a second from the same viewer: each command at most once every 3 s per viewer)
   const k = cmd + "|" + user.toLowerCase();
   if (cooldowns[k] && Date.now() - cooldowns[k] < 3000) return;
@@ -564,17 +581,59 @@ function matchAction(a, base, r, tags, text, cmd, args) {
   return null;
 }
 
-function onActions(m, text, cmd, args, user, msgId) {
+function onActions(m, text, cmd, args, user, msgId, noCommands) {
   const r = rank(m.tags);
   const months = /subscriber\/(\d+)/.exec(m.tags["badge-info"] || "");
   const base = { user, userId: m.tags["user-id"] || "", message: text, msgId, platform: m.platform || "twitch", isMod: r.mod, submonths: months ? months[1] : "" };
+  // (where it was sent: your channel, or a Shared Chat partner's; and its emotes, by name and picture)
+  const sf = base.platform === "twitch" ? sharedFrom(m) : null;
+  base.fromchannel = sf ? sf.name || sf.room : String(m.channel || (base.platform === "kick" ? S().kickLogin : S().login) || "").replace(/^#/, "");
+  base.inmychannel = sf ? "no" : "yes";
+  const em = emotesIn(base.platform, m.tags, text);
+  base.emotes = em.map((x) => x[0]).join(", ");
+  base.emoteurls = em.map((x) => x[1]).join(", ");
+  // (Twitch's GIF emotes: how many, and their pictures' addresses)
+  const gifs = Array.from(String((m.tags && m.tags.gifs) || "").matchAll(/(\d+)-(\d+)\|[^|,]*\|(https:\/\/[^\s,|]+)/g)).map((g) => g[3]);
+  base.gifcount = String(gifs.length);
+  base.gifurls = gifs.join(", ");
   let used = false;
   for (const a of live) {
+    if (noCommands && a.trigger.type === "command") continue;
     const ctx = matchAction(a, base, r, m.tags, text, cmd, args);
     if (ctx && cooled(a, user)) { run(a, ctx); if (a.trigger.type === "command") used = true; }
   }
   // (a command that ran something: in the Activity Feed, for those who show commands there)
   if (used) OmniPulse.app.dockActivity({ type: "command", platform: base.platform, user, userId: base.userId, message: (cmd + " " + args).trim().slice(0, 120), chatbot: true }).catch(() => {});
+}
+
+// Whether it's a viewer's first message ever on Kick or YouTube (kept: up to 20,000 viewers, the oldest forgotten
+// first). Anyone with points already has chatted before this was kept
+let seenEver = null, seenSave = null;
+function firstEver(platform, who) {
+  const k = platform + "|" + String(who || "").toLowerCase();
+  if (!seenEver) { try { seenEver = JSON.parse(S().seenViewers || "[]"); } catch (e) { seenEver = []; } seenEver = new Set(seenEver); }
+  if (!who || seenEver.has(k)) return false;
+  seenEver.add(k);
+  if (seenEver.size > 20000) seenEver.delete(seenEver.values().next().value);
+  if (!seenSave) seenSave = setTimeout(() => { seenSave = null; const v = JSON.stringify(Array.from(seenEver)); OmniPulse.settings.seenViewers = v; OmniPulse.app.saveSettings({ seenViewers: v }).catch(() => {}); }, 30000);
+  return pointsOf(who) <= 0;
+}
+
+// A message's emotes, in order: [name, picture's address] (Twitch's from its tags, Kick's from its words)
+function emotesIn(platform, tags, text) {
+  const out = [];
+  if (platform === "kick") {
+    for (const x of String(text || "").matchAll(/\[emote:(\d+):([^\]]*)\]/g)) out.push([x[2], "https://files.kick.com/emotes/" + x[1] + "/fullsize"]);
+    return out;
+  }
+  const chars = Array.from(String(text || "")), spots = [];
+  String((tags && tags.emotes) || "").split("/").filter(Boolean).forEach((part) => {
+    const [id, places] = part.split(":");
+    (places || "").split(",").forEach((p) => { const [a, b] = p.split("-").map(Number); if (b >= a) spots.push([a, b, id]); });
+  });
+  spots.sort((x, y) => x[0] - y[0]);
+  for (const [a, b, id] of spots) out.push([chars.slice(a, b + 1).join(""), "https://static-cdn.jtvnw.net/emoticons/v2/" + encodeURIComponent(id) + "/default/dark/2.0"]);
+  return out;
 }
 
 // ---------- trying it: a line as a viewer would type it, what it'd answer and do, nothing sent or done ----------
@@ -631,6 +690,7 @@ const EVENT_OF = {
   "channel.prediction.begin": "prediction", "channel.prediction.end": "predictionend", "channel.poll.end": "pollend",
   "channel.hype_train.end": "hypetrainend", "channel.hype_train.progress": "hypetrainprogress", "channel.charity_campaign.donate": "charity", "channel.shoutout.receive": "shoutoutin",
   "channel.vip.add": "vip", "channel.moderator.add": "mod", "watch.streak": "watchstreak",
+  "channel.shared_chat.begin": "sharedstart", "channel.shared_chat.end": "sharedend", "channel.ban": "banned",
 };
 
 // A trigger's platform (On: any, Twitch or Kick), and where this came from
@@ -678,12 +738,59 @@ function onEvent(type, e) {
   Object.assign(ctx, words(ctx.rawInput));
   // (Co-Stream: whose channel it happened on; yours when it isn't said)
   ctx.channel = String(e.__channel || "");
+  // (Shared Chat: who's hosting it, and every channel in it; a ban: why, for how long, by whom)
+  if (ev === "sharedstart" || ev === "sharedend") {
+    if (!e.__channel) twitchSharedChatOn = ev === "sharedstart";
+    ctx.user = ctx.host = String(e.host_broadcaster_user_name || "");
+    ctx.channels = (e.participants || []).map((x) => x.broadcaster_user_name).filter(Boolean).join(", ");
+  }
+  if (ev === "banned") {
+    ctx.reason = String(e.reason || "");
+    ctx.permanent = e.is_permanent ? "yes" : "no";
+    ctx.amount = e.is_permanent ? "0" : String(Math.max(0, Math.round((Date.parse(e.ends_at) - Date.parse(e.banned_at)) / 1000)) || 0);
+    ctx.by = String(e.moderator_user_name || "");
+  }
   if (ev === "reward") {
     const cost = num(e.reward && e.reward.cost);
     if (paidOf("twitch", rewardId, reward)) { paidReward("twitch", rewardId, reward, ctx.redemptionId, ctx.user, ctx.userId, e.user_input || "", cost).catch((x) => OmniPulse.log("paid reward: " + x.message)); return; }
     addSpent(ctx.user, cost);
   }
   fire(ev, ctx);
+}
+
+// At a Set Time: whether now's one of its times ("20:00, 8:30pm") on one of its days ("Mon, Wed" or "weekdays";
+// empty: every day)
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function clockDue(t, now, hm) {
+  const times = String(t.time || "").split(",").map((x) => {
+    const m = /^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$/i.exec(x);
+    if (!m) return "";
+    let h = Number(m[1]) % 24;
+    if (m[3]) h = (h % 12) + (m[3].toLowerCase() === "pm" ? 12 : 0);
+    return String(h).padStart(2, "0") + ":" + String(Number(m[2] || 0)).padStart(2, "0");
+  });
+  if (!times.includes(hm)) return false;
+  const days = String(t.days || "").toLowerCase().replace(/weekdays?/, "mon tue wed thu fri").replace(/weekends?/, "sat sun");
+  if (!days.trim()) return true;
+  return days.includes(DAYS[now.getDay()].slice(0, 3).toLowerCase());
+}
+
+// Twitch's next ad (its ad schedule): "adsoon" 5 minutes before it and again 1 minute before, while you're live
+let adSaid = "";
+async function adLook() {
+  if (!isLive || !S().userId || !apiToken) return;
+  const d = ((await helix("GET", "channels/ads?broadcaster_id=" + S().userId)).data || [])[0];
+  if (!d || !d.next_ad_at) return;
+  const at = /^\d+$/.test(String(d.next_ad_at)) ? Number(d.next_ad_at) * 1000 : Date.parse(d.next_ad_at);
+  const left = Math.round((at - Date.now()) / 1000);
+  if (!(left > 0)) return;
+  for (const mins of [5, 1]) {
+    const k = at + "|" + mins;
+    if (left <= mins * 60 + 30 && left > (mins === 5 ? 90 : 0) && !adSaid.includes(k)) {
+      adSaid = (adSaid + " " + k).slice(-200);
+      fire("adsoon", { user: "", platform: "twitch", minutes: String(mins), seconds: String(left), adlength: String(d.duration || ""), snoozes: String(d.snooze_count == null ? "" : d.snooze_count) });
+    }
+  }
 }
 
 // Every few minutes: each timed action, if chat's said enough since
@@ -696,6 +803,18 @@ function setTimers() {
         const since = Date.now() - Math.max(1, num(a.trigger.within) || 15) * 60000;
         for (const p of Object.values(present)) if (p.at >= since) run(a, { user: p.user, userId: p.userId, platform: p.platform });
       }, Math.max(1, num(a.trigger.minutes) || 10) * 60000));
+      continue;
+    }
+    if (a.trigger.type === "clock") {
+      let last = "";
+      timers.push(setInterval(() => {
+        const now = new Date();
+        const hm = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+        const key = now.toDateString() + " " + hm;
+        if (key === last || !clockDue(a.trigger, now, hm)) return;
+        last = key;
+        run(a, { user: "", platform: "all", time: hm, day: DAYS[now.getDay()] });
+      }, 20000));
       continue;
     }
     if (a.trigger.type !== "timer") continue;
@@ -773,6 +892,7 @@ function fill(text, ctx) {
     if (k === "pointsname") return pointsName();
     if (k === "rank") return rankOf(ctx.user);
     if (k === "credits") return creditsLine();
+    if (k === "sharedchat") return twitchSharedChatOn ? "yes" : "no";
     if (k in ctx) return String(ctx[k] == null ? "" : ctx[k]);
     return k.startsWith("input") ? "" : whole;
   });
@@ -800,7 +920,7 @@ function test(left, op, right) {
 
 // An action's steps as blocks: If ... Otherwise ... End If, Repeat ... End Repeat, Pick One at Random ...
 // End Pick (one left open runs to the end)
-const OPENS = { ifblock: "endif", repeat: "endrepeat", randomblock: "endrandom" };
+const OPENS = { ifblock: "endif", repeat: "endrepeat", randomblock: "endrandom", eachline: "endeachline" };
 function blocks(steps, from, until) {
   const out = [];
   let i = from;
@@ -820,7 +940,7 @@ function blocks(steps, from, until) {
       i++;
       continue;
     }
-    if (!["else", "endif", "endrepeat", "endrandom"].includes(st.type)) out.push({ st });
+    if (!["else", "endif", "endrepeat", "endrandom", "endeachline"].includes(st.type)) out.push({ st });
     i++;
   }
   return { list: out, at: i };
@@ -828,14 +948,39 @@ function blocks(steps, from, until) {
 
 // An action's steps, in order (a step that says stop, stops it). Queued (One at a Time): after the one
 // before it's finished
-let queueTail = Promise.resolve();
+// One at a Time: each group's own queue (actions in no group share one). A queue can be paused (kept, so it
+// stays paused after a restart) and its runs let out one by one: the next, one at random, or a named action's
+// (Streamer.bot's action queues). Each run waits until the one before it in that queue is done
+const queues = {};
+function queueOf(name) {
+  const k = String(name || "").trim().toLowerCase();
+  if (!queues[k]) queues[k] = { waiting: [], busy: false, release: 0 };
+  return queues[k];
+}
+function queuePaused(name) { return (S().queuesPaused || []).includes(String(name || "").trim().toLowerCase()); }
+function queuePump(name) {
+  const q = queueOf(name);
+  if (q.busy || !q.waiting.length) return;
+  if (queuePaused(name) && q.release <= 0) return;
+  if (q.release > 0) q.release--;
+  const w = q.waiting.shift();
+  q.busy = true;
+  runNow(w.a, w.ctx, 0).then(w.done, w.done).finally(() => { q.busy = false; queuePump(name); });
+}
 function run(a, ctx, depth) {
   if (a.queued && !depth) {
-    const go = queueTail.then(() => runNow(a, ctx, 0));
-    queueTail = go.catch(() => {});
-    return go;
+    const name = String(a.group || "");
+    return new Promise((done) => { queueOf(name).waiting.push({ a, ctx, done }); queuePump(name); });
   }
   return runNow(a, ctx, depth);
+}
+async function queuePauseSet(name, paused) {
+  const k = String(name || "").trim().toLowerCase();
+  const list = (S().queuesPaused || []).filter((x) => x !== k);
+  if (paused) list.push(k);
+  OmniPulse.settings.queuesPaused = list;
+  await OmniPulse.app.saveSettings({ queuesPaused: list });
+  if (!paused) queuePump(name);
 }
 
 async function runNow(a, ctx, depth) {
@@ -847,19 +992,36 @@ async function runNow(a, ctx, depth) {
   const listsWere = ctx._lists, actionWas = ctx._listAction;
   ctx._lists = Array.isArray(a.lists) ? a.lists : [];
   ctx._listAction = a.name;
+  const started = Date.now();
+  let failed = "";
   try {
     await runBlocks(blocks(a.steps || [], 0, null).list, ctx, depth);
     if (!depth && !ctx.dry) noted(ctx.user, ctx.command ? ctx.command + (ctx.rawInput ? " " + ctx.rawInput : "") : ctx.fromEvent || (a.trigger && a.trigger.type) || "", a.name + (ctx._said ? ": " + ctx._said : ""), ctx.platform);
   } catch (e) {
     if (e === STOP) return;
+    failed = e.message || String(e);
     OmniPulse.log(a.name + ": " + e.message);
     OmniPulse.app.say(a.name + ": " + e.message).catch(() => {});
   } finally {
+    if (!ctx.dry) ranOnce(a, ctx, started, failed);
     if (depth) { ctx._lists = listsWere; ctx._listAction = actionWas; }
   }
 }
 
 const STOP = { stop: true };
+// (For Each Line: at most this many times)
+const EACH_LINE_MAX = 500;
+
+// A text file's lines (the app reads it: a whole place on this PC)
+async function fileLines(file) {
+  const r = await OmniPulse.app.readFile(String(file || "").trim().replace(/^"|"$/g, ""));
+  return String((r && r.text) || "").split(/\r?\n/);
+}
+// Whether a line has the words (capitals counting only when `exact` is on); nothing to find: any line with something on it
+function lineHas(line, find, exact) {
+  if (String(find || "") === "") return String(line).trim() !== "";
+  return yes(exact) ? String(line).includes(find) : String(line).toLowerCase().includes(String(find).toLowerCase());
+}
 async function runBlocks(list, ctx, depth) {
   for (const n of list) {
     const st = n.st;
@@ -868,6 +1030,19 @@ async function runBlocks(list, ctx, depth) {
     if (st.type === "repeat") {
       const times = Math.min(100, Math.max(0, Math.floor(num(f("times")))));
       for (let k = 1; k <= times; k++) { ctx.loop = String(k); await runBlocks(n.then, ctx, depth); }
+      continue;
+    }
+    if (st.type === "eachline") {
+      // (each line of a file with the words in it (all of them, when it's empty): %line% and %linenumber%)
+      const lines = await fileLines(f("file"));
+      let ran = 0;
+      for (let i = 0; i < lines.length && ran < EACH_LINE_MAX; i++) {
+        if (!lineHas(lines[i], f("find"), st.case)) continue;
+        ran++;
+        ctx.line = lines[i];
+        ctx.linenumber = String(i + 1);
+        await runBlocks(n.then, ctx, depth);
+      }
       continue;
     }
     if (st.type === "randomblock") { if (n.then.length) await runBlocks([n.then[Math.floor(Math.random() * n.then.length)]], ctx, depth); continue; }
@@ -951,7 +1126,7 @@ async function step(st, ctx, depth) {
       break;
     }
     case "wait": await new Promise((ok) => setTimeout(ok, Math.min(3600, Math.max(0, num(f("seconds")))) * 1000)); break;
-    case "sound": await OmniPulse.app.sound(f("file").trim().replace(/^"|"$/g, ""), num(f("volume"))); break;
+    case "sound": await OmniPulse.app.sound(f("file").trim().replace(/^"|"$/g, ""), num(f("volume")), yes(st.wait)); break;
     case "speak": await OmniPulse.app.speak(f("text").slice(0, 500), f("voice").trim(), Math.min(3, Math.max(0.5, num(f("rate")) || 1)), num(f("volume"))); break;
     case "overlay": await OmniPulse.app.overlay({ text: f("text").slice(0, 300), image: f("image").trim().replace(/^"|"$/g, ""), video: f("video").trim().replace(/^"|"$/g, ""), place: st.place || "middle", seconds: Math.min(120, Math.max(1, num(f("seconds")) || 6)) }); break;
     case "if": return test(f("left"), st.test, f("right"));
@@ -1040,6 +1215,18 @@ async function step(st, ctx, depth) {
     }
     case "announce": await helix("POST", "chat/announcements?broadcaster_id=" + S().userId + "&moderator_id=" + S().userId, { message: f("text").slice(0, 500), color: st.colour || "primary" }); break;
     case "marker": await helix("POST", "streams/markers", { user_id: S().userId, description: f("text").slice(0, 140) }); break;
+    case "randomclip": {
+      // (one of a channel's clips, at random: yours, or another's; its 50 most watched, or its featured ones)
+      const who = f("who").replace("@", "").trim();
+      const id = who ? await twitchUserId(who) : S().userId;
+      const list = (await helix("GET", "clips?broadcaster_id=" + encodeURIComponent(id) + "&first=50" + (yes(st.featured) ? "&is_featured=true" : ""))).data || [];
+      if (!list.length) throw new Error((who || "your channel") + " has no " + (yes(st.featured) ? "featured " : "") + "clips");
+      const c = list[Math.floor(Math.random() * list.length)];
+      ctx.clip = c.url || "https://clips.twitch.tv/" + c.id;
+      ctx.cliptitle = c.title || "";
+      ctx.clipby = c.creator_name || "";
+      break;
+    }
     case "clip": {
       const c = await helix("POST", "clips?broadcaster_id=" + S().userId);
       const id = c.data && c.data[0] && c.data[0].id;
@@ -1053,7 +1240,7 @@ async function step(st, ctx, depth) {
       const toKick = where === "kick" || where === "both" || (where === "here" && onKick);
       const toTwitch = where === "twitch" || where === "both" || (where === "here" && !onKick);
       if (toKick) {
-        const c = await kickApi("GET", "categories?q=" + encodeURIComponent(f("text").trim()));
+        const c = await kickCategories(f("text").trim());
         const id = c.data && c.data[0] && c.data[0].id;
         if (!id) throw new Error("Kick has no category called " + f("text"));
         await kickApi("PATCH", "channels", { category_id: id });
@@ -1142,10 +1329,22 @@ async function step(st, ctx, depth) {
       break;
     }
     case "role": {
-      const id = await twitchUserId(f("who"));
+      const login = f("who").replace("@", "").trim().toLowerCase();
+      const id = await twitchUserId(login);
       const q = "?broadcaster_id=" + S().userId + "&user_id=" + id;
       const path = { vip: ["POST", "channels/vips"], unvip: ["DELETE", "channels/vips"], mod: ["POST", "moderation/moderators"], unmod: ["DELETE", "moderation/moderators"] }[st.what || "vip"];
-      await helix(path[0], path[1] + q);
+      const timed = vipTimes();
+      // (a VIP for a while already, given more time: Twitch turns down making them one again)
+      try { await helix(path[0], path[1] + q); } catch (e) { if (!(st.what === "vip" && timed[id])) throw e; }
+      if ((st.what || "vip") === "vip") {
+        const hours = num(f("hours"));
+        if (hours > 0) {
+          const from = yes(st.extend) && timed[id] && timed[id].until > Date.now() ? timed[id].until : Date.now();
+          timed[id] = { login, until: from + hours * 3600000 };
+        } else delete timed[id];
+        vipKeep(timed);
+        ctx.viphours = timed[id] ? String(Math.round((timed[id].until - Date.now()) / 360000) / 10) : "0";
+      } else if (st.what === "unvip" && timed[id]) { delete timed[id]; vipKeep(timed); }
       break;
     }
     case "discord": {
@@ -1202,9 +1401,29 @@ async function step(st, ctx, depth) {
     case "points": {
       const who = f("who").replace("@", "").trim();
       const n = Math.round(num(f("amount")));
-      if (!who || channelMode()) break;
-      if (n < 0 && pointsOf(who) < -n) { say(ctx.msgId, "@" + who + ", that takes " + -n + " " + pointsName() + " (you have " + pointsOf(who) + ")."); return false; }
-      addPoints(who, n);
+      const c = f("currency"), cname = currencyKey(c) ? c.trim() : pointsName();
+      if (!who || (channelMode() && !currencyKey(c))) break;
+      if (n < 0 && balanceOf(who, c) < -n) { say(ctx.msgId, "@" + who + ", that takes " + -n + " " + cname + " (you have " + balanceOf(who, c) + ")."); return false; }
+      addBalance(who, n, c);
+      break;
+    }
+    case "pointsgive": {
+      // (one viewer to another: !give @friend 50)
+      const from = f("from").replace("@", "").trim(), to = f("to").replace("@", "").trim();
+      const n = Math.round(num(f("amount")));
+      const c = f("currency"), cname = currencyKey(c) ? c.trim() : pointsName();
+      if (!from || !to || from.toLowerCase() === to.toLowerCase() || !(n > 0)) { say(ctx.msgId, "@" + from + ", give someone else a number of " + cname + ", like !give @friend 50."); return false; }
+      if (channelMode() && !currencyKey(c)) break;
+      if (balanceOf(from, c) < n) { say(ctx.msgId, "@" + from + ", you have " + balanceOf(from, c) + " " + cname + "."); return false; }
+      addBalance(from, -n, c);
+      addBalance(to, n, c);
+      ctx.given = String(n);
+      ctx.balance = String(balanceOf(from, c));
+      break;
+    }
+    case "pointscheck": {
+      const who = f("who").replace("@", "").trim();
+      ctx.balance = String(balanceOf(who, f("currency")));
       break;
     }
     case "gamble":
@@ -1317,6 +1536,16 @@ async function step(st, ctx, depth) {
       } else say(null, f("warn"));
       break;
     }
+    case "readfile": {
+      // (the first line with the words in it, and its number; nothing to find: the whole file, and how many lines)
+      const lines = await fileLines(f("file"));
+      const into = String(st.into || "line").trim() || "line";
+      if (f("find") === "") { ctx[into] = lines.join("\n").slice(0, 10000); ctx[into + "number"] = String(lines.length); break; }
+      const at = lines.findIndex((l) => lineHas(l, f("find"), st.case));
+      ctx[into] = at < 0 ? "" : lines[at];
+      ctx[into + "number"] = String(at + 1);
+      break;
+    }
     case "writefile": await OmniPulse.app.writeFile(f("file").trim().replace(/^"|"$/g, ""), f("text"), st.how === "append"); break;
     case "credits": creditsGo(f("title"), Math.min(120, Math.max(5, num(f("seconds")) || 25))); break;
     case "giveenter": {
@@ -1371,6 +1600,186 @@ async function step(st, ctx, depth) {
       const kind = st.type === "meldstream" ? "Streaming" : "Recording";
       const what = st.what || "toggle";
       await meldCall("sendCommand", ["meld." + what + kind + "Action"]);
+      break;
+    }
+    case "vtshotkey": {
+      const want = f("hotkey").trim();
+      const list = (await vtsCall("HotkeysInCurrentModelRequest")).availableHotkeys || [];
+      const hk = list.find((h) => String(h.name || "").toLowerCase() === want.toLowerCase()) || list.find((h) => h.hotkeyID === want);
+      if (!hk) throw new Error("the model in VTube Studio has no hotkey called " + want);
+      await vtsCall("HotkeyTriggerRequest", { hotkeyID: hk.hotkeyID });
+      break;
+    }
+    case "vtsexpression": {
+      let file = f("expression").trim();
+      if (!/\.exp3\.json$/i.test(file)) file += ".exp3.json";
+      await vtsCall("ExpressionActivationRequest", { expressionFile: file, active: st.what !== "off" });
+      break;
+    }
+    case "vtsmodel": {
+      const want = f("model").trim().toLowerCase();
+      const m = ((await vtsCall("AvailableModelsRequest")).availableModels || []).find((x) => String(x.modelName || "").toLowerCase() === want);
+      if (!m) throw new Error("VTube Studio has no model called " + f("model"));
+      await vtsCall("ModelLoadRequest", { modelID: m.modelID });
+      break;
+    }
+    case "vtsraw": {
+      let data = {};
+      const raw = f("data").trim();
+      if (raw) { try { data = JSON.parse(raw); } catch (e) { throw new Error("its data isn't JSON"); } }
+      ctx.vts = JSON.stringify(await vtsCall(f("request").trim(), data)).slice(0, 500);
+      break;
+    }
+    case "aitum": {
+      const vertical = st.app !== "multistream";
+      const vendor = vertical ? "aitum-vertical-canvas" : "aitum-multistream";
+      const what = String(st.what || "start_streaming");
+      const data = {};
+      if (what === "switch_scene") data.scene = f("scene");
+      if (what === "add_chapter") data.chapter_name = f("name");
+      if (what === "save_backtrack" && f("name").trim()) data.filename = f("name").trim();
+      if (what === "start_output" || what === "stop_output") data.name = f("name");
+      await aitumCall(vendor, what, data);
+      break;
+    }
+    case "aitumsource": {
+      const { sc, it } = await aitumItem(f("scene"), f("source"));
+      const now = st.show === "toggle" ? !it.sceneItemEnabled : st.show !== "hide";
+      await obsCall("SetSceneItemEnabled", { sceneUuid: sc.sceneUuid, sceneItemId: it.sceneItemId, sceneItemEnabled: now });
+      break;
+    }
+    case "queue": {
+      const name = f("queue");
+      const q = queueOf(name);
+      const what = String(st.what || "next");
+      if (what === "pause") await queuePauseSet(name, true);
+      else if (what === "resume") await queuePauseSet(name, false);
+      else if (what === "togglepause") await queuePauseSet(name, !queuePaused(name));
+      else if (what === "clear") { for (const w of q.waiting.splice(0)) w.done(); }
+      else if (what === "shuffle") { for (let i = q.waiting.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [q.waiting[i], q.waiting[j]] = [q.waiting[j], q.waiting[i]]; } }
+      else {
+        // (let one out: the next, one at random, or the first of a named action's)
+        let i = what === "random" ? Math.floor(Math.random() * q.waiting.length) : what === "named" ? q.waiting.findIndex((w) => String(w.a.name || "").toLowerCase() === f("action").trim().toLowerCase()) : 0;
+        if (i < 0 || !q.waiting.length) break;
+        q.waiting.unshift(q.waiting.splice(i, 1)[0]);
+        q.release++;
+        queuePump(name);
+      }
+      break;
+    }
+    case "queuestate": {
+      const q = queueOf(f("queue"));
+      ctx.queuecount = String(q.waiting.length);
+      ctx.queuepaused = queuePaused(f("queue")) ? "yes" : "no";
+      ctx.queuebusy = q.busy ? "yes" : "no";
+      break;
+    }
+    case "midiout": {
+      const r = await OmniPulse.app.midiOut(f("device"), st.kind || "note", num(f("channel")) || 1, num(f("number")), num(f("value")));
+      if (r && r.error) throw new Error(r.error);
+      break;
+    }
+    case "wlchannel": {
+      const ch = wlFind("channels", f("channel"), "channel");
+      const what = String(st.what || "volume");
+      const mixName = f("mix").trim();
+      const body = { id: ch.id };
+      if (mixName) {
+        // (in one mix only: what you hear, or what the stream hears)
+        const mx = wlFind("mixes", mixName, "mix");
+        const now = (ch.mixes || []).find((y) => y.mixId === mx.id) || {};
+        body.mixes = [what === "volume" ? { mixId: mx.id, level: wlLevel(f("value"), now.level) } : { mixId: mx.id, isMuted: wlMuted(what, now.isMuted) }];
+      } else if (what === "volume") body.level = wlLevel(f("value"), ch.level);
+      else body.isMuted = wlMuted(what, ch.isMuted);
+      await wlCall("setChannel", body);
+      break;
+    }
+    case "wleffect": {
+      const ch = wlFind("channels", f("channel"), "channel");
+      const want = f("effect").trim().toLowerCase();
+      const fx = (ch.effects || []).find((e) => String(e.name || e.id || "").toLowerCase() === want || e.id === f("effect").trim());
+      if (!fx) throw new Error("the channel " + ch.name + " has no effect called " + f("effect") + ((ch.effects || []).length ? " (it has " + ch.effects.map((e) => e.name || e.id).join(", ") + ")" : ""));
+      const on = st.what === "toggle" ? !fx.isEnabled : st.what !== "off";
+      await wlCall("setChannel", { id: ch.id, effects: [{ id: fx.id, isEnabled: on }] });
+      break;
+    }
+    case "wlmix": {
+      const mx = wlFind("mixes", f("mix"), "mix");
+      const what = String(st.what || "volume");
+      await wlCall("setMix", what === "volume" ? { id: mx.id, level: wlLevel(f("value"), mx.level) } : { id: mx.id, isMuted: wlMuted(what, mx.isMuted) });
+      break;
+    }
+    case "wlinput": {
+      const { device, input } = wlInput(f("input"));
+      const what = String(st.what || "mute");
+      const one = { id: input.id };
+      if (what === "gain") one.gain = { value: wlLevel(f("value"), input.gain && input.gain.value) };
+      else if (what === "balance") one.micPcMix = { value: wlLevel(f("value"), input.micPcMix && input.micPcMix.value) };
+      else if (what === "gainlock" || what === "gainunlock") one.isGainLockOn = what === "gainlock";
+      else one.isMuted = wlMuted(what, input.isMuted);
+      await wlCall("setInputDevice", { id: device.id, inputs: [one] });
+      break;
+    }
+    case "wloutput": {
+      // (the device you hear Wave Link through, or its volume)
+      const want = f("output").trim().toLowerCase();
+      let dev = null, out = null;
+      for (const d of wlInfo.outputDevices) for (const o of d.outputs || []) if (!out && (String(o.name || "").toLowerCase() === want || String(d.name || "").toLowerCase() === want)) { dev = d; out = o; }
+      if (!out) throw new Error("Wave Link has no output called " + f("output"));
+      if (st.what === "main") await wlCall("setOutputDevice", { mainOutput: { outputDeviceId: dev.id, outputId: out.id } });
+      else if (st.what === "volume") await wlCall("setOutputDevice", { outputDevice: { id: dev.id, outputs: [{ id: out.id, level: wlLevel(f("value"), out.level) }] } });
+      else await wlCall("setOutputDevice", { outputDevice: { id: dev.id, outputs: [{ id: out.id, isMuted: wlMuted(st.what, out.isMuted) }] } });
+      break;
+    }
+    case "wlmonitor": {
+      // (which mix an output plays: your headphones' Personal Mix, say, swapped for the Stream Mix to hear what
+      // the stream hears; an empty output is the one you listen through)
+      const want = f("output").trim().toLowerCase();
+      let dev = null, out = null;
+      for (const d of wlInfo.outputDevices) for (const o of d.outputs || []) {
+        if (out) continue;
+        const mine = want ? String(o.name || "").toLowerCase() === want || String(d.name || "").toLowerCase() === want
+          : wlInfo.mainOutput && d.id === wlInfo.mainOutput.outputDeviceId && o.id === wlInfo.mainOutput.outputId;
+        if (mine) { dev = d; out = o; }
+      }
+      if (!out) throw new Error(want ? "Wave Link has no output called " + f("output") : "Wave Link isn't listening through any output");
+      const a = wlFind("mixes", f("mix"), "mix");
+      let to = a.id;
+      if (st.what === "toggle") { const b = wlFind("mixes", f("mix2"), "mix"); to = out.mixId === a.id ? b.id : a.id; }
+      await wlCall("setOutputDevice", { outputDevice: { id: dev.id, outputs: [{ id: out.id, mixId: to }] } });
+      out.mixId = to;
+      ctx.wlmix = wlName("mixes", to);
+      break;
+    }
+    case "wladdapp": {
+      // (the app you're in, moved to a channel: as Wave Link's own Add to Channel)
+      if (!wlFocused.id) throw new Error("Wave Link hasn't said which app you're in yet");
+      const ch = wlFind("channels", f("channel"), "channel");
+      if (!(ch.apps || []).some((x) => x.id === wlFocused.id)) await wlCall("addToChannel", { appId: wlFocused.id, channelId: ch.id });
+      ctx.app = wlFocused.name;
+      break;
+    }
+    case "wlsound": {
+      const want = f("sound").trim().toLowerCase();
+      const so = wlInfo.sounds.find((x) => String(x.friendlyName || x.name || "").toLowerCase() === want || x.id === f("sound").trim());
+      if (!so) throw new Error("Wave Link's soundboard has no sound called " + f("sound") + (wlInfo.sounds.length ? " (it has " + wlInfo.sounds.map((x) => x.friendlyName || x.name).join(", ") + ")" : ""));
+      await wlCall("triggerSound", { id: so.id });
+      break;
+    }
+    case "wlinfo": {
+      // (a channel's volume and mute now, overall and in each mix: %wlvolume%, %wlmuted%, %wlmix_<mix>%)
+      await wlRead();
+      const ch = wlFind("channels", f("channel"), "channel");
+      ctx.wlvolume = String(Math.round(num(ch.level) * 100));
+      ctx.wlmuted = ch.isMuted ? "yes" : "no";
+      for (const m of ch.mixes || []) ctx["wlmix_" + wlName("mixes", m.mixId).toLowerCase().replace(/\s+/g, "")] = String(Math.round(num(m.level) * 100)) + (m.isMuted ? " (muted)" : "");
+      break;
+    }
+    case "wlraw": {
+      let params = null;
+      const raw = f("params").trim();
+      if (raw) { try { params = JSON.parse(raw); } catch (e) { throw new Error("its parameters aren't JSON"); } }
+      ctx.wavelink = JSON.stringify(await wlCall(f("method").trim(), params)).slice(0, 500);
       break;
     }
     case "meldclip": await meldCall("sendCommandWithArgs", ["meld.recordClip", [Math.max(0, Math.min(90, num(f("seconds"))))]]); break;
@@ -1516,7 +1925,8 @@ function obsConnect() {
     try { m = JSON.parse(data); } catch (e) { return; }
     if (m.op === 0) {
       // (its scenes' events and its outputs')
-      const d = { rpcVersion: 1, eventSubscriptions: (1 << 2) | (1 << 6) };
+      // (and Vendors': Aitum Vertical's and Aitum Multistream's, through OBS)
+      const d = { rpcVersion: 1, eventSubscriptions: (1 << 2) | (1 << 6) | (1 << 9) };
       const a = m.d && m.d.authentication;
       if (a) d.authentication = obsAuth(String(S().obsPassword || ""), a.salt, a.challenge);
       s.send(JSON.stringify({ op: 1, d }));
@@ -1554,6 +1964,7 @@ function obsCall(requestType, requestData) {
 
 // OBS's events, to the actions waiting for them
 function onObs(type, d) {
+  if (type === "VendorEvent") return onAitum(d.vendorName, d.eventType, d.eventData || {});
   let when = "", scene = d.sceneName || "";
   if (type === "CurrentProgramSceneChanged") when = "scene";
   else if (type === "StreamStateChanged" && d.outputState === "OBS_WEBSOCKET_OUTPUT_STARTED") when = "streamstart";
@@ -1563,17 +1974,233 @@ function onObs(type, d) {
   if (when) onBroadcast("obs", when, scene);
 }
 
-// Streaming software's events (OBS's, Meld Studio's, Streamlabs Desktop's), to the actions waiting for them:
-// on the one they're set to, or any
-function onBroadcast(app, when, scene) {
+// Aitum Vertical's and Aitum Multistream's events (OBS plugins: their vendor events, as Mix It Up reads them).
+// Vertical's are like OBS's own, for its vertical canvas; Multistream's are its extra outputs starting or stopping
+function onAitum(vendor, type, d) {
+  if (vendor === "aitum-vertical-canvas") {
+    const when = { switch_scene: "scene", streaming_started: "streamstart", streaming_stopped: "streamstop", recording_started: "recordstart", recording_stopped: "recordstop" }[type];
+    if (when) onBroadcast("aitum", when, when === "scene" ? String(d.new_scene || "") : aitumScene);
+    if (type === "switch_scene") aitumScene = String(d.new_scene || "");
+  } else if (vendor === "aitum-multistream" && (type === "output_started" || type === "output_stopped")) {
+    onBroadcast("aitum", type === "output_started" ? "outputstart" : "outputstop", "", String(d.name || ""));
+  }
+}
+let aitumScene = "";
+
+// Asks Aitum (through OBS): "aitum-vertical-canvas" or "aitum-multistream", one of their requests
+async function aitumCall(vendor, requestType, requestData) {
+  const r = await obsCall("CallVendorRequest", { vendorName: vendor, requestType, requestData: requestData || {} });
+  return (r && r.responseData) || {};
+}
+
+// Aitum Vertical's canvas: its scene (the one named, or the one it's showing) and a source's item in it
+async function aitumItem(sceneName, sourceName) {
+  const canvases = ((await obsCall("GetCanvasList")).canvases || []);
+  const cv = canvases.find((c) => /vertical/i.test(String(c.canvasName || ""))) || canvases.find((c) => String(c.canvasName || "") !== "Main");
+  if (!cv) throw new Error("OBS has no vertical canvas: is Aitum Vertical installed, with OBS 32 or later?");
+  const want = String(sceneName || "").trim() || (await aitumCall("aitum-vertical-canvas", "current_scene")).scene || aitumScene;
+  const scenes = (await obsCall("GetSceneList", { canvasUuid: cv.canvasUuid })).scenes || [];
+  const sc = scenes.find((x) => String(x.sceneName || "").toLowerCase() === String(want).toLowerCase());
+  if (!sc) throw new Error("Aitum Vertical has no scene called " + want);
+  if (!sourceName) return { sc };
+  const items = (await obsCall("GetSceneItemList", { sceneUuid: sc.sceneUuid })).sceneItems || [];
+  const it = items.find((x) => String(x.sourceName || "").toLowerCase() === String(sourceName).trim().toLowerCase());
+  if (!it) throw new Error("Aitum Vertical's scene " + sc.sceneName + " has no source called " + sourceName);
+  return { sc, it };
+}
+
+// Streaming software's events (OBS's, Meld Studio's, Streamlabs Desktop's, Aitum's), to the actions waiting for
+// them: on the one they're set to, or any (Any leaves out Aitum: its vertical stream starting isn't your stream)
+function onBroadcast(app, when, scene, output) {
   for (const a of live) {
     const t = a.trigger;
     if (t.type !== "obs" || (t.when || "scene") !== when) continue;
     const want = t.app || "any";
     if (want !== "any" && want !== app) continue;
+    if (want === "any" && app === "aitum") continue;
     if (when === "scene" && String(t.scene || "").trim() && String(t.scene).trim().toLowerCase() !== String(scene || "").toLowerCase()) continue;
-    run(a, { user: "", scene, platform: "all", software: app });
+    run(a, { user: "", scene, platform: "all", software: app, output: output || "" });
   }
+}
+
+// ---------- Elgato Wave Link 3: its local JSON-RPC 2.0 socket (the one Elgato's own Stream Deck plugin uses; no
+// published API: as Agash/WaveLink.Client's PROTOCOL.md writes it down). Its port from ws-info.json, else 1884 to
+// 1893; Origin "streamdeck://". Levels are 0 to 1 (shown as 0 to 100). Channels are what used to be inputs ----------
+let wl = null, wlReady = false, wlN = 0, wlTry = 0, wlInfo = { channels: [], mixes: [], inputDevices: [], outputDevices: [], mainOutput: null, sounds: [] }, wlFocused = { id: "", name: "" };
+const wlWaiting = {};
+function wlSend(method, params) {
+  if (!wl) return Promise.reject(new Error("Wave Link isn't connected: switch it on in the Suite's Connections, with Wave Link 3 open"));
+  const id = ++wlN;
+  return new Promise((ok, no) => {
+    wlWaiting[id] = { ok, no };
+    wl.send(JSON.stringify({ id, jsonrpc: "2.0", method, params: params === undefined ? null : params }));
+    setTimeout(() => { if (wlWaiting[id]) { delete wlWaiting[id]; no(new Error("Wave Link didn't answer")); } }, 5000);
+  });
+}
+async function wlCall(method, params) {
+  if (!wlReady) throw new Error("Wave Link isn't connected: switch it on in the Suite's Connections, with Wave Link 3 open");
+  return wlSend(method, params);
+}
+// (everything it has, read again: after connecting, and when it says something's changed)
+let wlReadSoon = null;
+async function wlRead() {
+  const [c, m, i, o, so] = await Promise.all([wlSend("getChannels"), wlSend("getMixes"), wlSend("getInputDevices"), wlSend("getOutputDevices"), wlSend("getSounds").catch(() => null)]);
+  wlInfo = { channels: (c && c.channels) || [], mixes: (m && m.mixes) || [], inputDevices: (i && i.inputDevices) || [], outputDevices: (o && o.outputDevices) || [], mainOutput: (o && o.mainOutput) || null, sounds: (so && so.sounds) || [] };
+}
+async function wlConnect() {
+  if (!yes(S().wlOn)) return;
+  // (where it is: its own note of the port, else each of its ports in turn)
+  let port = 0;
+  try { port = num((await OmniPulse.app.waveLinkPort()).port); } catch (e) {}
+  if (!port) port = 1884 + (wlTry++ % 10);
+  const s = OmniPulse.socket("ws://127.0.0.1:" + port, { origin: "streamdeck://" });
+  wl = s;
+  wlReady = false;
+  s.onopen = async () => {
+    try {
+      const info = await wlSend("getApplicationInfo");
+      if (!info || info.appID !== "EWL") { s.onclose = null; s.close(); wl = null; if (!stopped) setTimeout(wlConnect, 500); return; }
+      await wlRead();
+      // (the app you're in is only told once asked for)
+      await wlSend("setSubscription", { focusedAppChanged: { isEnabled: true } }).catch(() => {});
+      wlReady = true;
+      wlTry = 0;
+      wlEvent("connected", {});
+    } catch (e) { OmniPulse.log("wave link: " + e.message); }
+  };
+  s.onmessage = (data) => {
+    let m;
+    try { m = JSON.parse(data); } catch (e) { return; }
+    if (m.id != null && wlWaiting[m.id]) {
+      const w = wlWaiting[m.id];
+      delete wlWaiting[m.id];
+      if (m.error) w.no(new Error("Wave Link said: " + (m.error.message || "no"))); else w.ok(m.result || {});
+      return;
+    }
+    // (its notifications: what changed, read again a moment later; the app you're in, to the actions)
+    if (!m.method) return;
+    if (m.method === "focusedAppChanged") {
+      // (its channel: the one whose apps have it)
+      const p = m.params || {};
+      wlFocused = { id: String(p.id || ""), name: String(p.name || "") };
+      const ch = wlInfo.channels.find((y) => (y.apps || []).some((a) => a.id === wlFocused.id));
+      wlEvent("focus", { app: wlFocused.name, channel: ch ? String(ch.name || "") : "" });
+      return;
+    }
+    // (the mix you hear: Wave Link empties it a moment, then sets the new one; only the new one counts)
+    if (m.method === "outputDeviceChanged" && m.params && wlInfo.mainOutput && m.params.id === wlInfo.mainOutput.outputDeviceId) {
+      const now = (m.params.outputs || []).find((o) => o.id === wlInfo.mainOutput.outputId);
+      const dev = wlInfo.outputDevices.find((d) => d.id === m.params.id);
+      const was = dev && (dev.outputs || []).find((o) => o.id === wlInfo.mainOutput.outputId);
+      if (now && now.mixId && was && was.mixId !== now.mixId) { was.mixId = now.mixId; wlEvent("heard", { mix: wlName("mixes", now.mixId) }); }
+      else if (now && !now.mixId && was) was.mixId = "";
+    }
+    if (/Changed$/.test(m.method) && m.method !== "levelMeterChanged") {
+      if (m.method === "mixChanged" || m.method === "mixesChanged") wlEvent("mix", {});
+      if (wlReadSoon) clearTimeout(wlReadSoon);
+      wlReadSoon = setTimeout(() => { wlReadSoon = null; wlRead().catch(() => {}); }, 300);
+    }
+  };
+  s.onclose = () => {
+    const was = wlReady;
+    wlReady = false;
+    if (wl !== s) return;
+    wl = null;
+    if (was) wlEvent("disconnected", {});
+    // (not open, or not found yet: the next port soon; it was open: again in a while)
+    if (!stopped) setTimeout(() => { if (!wl && !stopped) wlConnect(); }, was || wlTry % 10 === 0 ? 15000 : 300);
+  };
+}
+function wlName(list, id) { const x = (wlInfo[list] || []).find((y) => y.id === id); return x ? String(x.name || "") : ""; }
+// (one of its channels, mixes or inputs by name: as it shows it, capitals not counting; or by its id)
+function wlFind(list, name, what) {
+  const want = String(name || "").trim().toLowerCase();
+  const x = (wlInfo[list] || []).find((y) => String(y.name || "").toLowerCase() === want || y.id === name);
+  if (!x) throw new Error("Wave Link has no " + what + " called " + name + (wlInfo[list].length ? " (it has " + wlInfo[list].map((y) => y.name).join(", ") + ")" : ""));
+  return x;
+}
+function wlInput(name) {
+  const want = String(name || "").trim().toLowerCase();
+  for (const d of wlInfo.inputDevices) for (const i of d.inputs || []) if (String(i.name || "").toLowerCase() === want || String(d.name || "").toLowerCase() === want || i.id === name) return { device: d, input: i };
+  throw new Error("Wave Link has no input called " + name);
+}
+// (a level from what's typed: "60" is 60%; "+10" / "-10" moves it from where it is)
+function wlLevel(typed, now) {
+  const t = String(typed || "").trim();
+  const n = num(t) / 100;
+  const v = /^[+-]/.test(t) ? num(now) + n : n;
+  return Math.max(0, Math.min(1, Math.round(v * 1000) / 1000));
+}
+function wlMuted(what, now) { return what === "toggle" ? !now : what === "mute"; }
+function wlEvent(when, extra) {
+  for (const a of live) {
+    if (a.trigger.type !== "wavelink" || (a.trigger.when || "connected") !== when) continue;
+    run(a, Object.assign({ user: "", platform: "all" }, extra));
+  }
+}
+
+// ---------- VTube Studio: its API (Settings > General > Start API, port 8001), with a token it gives once you allow
+// OmniPulse in it. The token's kept; Mix It Up's VTube Studio service works the same way ----------
+let vts = null, vtsReady = false, vtsN = 0, vtsAsked = false;
+const vtsWaiting = {};
+function vtsSend(messageType, data) {
+  if (!vts) return Promise.reject(new Error("VTube Studio isn't connected: switch it on in the Suite's Connections, with VTube Studio open"));
+  const requestID = "op" + ++vtsN;
+  return new Promise((ok, no) => {
+    vtsWaiting[requestID] = { ok, no };
+    vts.send(JSON.stringify({ apiName: "VTubeStudioPublicAPI", apiVersion: "1.0", requestID, messageType, data: data || {} }));
+    // (allowing OmniPulse in VTube Studio waits on you: a minute for that one)
+    setTimeout(() => { if (vtsWaiting[requestID]) { delete vtsWaiting[requestID]; no(new Error("VTube Studio didn't answer")); } }, messageType === "AuthenticationTokenRequest" ? 60000 : 5000);
+  });
+}
+const VTS_ME = { pluginName: "OmniPulse", pluginDeveloper: "OmniPulse" };
+function vtsConnect() {
+  if (!yes(S().vtsOn)) return;
+  const addr = String(S().vtsAddress || "127.0.0.1:8001").trim().replace(/^wss?:\/\//, "");
+  const s = OmniPulse.socket("ws://" + addr);
+  vts = s;
+  vtsReady = false;
+  s.onopen = async () => {
+    try {
+      let token = String(S().vtsToken || "");
+      // (not allowed yet: VTube Studio asks you, once)
+      if (!token) {
+        if (vtsAsked) return;
+        vtsAsked = true;
+        OmniPulse.app.say("VTube Studio is asking whether to allow OmniPulse. Click Allow in VTube Studio.").catch(() => {});
+        token = String((await vtsSend("AuthenticationTokenRequest", VTS_ME)).authenticationToken || "");
+        if (!token) return;
+        OmniPulse.settings.vtsToken = token;
+        await OmniPulse.app.saveSettings({ vtsToken: token });
+      }
+      const r = await vtsSend("AuthenticationRequest", Object.assign({ authenticationToken: token }, VTS_ME));
+      if (r.authenticated) { vtsReady = true; return; }
+      // (its permission taken back in VTube Studio: asked for again the next time it connects)
+      OmniPulse.settings.vtsToken = "";
+      await OmniPulse.app.saveSettings({ vtsToken: "" });
+      vtsAsked = false;
+      OmniPulse.app.say("VTube Studio no longer allows OmniPulse. Switch VTube Studio off and on in the Suite's Connections to ask again.").catch(() => {});
+    } catch (e) { OmniPulse.log("vtube studio: " + e.message); }
+  };
+  s.onmessage = (data) => {
+    let m;
+    try { m = JSON.parse(data); } catch (e) { return; }
+    const w = vtsWaiting[m.requestID];
+    if (!w) return;
+    delete vtsWaiting[m.requestID];
+    if (m.messageType === "APIError") w.no(new Error("VTube Studio said: " + ((m.data && m.data.message) || "no")));
+    else w.ok(m.data || {});
+  };
+  s.onclose = () => {
+    vtsReady = false;
+    if (vts !== s) return;
+    vts = null;
+    if (!stopped) setTimeout(() => { if (!vts && !stopped) vtsConnect(); }, 15000);
+  };
+}
+async function vtsCall(messageType, data) {
+  if (!vtsReady) throw new Error("VTube Studio isn't connected: switch it on in the Suite's Connections, with VTube Studio open and its API started (Settings > General)");
+  return vtsSend(messageType, data);
 }
 
 // ---------- Meld Studio: its WebChannel (Qt's), on this PC at 127.0.0.1:13376 ----------
@@ -1970,9 +2597,11 @@ function viewersPush() {
 
 // ---------- points (a currency, as Mix It Up's): for chatting while you're live, kept ----------
 const seen = {};
+// (each chatter's rank as they last chatted: for payouts' multipliers)
+const seenRank = {};
 // (who's chatted, and when: Each Viewer, Every Few Minutes)
 const present = {};
-let entries = [], pointsTimer = null, saveSoon = null, isLive = false;
+let entries = [], pointsTimer = null, saveSoon = null, isLive = false, adTimer = null;
 
 // ---------- Mix It Up's extras: games on points, ranks, the credits ----------
 let duels = {}, heists = {}, trivia = null, credits = {};
@@ -2034,6 +2663,33 @@ function creditsRoll(title) { return [title].concat(creditParts().map((p) => "\n
 
 function pointsName() { return String(S().pointsName || "points").trim() || "points"; }
 function pointsOf(who) { return num((S().points || {})[String(who || "").toLowerCase()]); }
+
+// A payout: times their rank's multiplier (the highest that fits), and never past the cap (0: none)
+function payOut(who, base, r) {
+  const x = S();
+  const times = Math.max(1, ...[[r.mod, x.pointsModX], [r.vip, x.pointsVipX], [r.sub, x.pointsSubX]].filter((y) => y[0]).map((y) => num(y[1]) || 1));
+  let n = Math.round(base * times);
+  const cap = Math.round(num(x.pointsCap));
+  if (cap > 0) n = Math.min(n, cap - pointsOf(who));
+  if (n > 0) addPoints(who, n);
+}
+
+// Other currencies (tickets, gems: any name), kept apart from the main points and changed only by actions
+function currencyKey(c) { const k = String(c || "").trim().toLowerCase(); return k && k !== pointsName().toLowerCase() && k !== "points" ? k : ""; }
+function balanceOf(who, c) { const k = currencyKey(c); return k ? num(((S().currencies || {})[k] || {})[String(who || "").toLowerCase()]) : pointsOf(who); }
+function addBalance(who, n, c) {
+  const k = currencyKey(c);
+  if (!k) return addPoints(who, n);
+  const u = String(who || "").toLowerCase();
+  if (!u || !n) return;
+  const all = Object.assign({}, S().currencies || {});
+  all[k] = Object.assign({}, all[k] || {});
+  all[k][u] = Math.max(0, num(all[k][u]) + n);
+  OmniPulse.settings.currencies = all;
+  if (currencySoon) clearTimeout(currencySoon);
+  currencySoon = setTimeout(() => { OmniPulse.app.saveSettings({ currencies: S().currencies }).catch(() => {}); }, 3000);
+}
+let currencySoon = null;
 
 function addPoints(who, n) {
   const k = String(who || "").toLowerCase();
@@ -2161,7 +2817,11 @@ function setPoints() {
   pointsTimer = setInterval(() => {
     if (!chat || (!isLive && !yes(S().pointsOffline))) return;
     const since = Date.now() - every;
-    for (const [who, at] of Object.entries(seen)) if (at >= since) addPoints(who, Math.round(num(S().pointsAmount) || 10));
+    const base = Math.round(num(S().pointsAmount) || 10);
+    const paid = new Set();
+    for (const [who, at] of Object.entries(seen)) if (at >= since) { payOut(who, base, seenRank[who] || {}); paid.add(who); }
+    // (Lurkers Too: everyone in your Twitch chat by Twitch's list, chatting or not; mods and VIPs by Twitch's lists)
+    if (yes(S().pointsLurkers)) for (const u of twitchIn.list || []) if (!paid.has(u.login)) payOut(u.login, base, { mod: twitchMods.has(u.userId), vip: twitchVips.has(u.userId) });
   }, every);
 }
 
@@ -2250,11 +2910,22 @@ async function kickSignInFlow(values, said, copy, who) {
 }
 
 // Kick's API, as your channel (or who: "bot", the bot account); a token that's run out, renewed once
+// Kick's categories for a search: v2's by name first (v1's search is deprecated since 15/01/2026, to be
+// removed), v1's while it's there when v2 finds none (v2's doesn't say it searches inside names)
+async function kickCategories(q, who) {
+  q = String(q || "").trim();
+  if (q.length >= 3 && q.length <= 100 && !q.includes(",")) {
+    try { const r = await kickApi("GET", "v2/categories?limit=25&name=" + encodeURIComponent(q), null, false, who); if ((r.data || []).length) return r; } catch (e) {}
+  }
+  return kickApi("GET", "categories?q=" + encodeURIComponent(q), null, false, who);
+}
+
 async function kickApi(method, path, body, again, who) {
   const kg = kickGuestOfWho(who);
   const token = who === "bot" ? S().kickBotToken : kg ? kg.token : S().kickToken;
   if (!token) throw new Error("sign in to Kick first (in the chatbot's settings)");
-  const r = await OmniPulse.fetch("https://api.kick.com/public/v1/" + path, {
+  // (a "v2/" path: Kick's newer endpoints, beside v1's)
+  const r = await OmniPulse.fetch("https://api.kick.com/public/" + (path.startsWith("v2/") ? "" : "v1/") + path, {
     method,
     headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", Accept: "application/json" },
     body: body ? JSON.stringify(body) : undefined,
@@ -2687,6 +3358,9 @@ const SUBS = (me) => [
   ["channel.shoutout.receive", "1", { broadcaster_user_id: me, moderator_user_id: me }],
   ["channel.vip.add", "1", { broadcaster_user_id: me }],
   ["channel.moderator.add", "1", { broadcaster_user_id: me }],
+  ["channel.shared_chat.begin", "1", { broadcaster_user_id: me }],
+  ["channel.shared_chat.end", "1", { broadcaster_user_id: me }],
+  ["channel.ban", "1", { broadcaster_user_id: me }],
 ];
 
 // An event, as an alert (the alerts' types, as the bots send them)
@@ -2800,10 +3474,14 @@ async function start() {
   // (the Viewer List dock: read now, then every minute)
   if (viewersTimer) clearInterval(viewersTimer);
   viewersTimer = setInterval(() => { viewersRefresh().catch(() => {}); statsRefresh().catch(() => {}); }, 60000);
+  if (adTimer) clearInterval(adTimer);
+  adTimer = setInterval(() => { adLook().catch((e) => OmniPulse.log("ad schedule: " + e.message)); }, 30000);
   setTimeout(() => { viewersRefresh().catch(() => {}); statsRefresh().catch(() => {}); }, 5000);
   obsConnect();
   meldConnect();
   slobsConnect();
+  vtsConnect();
+  wlConnect();
   ytLook();
   ttStart();
   tipConnect();
@@ -4324,8 +5002,10 @@ async function twitchBadgesRead() {
 // (Kick's subscriber badges, by months: from the channel, as its chat connects)
 let kickSubBadges = [];
 
-// (Twitch Shared Chat: a partner channel's name by its id, looked up once and kept)
+// (Twitch Shared Chat: a partner channel's name by its id, looked up once and kept; and whether one's on now,
+// from its start and end, and read again with the chat modes)
 const sharedNames = {};
+let twitchSharedChatOn = false;
 function sharedFrom(m) {
   const room = String((m.tags && m.tags["source-room-id"]) || "");
   if (!room || room === String(S().userId || "") || room === String((m.tags && m.tags["room-id"]) || room)) return null;
@@ -4366,9 +5046,34 @@ async function modRead() {
     modState.chat = { slow: !!c.slow_mode, slowSecs: c.slow_mode_wait_time, follow: !!c.follower_mode, followMins: c.follower_mode_duration, sub: !!c.subscriber_mode, emote: !!c.emote_mode, unique: !!c.unique_chat_mode };
   } catch (e) {}
   try { modState.shield = !!(((await helix("GET", "moderation/shield_mode?" + q)).data || [])[0] || {}).is_active; } catch (e) {}
+  try { twitchSharedChatOn = !!((await helix("GET", "shared_chat/session?broadcaster_id=" + S().userId)).data || [])[0]; } catch (e) {}
   suitePush();
 }
 setInterval(modRead, 30000);
+
+// VIPs given for a while (by Twitch id: { login, until }), kept with the settings
+function vipTimes() {
+  let t = S().vipUntil;
+  if (typeof t === "string") { try { t = JSON.parse(t); } catch (e) { t = null; } }
+  return t && typeof t === "object" ? Object.assign({}, t) : {};
+}
+function vipKeep(t) {
+  OmniPulse.settings.vipUntil = t;
+  OmniPulse.app.saveSettings({ vipUntil: t }).catch(() => {});
+}
+async function vipExpire() {
+  if (!S().userId || !apiToken || stopped) return;
+  const t = vipTimes();
+  const over = Object.entries(t).filter(([, x]) => !x || num(x.until) <= Date.now());
+  if (!over.length) return;
+  for (const [id, x] of over) {
+    try { await helix("DELETE", "channels/vips?broadcaster_id=" + S().userId + "&user_id=" + encodeURIComponent(id)); OmniPulse.log("VIP time over: " + ((x && x.login) || id)); }
+    catch (e) { OmniPulse.log("couldn't take away " + ((x && x.login) || id) + "'s VIP: " + e.message); }
+    delete t[id];
+  }
+  vipKeep(t);
+}
+setInterval(() => { vipExpire().catch(() => {}); }, 60000);
 setTimeout(modRead, 4000);
 // (a chat mode's fields, as Twitch's chat settings have them)
 function modeBody(mode, on, secs, mins) {
@@ -4579,7 +5284,7 @@ async function dockDo(cmd) {
         try { ((await helix("GET", "search/categories?first=8&query=" + encodeURIComponent(q))).data || []).forEach((c) => list.push({ name: c.name, art: String(c.box_art_url || "").replace("{width}", "52").replace("{height}", "72") })); } catch (e) {}
       }
       if (q && S().kickToken) {
-        try { ((await kickApi("GET", "categories?q=" + encodeURIComponent(q))).data || []).slice(0, 8).forEach((c) => { if (!list.some((x) => x.name.toLowerCase() === String(c.name || "").toLowerCase())) list.push({ name: c.name, art: c.thumbnail || "" }); }); } catch (e) {}
+        try { ((await kickCategories(q)).data || []).slice(0, 8).forEach((c) => { if (!list.some((x) => x.name.toLowerCase() === String(c.name || "").toLowerCase())) list.push({ name: c.name, art: c.thumbnail || "" }); }); } catch (e) {}
       }
       streamInfo.found = { q, list };
       suitePush();
@@ -4602,7 +5307,7 @@ async function dockDo(cmd) {
           const body = {};
           if (title) body.stream_title = title;
           let hitName = "";
-          if (cat) { const c = await kickApi("GET", "categories?q=" + encodeURIComponent(cat)); const hit = ((c.data || []).find((x) => String(x.name || "").toLowerCase() === cat.toLowerCase())) || (c.data || [])[0]; if (!hit) throw new Error("no category called " + cat); body.category_id = hit.id; hitName = String(hit.name || ""); }
+          if (cat) { const c = await kickCategories(cat); const hit = ((c.data || []).find((x) => String(x.name || "").toLowerCase() === cat.toLowerCase())) || (c.data || [])[0]; if (!hit) throw new Error("no category called " + cat); body.category_id = hit.id; hitName = String(hit.name || ""); }
           if (Object.keys(body).length) await kickApi("PATCH", "channels", body);
           done.push("Kick");
           // (kept, to show under the button till Kick sends them back itself; read again a little later)
@@ -4632,7 +5337,7 @@ async function dockDo(cmd) {
         try {
           const body = {};
           if (gt) body.stream_title = gt;
-          if (cat) { const c = await kickApi("GET", "categories?q=" + encodeURIComponent(cat), null, false, "kickguest:" + g.slug); const hit = ((c.data || []).find((x) => String(x.name || "").toLowerCase() === cat.toLowerCase())) || (c.data || [])[0]; if (!hit) throw new Error("no category called " + cat); body.category_id = hit.id; }
+          if (cat) { const c = await kickCategories(cat, "kickguest:" + g.slug); const hit = ((c.data || []).find((x) => String(x.name || "").toLowerCase() === cat.toLowerCase())) || (c.data || [])[0]; if (!hit) throw new Error("no category called " + cat); body.category_id = hit.id; }
           if (Object.keys(body).length) await kickApi("PATCH", "channels", body, false, "kickguest:" + g.slug);
           done.push((g.login || g.slug) + " (Kick)");
         } catch (e) { failed.push((g.login || g.slug) + " (" + e.message + ")"); }
@@ -5042,13 +5747,15 @@ function stopAll() {
   if (pointsTimer) { clearInterval(pointsTimer); pointsTimer = null; }
   if (kickRefresh) { clearInterval(kickRefresh); kickRefresh = null; }
   if (viewersTimer) { clearInterval(viewersTimer); viewersTimer = null; }
+  if (adTimer) { clearInterval(adTimer); adTimer = null; }
   for (const c of guestConns.values()) for (const s of [c.chat, c.events]) { if (s) { s.onclose = null; s.close(); } }
   guestConns.clear();
   for (const c of kickGuestConns.values()) { if (c.refresh) clearInterval(c.refresh); if (c.s) { c.s.onclose = null; c.s.close(); } }
   kickGuestConns.clear();
-  for (const s of [chat, botChat, events, obs, kick, meld, slobs]) { if (s) { s.onclose = null; s.close(); } }
-  chat = botChat = events = obs = kick = meld = slobs = null;
-  meldReady = slobsReady = false;
+  for (const s of [chat, botChat, events, obs, kick, meld, slobs, vts, wl]) { if (s) { s.onclose = null; s.close(); } }
+  chat = botChat = events = obs = kick = meld = slobs = vts = wl = null;
+  meldReady = slobsReady = vtsReady = wlReady = false;
+  vtsAsked = false;
   ytStop();
   ttStop();
   for (const s of tipSockets) { s.onclose = null; s.close(); }
@@ -5284,6 +5991,8 @@ OmniPulse.register({
       kick: { on: yes(S().kickOn), app: !!String(S().kickClientId || "").trim() && (!!String(S().kickClientSecret || "").trim() || !!String(S().kickRelay || "").trim()), login: S().kickLogin || "", bot: S().kickBotLogin || "", channel: S().kickChannel || "", up: !!(kick && kick.up) },
       obs: { on: yes(S().obsOn), up: !!obsReady },
       meld: { on: yes(S().meldOn), up: !!meldReady },
+      vts: { on: yes(S().vtsOn), up: !!vtsReady },
+      wavelink: { on: yes(S().wlOn), up: !!wlReady },
       youtube: { on: ytOn(), up: ytUp },
       tiktok: { on: ttOn(), up: ttUp },
       slobs: { on: yes(S().slobsOn), up: !!slobsReady },
@@ -5292,7 +6001,7 @@ OmniPulse.register({
       kofi: { on: !!String(S().kofiUrl || "").trim() && !!String(S().kofiToken || "").trim(), up: tip("kofi") },
       throne: { on: yes(S().throneOn) && !!String(S().throneUrl || "").trim(), up: tip("throne") },
       fourthwall: { on: !!String(S().fourthwallUrl || "").trim() && !!String(S().fourthwallSecret || "").trim(), up: tip("fourthwall") },
-      counts, recent: recent.slice(-12).reverse(), actions: { all: all.length, on: live.length },
+      counts, recent: recent.slice(-12).reverse(), history: history.slice().reverse(), actions: { all: all.length, on: live.length },
     };
   },
   async signOutKick() {
@@ -5317,6 +6026,40 @@ OmniPulse.register({
   // the app's own: a song starting, a song requested
   appEvent(kind, data) {
     const d = data || {};
+    // (a game controller's button: on this one or any, pressed or let go)
+    if (kind === "pad") {
+      for (const a of live) {
+        const t = a.trigger;
+        if (t.type !== "pad" || String(t.button || "A") !== d.button || (t.when === "release") !== !!d.up) continue;
+        if (t.pad && t.pad !== "any" && String(t.pad) !== String(d.pad)) continue;
+        run(a, { user: S().login || S().kickLogin || "", platform: "all", button: d.button, controller: String(d.pad) });
+      }
+      return true;
+    }
+    // (MIDI: a note or a control, on a channel (or any), its number (or any))
+    if (kind === "midi") {
+      for (const a of live) {
+        const t = a.trigger;
+        if (t.type !== "midi") continue;
+        const want = t.kind || "note";
+        if (want !== d.kind) continue;
+        if (String(t.channel || "").trim() && num(t.channel) !== num(d.channel)) continue;
+        if (String(t.number || "").trim() && num(t.number) !== num(d.number)) continue;
+        if (String(t.device || "").trim() && !String(d.device).toLowerCase().includes(String(t.device).trim().toLowerCase())) continue;
+        run(a, { user: S().login || S().kickLogin || "", platform: "all", mididevice: d.device, midichannel: String(d.channel), midinumber: String(d.number), midivalue: String(d.value) });
+      }
+      return true;
+    }
+    // (a voice command: one of its phrases, heard)
+    if (kind === "voice") {
+      const said = String(d.phrase || "").trim().toLowerCase();
+      for (const a of live) {
+        if (a.trigger.type !== "voice") continue;
+        if (!String(a.trigger.phrase || "").split(",").some((p) => p.trim().toLowerCase() === said)) continue;
+        run(a, { user: S().login || S().kickLogin || "", platform: "all", phrase: d.phrase });
+      }
+      return true;
+    }
     if (kind === "web") {
       const want = String(d.name || "").trim().toLowerCase();
       const hits = live.filter((a) => a.trigger.type === "web" && String(a.trigger.name || a.name || "").trim().toLowerCase() === want);
@@ -5347,7 +6090,7 @@ OmniPulse.register({
     }
     if (kind === "hotkey") {
       const keys = (k) => String(k || "").toLowerCase().replace(/\s+/g, "").replace(/win|windows|cmd|command/g, "super").replace(/control/g, "ctrl");
-      for (const a of live) if (a.trigger.type === "hotkey" && keys(a.trigger.keys) === keys(d.keys)) run(a, { user: S().login || S().kickLogin || "", platform: "all" });
+      for (const a of live) if (a.trigger.type === "hotkey" && keys(a.trigger.keys) === keys(d.keys) && (a.trigger.when === "release") === !!d.up) run(a, { user: S().login || S().kickLogin || "", platform: "all" });
       return true;
     }
     // (a new song: the skip votes start again)

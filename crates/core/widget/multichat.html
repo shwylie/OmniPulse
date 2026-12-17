@@ -226,6 +226,7 @@
   .text { font-weight: 500; }
   .from { display: inline-block; font-size: 0.62em; font-weight: 800; padding: 0 0.4em; margin-right: 0.3em; border-radius: 999px; background: rgba(145, 70, 255, 0.35); vertical-align: 0.2em; }
   .text img { height: 1.5em; vertical-align: middle; margin: -0.25em 0; }
+  .text img.gif { display: block; height: auto; max-height: 6em; max-width: 100%; margin: 0.25em 0; border-radius: 6px; }
 
   /* its settings: only while the pointer's over it (OBS's Interact), never on stream otherwise */
   #gear { position: fixed; top: 8px; right: 8px; width: 34px; height: 34px; border-radius: 17px; border: 0; background: #000a; color: #fff; font-size: 18px; cursor: pointer; opacity: 0; transition: opacity 0.2s; }
@@ -492,9 +493,11 @@
     }
     const chars = Array.from(text), spots = [];
     String(m.emotes || "").split("/").filter(Boolean).forEach((part) => { const [id, places] = part.split(":"); (places || "").split(",").forEach((p) => { const [a, b] = p.split("-").map(Number); if (b >= a) spots.push([a, b, id]); }); });
+    // (Twitch's GIFs: "start-end|id|address,..." counted the same way, shown as pictures, as the Chat Dock does)
+    for (const g of String(m.gifs || "").matchAll(/(\d+)-(\d+)\|[^|,]*\|(https:\/\/[^\s,|]+)/g)) { const a = Number(g[1]), b = Number(g[2]); if (b >= a) spots.push([a, b, "", g[3]]); }
     spots.sort((x, y) => x[0] - y[0]);
     let at = 0;
-    for (const [a, b, id] of spots) { if (a < at) continue; if (a > at) out.push(document.createTextNode(chars.slice(at, a).join(""))); out.push(img("https://static-cdn.jtvnw.net/emoticons/v2/" + encodeURIComponent(id) + "/default/dark/2.0", chars.slice(a, b + 1).join(""))); at = b + 1; }
+    for (const [a, b, id, gif] of spots) { if (a < at) continue; if (a > at) out.push(document.createTextNode(chars.slice(at, a).join(""))); const name = chars.slice(a, b + 1).join(""); if (gif) { const i = img(gif, name); i.className = "gif"; out.push(i); } else out.push(img("https://static-cdn.jtvnw.net/emoticons/v2/" + encodeURIComponent(id) + "/default/dark/2.0", name)); at = b + 1; }
     if (at < chars.length) out.push(document.createTextNode(chars.slice(at).join("")));
     return out;
   }

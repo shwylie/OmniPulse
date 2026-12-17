@@ -202,8 +202,8 @@ var OmniPulse = {
     if (r.error) throw new Error(r.error);
     return { ok: r.status >= 200 && r.status < 300, status: r.status, headers: r.headers, text: async () => r.body, json: async () => JSON.parse(r.body) };
   },
-  socket(url) {
-    const id = __host_socket_open(String(url));
+  socket(url, opts) {
+    const id = __host_socket_open(String(url), String((opts && opts.origin) || ""));
     const s = { onopen: null, onmessage: null, onclose: null, send: (t) => __host_socket_send(id, String(t)), close: () => __host_socket_close(id) };
     if (id > 0) __socks[id] = s; else Promise.resolve().then(() => { if (typeof s.onclose === "function") s.onclose("not allowed"); });
     return s;
@@ -422,7 +422,9 @@ fn run(id: String, code: String, settings: String, caps: Caps, rt: tokio::runtim
         }).map_err(e)?).map_err(e)?;
         // sockets: only with "sockets", only to its sites (or OBS's, on this PC)
         let (rt3, tx3, nx, sk, allowed, hosts, lid) = (rt.clone(), tx.clone(), next.clone(), socks.clone(), caps.sockets, caps.hosts.clone(), id.clone());
-        g.set("__host_socket_open", Function::new(ctx.clone(), move |url: String| -> u32 {
+        g.set("__host_socket_open", Function::new(ctx.clone(), move |url: String, origin: rquickjs::prelude::Opt<String>| -> u32 {
+            // (an Origin of its own: Wave Link 3 takes only Elgato's Stream Deck plugin's, "streamdeck://")
+            let origin = origin.0.filter(|o| !o.is_empty() && !o.contains(['\r', '\n']));
             if !allowed || !socket_allowed(&hosts, &url) { core::diag::note(&format!("[plugin {lid}] socket refused: {url}")); return 0; }
             let n = nx();
             let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
@@ -435,7 +437,12 @@ fn run(id: String, code: String, settings: String, caps: Caps, rt: tokio::runtim
             let lid2 = lid.clone();
             rt3.spawn(async move {
                 use futures_util::{SinkExt, StreamExt};
-                let ws = match tokio_tungstenite::connect_async(url.as_str()).await {
+                use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+                let req = match url.as_str().into_client_request() {
+                    Ok(mut r) => { if let Some(o) = origin.as_deref().and_then(|o| o.parse().ok()) { r.headers_mut().insert("Origin", o); } r }
+                    Err(e) => { sk2.lock().unwrap().remove(&n); let _ = tx.send(Msg::Socket(n, "close", e.to_string())); return; }
+                };
+                let ws = match tokio_tungstenite::connect_async(req).await {
                     Ok((ws, _)) => ws,
                     Err(e) => {
                         if !socket_quiet(&url, Some(false)) { core::diag::note(&format!("[plugin {lid2}] socket {n} failed: {e} (tries again to {url} aren't logged until it opens)")); }
@@ -1039,7 +1046,7 @@ mod tests {
             .replace("https://api.twitch.tv/helix/", &format!("http://127.0.0.1:{wp}/helix/"))
             .replace("https://kick.com/api/v2/", &format!("http://127.0.0.1:{wp}/v2/"))
             .replace("https://web.kick.com/api/v1/realtime/", &format!("http://127.0.0.1:{wp}/realtime/"))
-            .replace("https://api.kick.com/public/v1/", &format!("http://127.0.0.1:{wp}/v1/"))
+            .replace("https://api.kick.com/public/", &format!("http://127.0.0.1:{wp}/"))
             .replace("(await validate(S().token))", "true");
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
@@ -1208,6 +1215,70 @@ mod tests {
         assert_eq!(req(&a, "SetInputSettings").map(|x| x["d"]["requestData"].clone()), Some(json!({ "inputName": "Banner", "inputSettings": { "text": "Live from Starting Soon" } })), "{a:#?}");
         assert_eq!(req(&a, "SetCurrentProgramScene").map(|x| x["d"]["requestData"]["sceneName"].clone()), Some(json!("Main")), "{a:#?}");
         assert!(!a.iter().any(|x| x["d"]["requestData"]["sceneName"] == "Never"), "{a:#?}");
+        drop(p);
+        stop("chatbot");
+    }
+
+    /// Wave Link 3 (a made-up one): found on the port the app reads, opened with Stream Deck's Origin, its
+    /// channels read, then Connected's action changing a channel in one mix and muting a microphone
+    #[test]
+    fn the_chatbot_works_wave_link() {
+        let _one = one_at_a_time();
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let origin: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let (a2, o2) = (asked.clone(), origin.clone());
+        rt.spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_hdr_async(tcp, move |req: &tokio_tungstenite::tungstenite::handshake::server::Request, res| {
+                *o2.lock().unwrap() = req.headers().get("Origin").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                Ok(res)
+            }).await.unwrap();
+            let (mut w, mut r) = ws.split();
+            while let Some(Ok(Message::Text(t))) = r.next().await {
+                let m: Value = serde_json::from_str(&t).unwrap();
+                a2.lock().unwrap().push(m.clone());
+                let result = match m["method"].as_str().unwrap_or("") {
+                    "getApplicationInfo" => json!({ "appID": "EWL", "name": "Wave Link", "interfaceRevision": 1 }),
+                    "getChannels" => json!({ "channels": [{ "id": "ch-music", "name": "Music", "isMuted": false, "level": 0.8, "mixes": [{ "mixId": "mx-stream", "isMuted": false, "level": 0.6 }] }] }),
+                    "getMixes" => json!({ "mixes": [{ "id": "mx-stream", "name": "Stream Mix", "isMuted": false, "level": 1.0 }, { "id": "mx-me", "name": "Personal Mix", "isMuted": false, "level": 1.0 }] }),
+                    "getInputDevices" => json!({ "inputDevices": [{ "id": "dev-wave", "name": "Wave:3", "inputs": [{ "id": "in-1", "name": "Wave:3 Mic", "isMuted": false }] }] }),
+                    "getOutputDevices" => json!({ "mainOutput": { "outputDeviceId": "od-1", "outputId": "o-1" }, "outputDevices": [{ "id": "od-1", "name": "Headphones", "outputs": [{ "id": "o-1", "name": "Headphones", "mixId": "mx-me", "level": 1.0, "isMuted": false }] }] }),
+                    _ => json!({}),
+                };
+                let _ = w.send(Message::Text(json!({ "id": m["id"], "jsonrpc": "2.0", "result": result }).to_string().into())).await;
+            }
+        });
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| answer(if ask["op"] == "waveLinkPort" { json!({ "port": port }) } else { json!({ "ok": true }) })));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let t = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::TRIGGERS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
+        let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
+        let actions = json!([
+            { "name": "Quieter on Stream", "on": true, "trigger": t("wavelink", json!({ "when": "connected" })), "steps": [
+                st("wlchannel", json!({ "channel": "music", "what": "volume", "value": "-10", "mix": "Stream Mix" })),
+                st("wlinput", json!({ "input": "Wave:3 Mic", "what": "toggle" })),
+                st("wlmonitor", json!({ "what": "toggle", "mix": "personal mix", "mix2": "Stream Mix" })),
+            ] },
+        ]);
+        let p = start(&pkg, &json!({ "wlOn": true, "actions": actions }), rt.handle().clone()).unwrap();
+        let sent = |method: &str| asked.lock().unwrap().iter().find(|x| x["method"] == method).cloned();
+        let until = Instant::now() + Duration::from_secs(10);
+        while sent("setOutputDevice").is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        let a = asked.lock().unwrap().clone();
+        assert_eq!(*origin.lock().unwrap(), "streamdeck://");
+        assert_eq!(a.first().map(|x| x["method"].clone()), Some(json!("getApplicationInfo")), "{a:#?}");
+        assert_eq!(sent("setChannel").map(|x| x["params"].clone()), Some(json!({ "id": "ch-music", "mixes": [{ "mixId": "mx-stream", "level": 0.5 }] })), "{a:#?}");
+        assert_eq!(sent("setInputDevice").map(|x| x["params"].clone()), Some(json!({ "id": "dev-wave", "inputs": [{ "id": "in-1", "isMuted": true }] })), "{a:#?}");
+        // (your headphones swapped from the Personal Mix to the Stream Mix; asked for the app you're in)
+        assert_eq!(sent("setOutputDevice").map(|x| x["params"].clone()), Some(json!({ "outputDevice": { "id": "od-1", "outputs": [{ "id": "o-1", "mixId": "mx-stream" }] } })), "{a:#?}");
+        assert_eq!(sent("setSubscription").map(|x| x["params"].clone()), Some(json!({ "focusedAppChanged": { "isEnabled": true } })), "{a:#?}");
+        assert!(a.iter().all(|x| x["jsonrpc"] == "2.0"), "{a:#?}");
         drop(p);
         stop("chatbot");
     }
@@ -1519,7 +1590,7 @@ mod tests {
         let code = std::fs::read_to_string(root.join("main.js")).unwrap()
             .replace("https://kick.com/api/v2/channels/", &format!("http://127.0.0.1:{wp}/channels/"))
             .replace("https://web.kick.com/api/v1/realtime/", &format!("http://127.0.0.1:{wp}/realtime/"))
-            .replace("https://api.kick.com/public/v1/", &format!("http://127.0.0.1:{wp}/v1/"))
+            .replace("https://api.kick.com/public/", &format!("http://127.0.0.1:{wp}/"))
             .replace("https://api.twitch.tv/helix/", &format!("http://127.0.0.1:{wp}/helix/"));
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());

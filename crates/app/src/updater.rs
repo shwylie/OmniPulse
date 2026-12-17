@@ -52,6 +52,12 @@ async fn latest_from(url: &str) -> Result<Release, String> {
     release_of(&v).ok_or_else(|| "the release info isn't readable".to_string())
 }
 
+/// This version's release notes, as the stable channel has them (none if it's moved on since, or isn't there)
+pub async fn notes_now() -> Option<String> {
+    let r = latest_from(&stable_latest()).await.ok()?;
+    (r.version == VERSION && !r.notes.trim().is_empty()).then_some(r.notes)
+}
+
 /// The latest release on your channel, if it's newer than this one: stable's, or with Beta Updates on, the
 /// newer of stable's and beta's (either one answering is enough)
 pub async fn check(beta: bool) -> Result<Option<Release>, String> {

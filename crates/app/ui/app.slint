@@ -1873,6 +1873,7 @@ component FlowCard inherits Rectangle {
     callback up();
     callback down();
     callback remove();
+    callback copy();
     border-radius: 12px;
     background: Theme.panel;
     border-width: 1px;
@@ -1892,6 +1893,7 @@ component FlowCard inherits Rectangle {
             } }
             VerticalLayout { alignment: center; GroupedPicker { entries: root.menu; label: root.label; picked(k) => { root.type-picked(k); } query(t) => { root.menu-query(t); } } }
             Rectangle { horizontal-stretch: 1; }
+            if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Copy This Step, to Paste in Any Action"; d: Icons.copy; size: 30px; clicked => { root.copy(); } } }
             if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Move Up"; d: "M7 14l5-5 5 5z"; size: 30px; opacity: root.first ? 0.35 : 1; clicked => { if (!root.first) { root.up(); } } } }
             if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Move Down"; d: "M7 10l5 5 5-5z"; size: 30px; opacity: root.last ? 0.35 : 1; clicked => { if (!root.last) { root.down(); } } } }
             if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Take This Step Out"; d: Icons.close; size: 30px; clicked => { root.remove(); } } }
@@ -7838,7 +7840,12 @@ component BotPage inherits Rectangle {
                     Rectangle { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
                 }
                 // what it's been doing: a section like the others, each line who, what they typed, and what it did
-                Text { text: "Recent Activity"; color: Theme.muted; font-size: 12px; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout { alignment: center; Text { text: "Recent Activity"; color: Theme.muted; font-size: 12px; font-weight: 700; } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Pill { label: "See All"; tip: "Action History: every run, with what started it and what went wrong"; clicked => { root.act("sheet:history"); } }
+                }
                 Rectangle {
                     border-radius: 14px;
                     background: Theme.panel;
@@ -8697,6 +8704,10 @@ export component AppWindow inherits Window {
     callback flow-field(int, int, string);
     callback flow-step-add(int);
     callback flow-step-move(int, int);
+    // (a step copied, with the steps of its If, Repeat or Pick; pasted at the end of the action that's open)
+    callback flow-step-copy(int);
+    callback flow-step-paste();
+    in property <int> flow-steps-copied;
     // Settings in a look of its own (App & Look aside: it previews the pages' look as it's changed)
     property <bool> settings-look: (root.page == "settings" || root.pf-open) && root.set-cat != "App & Look";
     property <color> settings-panel: Theme.panel.mix(Theme.bg, 0.45);
@@ -8973,6 +8984,10 @@ export component AppWindow inherits Window {
     // Updates: what's known (this version, or a newer one), and its button ("Check" or "Update")
     in property <string> update-note: "Checks for a newer version a little after it starts.";
     in property <string> update-label: "Check";
+    // (Settings > About: started with Windows, updates got ready by themselves, What's New after one)
+    in-out property <bool> start-with-windows;
+    in-out property <bool> updates-ahead: true;
+    in-out property <bool> whats-new-on: true;
     callback update-act();
     callback backup-make();
     callback backup-restore();
@@ -10527,7 +10542,20 @@ export component AppWindow inherits Window {
                                             HiTitle { text: "Updates"; }
                                             Text { text: root.update-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                         }
-                                        VerticalLayout { alignment: center; Pill { label: root.update-label; on: root.update-label == "Update"; clicked => { root.update-act(); } } }
+                                        VerticalLayout { alignment: center; Pill { label: root.update-label; on: root.update-label != "Check" && root.update-label != "..."; clicked => { root.update-act(); } } }
+                                    }
+                                }
+                                Card {
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 10px;
+                                        GroupSwitch { name: "Get Updates Ready by Themselves"; note: "A new version downloads in the background while you use OmniPulse. Then click Restart and Update when it suits you. Nothing installs until you do."; checked <=> root.updates-ahead; toggled(v) => { root.app-pref("updatesAhead", v); } }
+                                        GroupLine { }
+                                        GroupSwitch { name: "Show What's New After an Update"; note: "The first time OmniPulse opens after an update, it shows what changed."; checked <=> root.whats-new-on; toggled(v) => { root.app-pref("whatsNew", v); } }
+                                        GroupLine { }
+                                        GroupSwitch { name: "Start With Windows"; note: "OmniPulse opens minimized when you sign in to Windows. With Minimize to Tray on, it waits in the tray."; checked <=> root.start-with-windows; toggled(v) => { root.app-pref("startWithWindows", v); } }
                                     }
                                 }
                                 // (Beta Updates: built, but not offered for now; the app sets beta-offered when it is)
@@ -12429,7 +12457,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         CenterToggle { checked: root.flow-on; toggled => { root.flow-on-toggled(self.checked); } }
-                                        VerticalLayout { alignment: center; Pill { label: "One at a Time"; on: root.flow-queued; tip: "Runs one at a time. Each run waits until the one before it is done, like Streamer.bot's queues, so alerts never overlap."; clicked => { root.flow-act("queued"); } } }
+                                        VerticalLayout { alignment: center; Pill { label: "One at a Time"; on: root.flow-queued; tip: "Runs one at a time. Each run waits until the one before it in its group is done, so alerts never overlap. Pause a group's queue, or let runs out one by one, with the One at a Time steps."; clicked => { root.flow-act("queued"); } } }
                                         VerticalLayout { alignment: center; Pill { label: "Run Now"; tip: "Run the steps now, as if it had been started"; clicked => { root.flow-act("run"); } } }
                                         VerticalLayout { alignment: center; Pill { label: "Copy"; tip: "Another action like this one"; clicked => { root.flow-act("copy"); } } }
                                         VerticalLayout { alignment: center; Pill { label: "Delete"; clicked => { root.flow-act("delete"); } } }
@@ -12527,13 +12555,16 @@ export component AppWindow inherits Window {
                                             up => { root.flow-step-move(i, -1); }
                                             down => { root.flow-step-move(i, 1); }
                                             remove => { root.flow-step-move(i, 0); }
+                                            copy => { root.flow-step-copy(i); }
                                         }
                                         }
                                     }
                                     FlowLink { }
                                     HorizontalLayout {
                                         alignment: start;
+                                        spacing: 10px;
                                         GroupedPicker { entries: root.flow-step-menu; label: ""; placeholder: "+ Add a Step"; picked(k) => { root.flow-step-add(k); } query(t) => { root.flow-menu-query(false, t); } }
+                                        if root.flow-steps-copied > 0: VerticalLayout { alignment: center; Pill { label: root.flow-steps-copied == 1 ? "Paste the Copied Step" : "Paste the " + root.flow-steps-copied + " Copied Steps"; d: Icons.copy; clicked => { root.flow-step-paste(); } } }
                                     }
                                     FlowLink { }
                                     HorizontalLayout {
