@@ -224,6 +224,8 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], t
     for id in ids {
         for q in &qs {
             // (`skip`: ones tried already that wouldn't play)
+            // (a source that sent another song for it is passed over for this song altogether: "<source>:*")
+            if skip.iter().any(|k| k.strip_suffix(":*") == Some(id.as_str())) { break; }
             let found: Vec<Track> = search(id, t, q, locals).await.into_iter().filter(|c| !skip.contains(&c.key)).collect();
             let firm: Vec<Track> = found.iter().filter(|c| strong(t, c)).cloned().collect();
             if let Some(c) = best(t, firm) {

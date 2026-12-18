@@ -2714,6 +2714,19 @@ fn stand_in_fits(t: &Track, alt: &Track, s: Box<dyn omnipulse_audio::source::Sou
         omnipulse_core::diag::note(&format!("Play From: {} sent only a preview of \"{}\" ({} s): passed over", alt.plat(), t.title, d / 1000));
         return Err("it sent only a preview".into());
     }
+    // (its own tags, when it has them: another song's title by another artist isn't it ("If I Leave" by Mitski
+    // for "9 to 5", as long as it give or take); a remix or a cover keeps its title, a re-release its artist)
+    if let Some((title, artist)) = s.tags() {
+        let norm = |x: &str| x.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+        let (ft, st, at) = (norm(&title), norm(&t.title), norm(&alt.title));
+        let title_fits = ft.is_empty() || ft.contains(&st) || st.contains(&ft) || ft.contains(&at) || at.contains(&ft);
+        let first = |a: &str| a.split([',', '&']).next().unwrap_or("").trim().to_string();
+        let artist_fits = artist.trim().is_empty() || versions::name_fits(&first(&t.artist), &artist) || versions::name_fits(&first(&alt.artist), &artist) || norm(&artist).contains(&norm(&first(&t.artist)));
+        if !title_fits && !artist_fits {
+            omnipulse_core::diag::note(&format!("Play From: {} sent another song for \"{}\" (its file says \"{title}\" by {artist}): passed over", alt.plat(), t.title));
+            return Err("it sent another song".into());
+        }
+    }
     // (its length against what the source said it was, and against the song's own: off by more than
     // 15 seconds or 12% of both, it's another song)
     let off = |w: u64| w > 0 && d.abs_diff(w) > 15_000u64.max(w * 12 / 100);
@@ -4143,6 +4156,8 @@ fn start(shared: &Shared) {
         let (src, version) = match src {
             Err(e) if fresh => {
                 let mut failed: Vec<String> = played_as.iter().map(|a| a.key.clone()).collect();
+                // (the stand-in sent another song: its source isn't asked again for this one)
+                if e == "it sent another song" { if let Some(a) = &played_as { failed.push(format!("{}:*", playfrom::source_of(a))); } }
                 // (a stand-in that failed: the song's own way wasn't tried, so its own source is asked too)
                 let own_tried = played_as.is_none();
                 let mut got = None;
@@ -4150,7 +4165,12 @@ fn start(shared: &Shared) {
                     let Some(alt) = playfrom::find_anywhere(&t, &pf_prefs, &locals, &failed, own_tried).await else { break };
                     match player::open_source(&alt, h.clone()).await.and_then(|s| stand_in_fits(&t, &alt, s)) {
                         Ok(s) => { got = Some(s); break; }
-                        Err(e2) => { omnipulse_core::diag::note(&format!("Play From: {} couldn't play \"{}\" either: {e2}", alt.plat(), t.title)); failed.push(alt.key.clone()); }
+                        Err(e2) => {
+                            omnipulse_core::diag::note(&format!("Play From: {} couldn't play \"{}\" either: {e2}", alt.plat(), t.title));
+                            failed.push(alt.key.clone());
+                            // (another song sent for it: that source isn't asked for this one again)
+                            if e2 == "it sent another song" { failed.push(format!("{}:*", playfrom::source_of(&alt))); }
+                        }
                     }
                 }
                 match got {
@@ -4990,7 +5010,8 @@ fn mix_tick(shared: &Shared, pos: u64, dur: u64) {
                 None => (Err("no version on YouTube Music".to_string()), None),
             }
         } else {
-            (player::open_source(&play, h).await, None)
+            // (an addon's file checked first, as when it plays on its own: another song's isn't blended in)
+            (player::open_source(&play, h).await.and_then(|s| stand_in_fits(&next, &play, s)), None)
         };
         let tempo = omnipulse_audio::Tempo::new(plan.rate);
         let ready = tokio::task::spawn_blocking({
@@ -21024,5 +21045,41 @@ mod signin_tests {
     fn twitchs_sign_in_is_done_only_on_its_front_page() {
         for done in ["https://www.twitch.tv/", "https://www.twitch.tv", "https://www.twitch.tv/?no-reload=true", "https://www.twitch.tv/#x"] { assert!(super::twitch_front(done), "{done}"); }
         for not in ["https://www.twitch.tv/login", "https://www.twitch.tv/login?x=1", "https://www.twitch.tv/somechannel", "https://passport.twitch.tv/", "https://www.twitch.tv.example.com/", "https://kick.com/", "about:blank", ""] { assert!(!super::twitch_front(not), "{not}"); }
+    }
+}
+
+#[cfg(test)]
+mod stand_in_tests {
+    use super::*;
+
+    /// A made-up file: its length and its own tags
+    struct Fake(u64, Option<(String, String)>);
+    impl omnipulse_audio::source::Source for Fake {
+        fn rate(&self) -> u32 { 44100 }
+        fn duration_ms(&self) -> Option<u64> { Some(self.0) }
+        fn read(&mut self, _: &mut Vec<f32>) -> Result<bool, String> { Ok(false) }
+        fn seek(&mut self, ms: u64) -> Result<u64, String> { Ok(ms) }
+        fn tags(&self) -> Option<(String, String)> { self.1.clone() }
+    }
+    fn fits(file_ms: u64, tags: Option<(&str, &str)>) -> bool {
+        let song = Track { title: "9 to 5".into(), artist: "Dolly Parton".into(), ms: 162_000, ..Default::default() };
+        let alt = Track::plugin("addon-test", &serde_json::json!({ "id": "992937", "title": "9 to 5", "artist": "Dolly Parton", "duration_ms": 165_000 })).unwrap();
+        stand_in_fits(&song, &alt, Box::new(Fake(file_ms, tags.map(|(a, b)| (a.to_string(), b.to_string()))))).is_ok()
+    }
+
+    /// An addon's file that isn't the song is passed over: another song by its own tags, even as long as it
+    /// near enough ("If I Leave" for "9 to 5"), one far longer, or a preview; the song itself, a remaster or a
+    /// cover of it, or a file with no tags, plays
+    #[test]
+    fn an_addons_wrong_file_is_turned_down() {
+        assert!(!fits(180_000, Some(("If I Leave", "Mitski"))));
+        assert!(!fits(259_000, Some(("Photograph", "Nickelback"))));
+        assert!(!fits(259_000, None));
+        assert!(!fits(30_000, None));
+        assert!(fits(163_000, Some(("9 to 5", "Dolly Parton"))));
+        assert!(fits(165_000, Some(("9 To 5 - 2009 Remaster", "Dolly Parton"))));
+        assert!(fits(170_000, Some(("9 to 5", "Some Cover Band"))));
+        assert!(fits(162_000, Some(("Nine to Five", "Dolly Parton"))));
+        assert!(fits(165_000, None));
     }
 }

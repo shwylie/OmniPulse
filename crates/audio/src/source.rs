@@ -27,6 +27,10 @@ pub trait Source: Send {
     fn position_ms(&self) -> Option<u64> {
         None
     }
+    /// Its own title and artist, as tagged in the file (empty when it has none)
+    fn tags(&self) -> Option<(String, String)> {
+        None
+    }
 }
 
 pub struct Decoded {
@@ -35,6 +39,8 @@ pub struct Decoded {
     track: u32,
     rate: u32,
     duration_ms: Option<u64>,
+    /// its title and artist, as its tags say
+    tags: Option<(String, String)>,
     buf: Option<SampleBuffer<f32>>,
     /// sound already decoded, handed out first (what's left after skipping into a block)
     carry: Vec<f32>,
@@ -54,10 +60,24 @@ impl Decoded {
         if !ext.is_empty() {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe()
+        let mut probed = symphonia::default::get_probe()
             .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
             .map_err(|e| format!("Not a format this can play: {e}"))?;
-        let format = probed.format;
+        // (its title and artist: from tags ahead of it (ID3), or its own (a FLAC's))
+        let mut tags = (String::new(), String::new());
+        let mut take = |rev: &symphonia::core::meta::MetadataRevision| {
+            for t in rev.tags() {
+                match t.std_key {
+                    Some(symphonia::core::meta::StandardTagKey::TrackTitle) if tags.0.is_empty() => tags.0 = t.value.to_string(),
+                    Some(symphonia::core::meta::StandardTagKey::Artist) if tags.1.is_empty() => tags.1 = t.value.to_string(),
+                    _ => {}
+                }
+            }
+        };
+        if let Some(m) = probed.metadata.get() { if let Some(r) = m.current() { take(r); } }
+        let mut format = probed.format;
+        if let Some(r) = format.metadata().current() { take(r); }
+        let tags = (!tags.0.is_empty() || !tags.1.is_empty()).then_some(tags);
         let (track_id, params) = format
             .tracks()
             .iter()
@@ -76,7 +96,7 @@ impl Decoded {
         let decoder = symphonia::default::get_codecs()
             .make(&params, &DecoderOptions::default())
             .map_err(|e| format!("Can't decode it: {e}"))?;
-        Ok(Self { format, decoder, track: track_id, rate, duration_ms, buf: None, carry: Vec::new() })
+        Ok(Self { format, decoder, track: track_id, rate, duration_ms, tags, buf: None, carry: Vec::new() })
     }
 }
 
@@ -94,6 +114,10 @@ impl Source for Decoded {
 
     fn duration_ms(&self) -> Option<u64> {
         self.duration_ms
+    }
+
+    fn tags(&self) -> Option<(String, String)> {
+        self.tags.clone()
     }
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<bool, String> {

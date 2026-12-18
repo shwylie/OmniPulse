@@ -324,6 +324,16 @@ pub fn open_url_refreshing(url: &str, ext: &str, refresh: Refresh) -> Result<cra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real address's length, as the player sees it (OMNIPULSE_LEN_URL=<address>, OMNIPULSE_LEN_EXT=flac)
+    #[test]
+    #[ignore]
+    fn a_real_address_length() {
+        let Ok(url) = std::env::var("OMNIPULSE_LEN_URL") else { return };
+        let ext = std::env::var("OMNIPULSE_LEN_EXT").unwrap_or_else(|_| "mp3".into());
+        let d = open_url(&url, &ext).unwrap();
+        println!("length: {:?}, tags: {:?}", crate::Source::duration_ms(&d), crate::Source::tags(&d));
+    }
     use std::io::{BufRead, BufReader, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
