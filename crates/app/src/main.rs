@@ -2703,6 +2703,27 @@ thread_local! {
 const PREVIEW_MS: u64 = 8000;
 
 /// A preview of the start (0) or the end (1) as written: the track played from there, for a few seconds
+/// A plugin's song checked by its own sound before it plays: as long as the song (an addon's sent a 30-second
+/// preview for a full song, and "Photograph" for "9 to 5", its file 4:19 against the song's 2:42). Its length
+/// from the file itself; one that doesn't fit is turned down, and the next source that has the song is asked
+fn stand_in_fits(t: &Track, alt: &Track, s: Box<dyn omnipulse_audio::source::Source>) -> Result<Box<dyn omnipulse_audio::source::Source>, String> {
+    if !matches!(alt.src, track::Src::Plugin(..)) { return Ok(s); }
+    let Some(d) = s.duration_ms().filter(|d| *d > 0) else { return Ok(s) };
+    let want = if t.ms > 0 { t.ms } else { alt.ms };
+    if want > 60_000 && d < 35_000 {
+        omnipulse_core::diag::note(&format!("Play From: {} sent only a preview of \"{}\" ({} s): passed over", alt.plat(), t.title, d / 1000));
+        return Err("it sent only a preview".into());
+    }
+    // (its length against what the source said it was, and against the song's own: off by more than
+    // 15 seconds or 12% of both, it's another song)
+    let off = |w: u64| w > 0 && d.abs_diff(w) > 15_000u64.max(w * 12 / 100);
+    if off(alt.ms) && off(t.ms) {
+        omnipulse_core::diag::note(&format!("Play From: {} sent another song for \"{}\" ({} s, the song is {} s): passed over", alt.plat(), t.title, d / 1000, want / 1000));
+        return Err("it sent another song".into());
+    }
+    Ok(s)
+}
+
 fn tp_preview(shared: &Shared, which: i32) {
     let Some(t) = TP_TRACK.with(|x| x.borrow().clone()) else { return };
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
@@ -4094,7 +4115,7 @@ fn start(shared: &Shared) {
         let (src, version) = if let Some((_, v)) = mixed {
             (Ok(None), v)
         } else if let Some(alt) = &played_as {
-            (player::open_source(alt, h.clone()).await.map(Some), None)
+            (player::open_source(alt, h.clone()).await.and_then(|s| stand_in_fits(&t, alt, s)).map(Some), None)
         } else if t.go_plus {
             full_elsewhere(&t, h.clone()).await
         } else if mb {
@@ -4127,7 +4148,7 @@ fn start(shared: &Shared) {
                 let mut got = None;
                 for _ in 0..3 {
                     let Some(alt) = playfrom::find_anywhere(&t, &pf_prefs, &locals, &failed, own_tried).await else { break };
-                    match player::open_source(&alt, h.clone()).await {
+                    match player::open_source(&alt, h.clone()).await.and_then(|s| stand_in_fits(&t, &alt, s)) {
                         Ok(s) => { got = Some(s); break; }
                         Err(e2) => { omnipulse_core::diag::note(&format!("Play From: {} couldn't play \"{}\" either: {e2}", alt.plat(), t.title)); failed.push(alt.key.clone()); }
                     }
@@ -8101,6 +8122,15 @@ fn push_out(shared: &Shared, presence: bool) {
         let by = a.queue.qi.and_then(|i| a.queue.items.get(i)).map(|q| q.by.as_str()).unwrap_or("");
         integrations::widget_update(prefs, t, by, pos, dur, playing, (&a.accent.0, &a.accent.1), &a.lyrics);
     }
+    // (the Music Dock in OBS: always kept, it's only read when the dock's open)
+    {
+        let ui = a.ui.upgrade();
+        let (vol, liked, can_like) = ui.as_ref().map_or((80.0, false, false), |u| (u.get_volume(), u.get_now_liked(), u.get_can_like()));
+        omnipulse_core::docks::music_set(match t {
+            Some(t) => serde_json::json!({ "title": t.title, "artist": t.artist, "artwork": integrations::big_art(t), "playing": playing, "position_ms": pos, "duration_ms": dur, "volume": vol, "liked": liked, "can_like": can_like }),
+            None => serde_json::json!({ "playing": false, "volume": vol }),
+        });
+    }
     if presence {
         let join = listen_url(shared, &a, playing);
         integrations::presence(&a.rt, prefs, t, pos, playing, join);
@@ -8165,6 +8195,31 @@ fn view_full(view: &wry::WebView) -> bool {
     use wry::WebViewExtWindows;
     let mut b = windows::core::BOOL(0);
     unsafe { view.webview().ContainsFullScreenElement(&mut b).is_ok() && b.as_bool() }
+}
+
+/// The Music Dock's buttons (OBS): play or pause, next, previous, like, shuffle what's next, and the volume
+fn music_dock(shared: &Shared, what: &str, value: &serde_json::Value) {
+    match what {
+        "toggle" => toggle(shared),
+        "next" => skip_press(shared, 1),
+        "previous" => skip_press(shared, -1),
+        "like" => like_toggle(shared),
+        // (what's next shuffled once, as the taskbar's button; shuffle itself left as it is)
+        "shuffle" => {
+            let mut a = shared.borrow_mut();
+            let lp = shuffle_basis(&a);
+            let sp = spacing(&a);
+            a.queue.shuffle_rest(&lp, sp);
+            paint_queue(&mut a);
+        }
+        "volume" => {
+            let v = value.as_f64().unwrap_or(80.0).clamp(0.0, 100.0) as f32;
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_volume(v); ui.invoke_volume_changed(v / 100.0); }
+        }
+        _ => return,
+    }
+    let s = shared.clone();
+    slint::Timer::single_shot(std::time::Duration::from_millis(200), move || push_out(&s, false));
 }
 
 /// A Stream Deck button (through core's remote server); answers with the state once it's settled
@@ -9904,7 +9959,7 @@ fn bot_act(shared: &Shared, act: &str) {
     // (a dock, as it'll be in OBS: the real one, in a window of its own, the size of a dock)
     if let Some(path) = act.strip_prefix("dockprev:") {
         let port = shared.borrow().web.prefs["widgetPort"].as_u64().unwrap_or(7878);
-        let title = match path { "/dock/chat" => "Chat Dock", "/dock/activity" => "Activity Feed", "/dock/mod" => "Moderation Dock", "/dock/info" => "Stream Info", "/dock/stats" => "Session Stats", "/dock/combined" => "Combined Dock 1", "/dock/combined2" => "Combined Dock 2", _ => "Viewer List" };
+        let title = match path { "/dock/chat" => "Chat Dock", "/dock/activity" => "Activity Feed", "/dock/mod" => "Moderation Dock", "/dock/info" => "Stream Info", "/dock/stats" => "Session Stats", "/dock/combined" => "Combined Dock 1", "/dock/combined2" => "Combined Dock 2", "/dock/music" => "Music Dock", _ => "Viewer List" };
         if path.starts_with("/dock/") { if let Err(e) = web_preview(&format!("dock{}", path.replace('/', "-")), &format!("{title} Preview"), &format!("http://127.0.0.1:{port}{path}"), 440, 720) { say(&e); } }
         return;
     }
@@ -10510,7 +10565,7 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
         let now = if kind == "togglecfg" { serde_json::json!(set_row_on(&shared.borrow().web.prefs, &key, false)) } else { vals.get(&key).cloned().unwrap_or_default() };
         let labels = || -> Vec<slint::SharedString> { f["labels"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(slint::SharedString::from)).collect() };
         let options: Vec<slint::SharedString> = match kind.as_str() {
-            "row" | "select" | "designpick" | "themepick" | "alertpick" | "stepper" | "wave" | "tabs" => labels(),
+            "row" | "hit" | "select" | "designpick" | "themepick" | "alertpick" | "stepper" | "wave" | "tabs" => labels(),
             "range" | "rangenum" => vec![f["min"].to_string().into(), f["max"].to_string().into(), f["step"].to_string().into(), f["unit"].as_str().unwrap_or("").into()],
             "togglecfg" => vec!["Configure".into()],
             // (colours picked by eye: the automatic one, the ready-made pairs, your own)
@@ -10715,6 +10770,26 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             let rest = key.strip_prefix("out:").unwrap_or("");
             return panel_press(shared, &format!("{}:{rest}", if v == "btn:del" { "outDel" } else { "outEdit" }));
         }
+        // (a sound's waveform: its edges dragged, "trim:<start>:<end>" (shares of it left out at each end), or
+        // "play": the sound heard as it's trimmed now)
+        "wave" => {
+            let ms = f["ms"].as_f64().unwrap_or(0.0);
+            if v == "play" {
+                let kind = f["kind"].as_str().unwrap_or("").to_string();
+                let mut e = serde_json::json!({});
+                for k in ["tstart", "tend"] { if let Some(x) = vals.get(&format!("e.{k}")) { e[k] = x.clone(); } }
+                alert_play(shared, &kind, e);
+                return;
+            }
+            let Some((a, b)) = v.strip_prefix("trim:").and_then(|r| r.split_once(':')) else { return };
+            let (Ok(a), Ok(b)) = (a.parse::<f64>(), b.parse::<f64>()) else { return };
+            let (a, b) = (a.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+            // (at least a tenth of a second left between them)
+            if ms <= 0.0 || (1.0 - a - b) * ms < 100.0 { return pf_paint(shared); }
+            vals.insert("e.tstart".into(), serde_json::json!((a * ms).round()));
+            vals.insert("e.tend".into(), serde_json::json!((b * ms).round()));
+            true
+        }
         // (the alerts as tiles, and an alert's canvas: "act:<what>" pressed, "on:<alert>=true" switched,
         // "set:<key>=<text>" typed on the canvas)
         "alerttiles" | "alertcanvas" => {
@@ -10726,6 +10801,13 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             if let Some((k, x)) = v.strip_prefix("on:").and_then(|r| r.split_once('=')) { vals.insert(format!("on:{k}"), serde_json::json!(x == "true")); true }
             else if let Some((k, x)) = v.strip_prefix("set:").and_then(|r| r.split_once('=')) { vals.insert(k.to_string(), serde_json::json!(x)); true }
             else { return }
+        }
+        // (a found thing's row, a MyInstants sound's: only its buttons)
+        "hit" => {
+            let Some(n) = v.strip_prefix("btn:").and_then(|n| n.parse::<usize>().ok()) else { return };
+            PF_EDIT.with(|e| *e.borrow_mut() = Some((format!("panel:{name}"), vals.clone())));
+            if let Some(act) = f["actions"][n].as_str() { panel_press(shared, act); }
+            return;
         }
         // a row of a list (the alerts'): its switch, or one of its buttons
         "row" => {
@@ -10867,6 +10949,8 @@ fn panel_press(shared: &Shared, key: &str) {
         return;
     }
     if key == "alSlImport" { return sl_import_ask(shared); }
+    // (MyInstants: a search, a sound listened to, or one used for the alert)
+    if key.starts_with("alMiFind:") || key.starts_with("miHear:") || key.starts_with("miUse:") { return myinstants_press(shared, key); }
     // (Bumper Rally: a race started, or its boost window opened, now; on stream and in the preview)
     if key == "rallyGo" || key == "rallyBoost" || key == "rallyStop" {
         omnipulse_core::widget::rally_poke(match key { "rallyGo" => "go", "rallyBoost" => "boost", _ => "stop" });
@@ -16474,23 +16558,111 @@ fn safe_skip(shared: &Shared) -> bool {
 // ---------- musical alerts (as js/alertmedia.js): the widget says it's showing one ----------
 // The music pauses, the alert's sound plays here (after its delay, at its measured level and the
 // alerts' volume), and the music fades back in once it's done.
+/// MyInstants in an alert's editor: "alMiFind:<alert>" searches for what's typed, "miHear:<n>" plays a found
+/// sound once, "miUse:<alert>:<n>" makes it the alert's sound (measured, as one added from a file is)
+fn myinstants_press(shared: &Shared, key: &str) {
+    let vals = PF_EDIT.with(|e| e.borrow().as_ref().map(|x| x.1.clone())).unwrap_or_default();
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
+    if key.starts_with("alMiFind:") {
+        let q = vals.get("mi.q").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if q.is_empty() { return say("Type what you're looking for first, like airhorn."); }
+        say("Searching MyInstants...");
+        rt.spawn(async move {
+            let got = omnipulse_core::myinstants::search(&q, 12).await;
+            let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|s| {
+                let Some(sh) = s.borrow().clone() else { return };
+                match got {
+                    Ok(hits) => {
+                        ui.set_status(if hits.is_empty() { "Nothing found.".into() } else { format!("Found {}. Click Listen to hear one.", hits.len()).into() });
+                        PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { v.insert("mi.hits".into(), serde_json::json!(hits)); });
+                        pf_paint(&sh);
+                    }
+                    Err(e) => ui.set_status(format!("Couldn't search MyInstants: {e}.").into()),
+                }
+            }));
+        });
+        return;
+    }
+    let mut parts = key.split(':').skip(1);
+    let (kind, n) = if key.starts_with("miUse:") { (parts.next().unwrap_or("").to_string(), parts.next()) } else { (String::new(), parts.next()) };
+    let Some(hit) = n.and_then(|n| n.parse::<usize>().ok()).and_then(|n| vals.get("mi.hits").and_then(|h| h.get(n)).cloned()) else { return };
+    let url = hit["url"].as_str().unwrap_or("").to_string();
+    let name = hit["name"].as_str().unwrap_or("it").to_string();
+    say(if kind.is_empty() { "Getting it to play..." } else { "Getting it..." });
+    rt.spawn(async move {
+        let got = omnipulse_core::myinstants::fetch(&url).await;
+        let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|s| {
+            let Some(sh) = s.borrow().clone() else { return };
+            let path = match got { Ok(p) => p, Err(e) => { ui.set_status(format!("Couldn't get it: {e}.").into()); return; } };
+            if kind.is_empty() { ui.set_status(format!("Playing {name}.").into()); return sound_play_once(&sh, &path, 0, 0, 0.0); }
+            let note = alert_sound_take(&sh, &kind, &path);
+            ui.set_status(note.into());
+            // (its own sound now: the page drawn again, its waveform at the top)
+            PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { v.remove("mi.hits"); });
+            pf_paint(&sh);
+        }));
+    });
+}
+
+/// A sound file made an alert's sound: copied in, and measured so it plays about as loud as the others; what
+/// to say about it
+fn alert_sound_take(shared: &Shared, kind: &str, path: &std::path::Path) -> String {
+    match omnipulse_core::widget::alert_media_set(kind, "sound", &path.display().to_string()) {
+        Ok(file) => {
+            let mut all = shared.borrow().web.prefs["alertSounds"].as_object().cloned().unwrap_or_default();
+            all.insert(kind.to_string(), serde_json::json!({ "name": file, "at": now_ms() }));
+            pref_put(shared, "alertSounds", serde_json::Value::Object(all));
+            let note = match omnipulse_core::loudness::alert_levels(kind) {
+                Ok(mut m) => {
+                    let mut lv = shared.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
+                    m["adj"] = serde_json::json!(0);
+                    lv.insert(kind.to_string(), m);
+                    pref_put(shared, "alertLevels", serde_json::Value::Object(lv));
+                    format!("{file} plays with this alert.")
+                }
+                Err(e) => format!("{file} plays with this alert, but couldn't be measured: {e}"),
+            };
+            push_out(shared, true);
+            note
+        }
+        Err(e) => e,
+    }
+}
+
 fn alert_sound_file(kind: &str) -> Option<std::path::PathBuf> {
     let dir = omnipulse_core::data_dir().ok()?.join("alert-sounds");
     std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(kind))
 }
 
 fn alert_shown(shared: &Shared, kind: &str) {
-    let (e, vol, gain, engine, music_vol) = {
+    let e = shared.borrow().web.prefs["alertEdit"][kind].clone();
+    if e["music"].as_bool() != Some(true) { return; }
+    alert_play(shared, kind, e);
+}
+
+/// An alert's sound played here, trimmed as `e` says, the music paused for it and faded back in after (a
+/// musical alert's, as it shows; or tried in its editor, Play the Sound)
+fn alert_play(shared: &Shared, kind: &str, e: serde_json::Value) {
+    let gain = { let a = shared.borrow(); let lv = &a.web.prefs["alertLevels"][kind]; lv["auto"].as_f64().unwrap_or(0.0) + lv["adj"].as_f64().unwrap_or(0.0) };
+    let Some(path) = alert_sound_file(kind) else { return };
+    play_sound_file(shared, &path, e, gain);
+}
+
+/// A sound played once here, from its start (a MyInstants sound listened to before it's used)
+fn sound_play_once(shared: &Shared, path: &std::path::Path, tstart: u64, tend: u64, gain: f64) {
+    play_sound_file(shared, path, serde_json::json!({ "tstart": tstart, "tend": tend }), gain);
+}
+
+/// A sound file played at the alerts' volume (and `gain` dB), trimmed and delayed as `e` says, the music paused
+/// for it and faded back in after
+fn play_sound_file(shared: &Shared, path: &std::path::Path, e: serde_json::Value, gain: f64) {
+    let (vol, engine, music_vol) = {
         let a = shared.borrow();
-        let e = a.web.prefs["alertEdit"][kind].clone();
-        let lv = &a.web.prefs["alertLevels"][kind];
-        let gain = lv["auto"].as_f64().unwrap_or(0.0) + lv["adj"].as_f64().unwrap_or(0.0);
         let vol = a.web.prefs["alertVol"].as_f64().unwrap_or(0.8);
         let music_vol = a.ui.upgrade().map_or(0.8, |ui| ui.get_volume() / 100.0);
-        (e, vol, gain, a.engine.clone(), music_vol)
+        (vol, a.engine.clone(), music_vol)
     };
-    if e["music"].as_bool() != Some(true) { return; }
-    let Some(path) = alert_sound_file(kind) else { return };
     let Ok(mut src) = omnipulse_audio::Decoded::open_file(&path) else { return };
     // (trimmed: from Trim Start, over Trim End before its end)
     let ms = |v: &serde_json::Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())).map(|x| x.max(0.0).round() as u64).unwrap_or(0);
@@ -16986,6 +17158,8 @@ fn outside_start(shared: &Shared) {
     omnipulse_core::docks::set_dock_handler(std::sync::Arc::new(|cmd: serde_json::Value| {
         let _ = slint::invoke_from_event_loop(move || SHARED.with(|s| {
             let Some(sh) = s.borrow().clone() else { return };
+            // (the Music Dock's buttons: the player's own, no chatbot needed)
+            if cmd["do"] == "music" { music_dock(&sh, cmd["what"].as_str().unwrap_or(""), &cmd["value"]); return; }
             if cmd["do"] == "settings" {
                 let all = docksets::from_page(&sh.borrow().web.prefs, cmd["page"].as_str().unwrap_or(""), &cmd["opt"]);
                 omnipulse_core::docks::page_settings_set(all.clone());
@@ -19490,6 +19664,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 v.push((t + 1, "end"));
                 v
             }
+            // (an alert's editor: its sound's waveform at the top, and MyInstants' results (made up))
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertedit") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (13, "mifake"), (15, "scroll:350"), (17, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("previews") { vec![(6, "size:1500:950"), (8, "openpanel:widget"), (12, "scroll:500"), (14, "openpanel:multichat"), (18, "end")] }
             // (the first-run setup, each step, in a narrow window and a wide one: run with APPDATA set to an empty folder)
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("firstrun") {
@@ -20471,6 +20647,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     println!("selftest: spotify: now \"{}\" at {} ms, paused {}, from its YouTube Music version {}", a.queue.current().map(|t| t.title.clone()).unwrap_or_default(), a.engine.position_ms(), a.engine.is_paused(), MIX_OUT_OK.with(|c| c.get()));
                 }
                 w if w.starts_with("openpanel:") => { ui.invoke_nav("settings".into()); panel_open(&s, &w[10..]); }
+                // (a page's button pressed, as if clicked: "ppress:alEdit:follow")
+                w if w.starts_with("ppress:") => { panel_press(&s, &w[7..]); pf_paint(&s); }
+                // (MyInstants' results as if searched, made up: the test never asks the real site)
+                "mifake" => {
+                    PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { v.insert("mi.q".into(), serde_json::json!("airhorn")); v.insert("mi.hits".into(), serde_json::json!([{ "name": "DJ Airhorn", "url": "" }, { "name": "Airhorn", "url": "" }, { "name": "Sad Trombone", "url": "" }])); });
+                    pf_paint(&s);
+                }
                 // a click where a pointer would (pressed and let go), in the window's own coordinates
                 w if w.starts_with("click:") => {
                     let xy: Vec<f32> = w[6..].split(',').filter_map(|x| x.trim().parse().ok()).collect();

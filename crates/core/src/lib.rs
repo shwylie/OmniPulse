@@ -5,6 +5,8 @@
 pub mod apple;
 #[cfg(feature = "desktop")]
 pub mod audius;
+#[cfg(feature = "desktop")]
+pub mod myinstants;
 pub mod diag;
 #[cfg(feature = "desktop")]
 pub mod docks;

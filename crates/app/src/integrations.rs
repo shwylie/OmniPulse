@@ -24,7 +24,7 @@ fn open_label(t: &Track) -> &'static str {
     }
 }
 
-fn big_art(t: &Track) -> String {
+pub fn big_art(t: &Track) -> String {
     t.art.replace("-t200x200", "-t500x500")
 }
 

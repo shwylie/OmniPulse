@@ -14,6 +14,7 @@ use std::{
 pub const CHAT_HTML: &str = include_str!("../widget/dock-chat.html");
 pub const ACTIVITY_HTML: &str = include_str!("../widget/dock-activity.html");
 pub const INFO_HTML: &str = include_str!("../widget/dock-info.html");
+pub const MUSIC_HTML: &str = include_str!("../widget/dock-music.html");
 /// The Combined Dock: the docks you pick, stacked and in tabs, at one address (two of them: /dock/combined, /dock/combined2)
 pub const COMBINED_HTML: &str = include_str!("../widget/dock-combined.html");
 /// This session's numbers: live or not, uptime, viewers, followers and subs, on each platform
@@ -38,6 +39,12 @@ static ON_DOCK: Mutex<Option<DockHandler>> = Mutex::new(None);
 pub fn set_dock_handler(f: DockHandler) {
     if let Ok(mut h) = ON_DOCK.lock() { *h = Some(f); }
 }
+
+/// The Music Dock's: what's playing, its place, your volume (0 to 100) and whether it's liked, as the app
+/// last said (it says so each time what's playing moves on, about every second)
+static MUSIC: Mutex<Option<Value>> = Mutex::new(None);
+pub fn music_set(v: Value) { if let Ok(mut m) = MUSIC.lock() { *m = Some(v); } }
+pub fn music_json() -> Value { MUSIC.lock().ok().and_then(|m| m.clone()).unwrap_or_else(|| json!({ "playing": false })) }
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -259,6 +266,10 @@ pub fn activity_push(mut v: Value) {
     with_activity(|list| {
         v["n"] = json!(ACTIVITY_N.fetch_add(1, Ordering::SeqCst) + 1);
         v["ts"] = json!(now_ms());
+        // (one that takes the place of others: an ad's warning the last warning's, the ad itself both)
+        if let Some(gone) = v["replaces"].as_array().map(|g| g.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).filter(|g| !g.is_empty()) {
+            list.retain(|x| !gone.iter().any(|g| x["type"].as_str() == Some(g.as_str())));
+        }
         list.push_back(v);
         while list.len() > ACTIVITY_KEPT { list.pop_front(); }
         activity_save(list);
@@ -372,7 +383,7 @@ pub fn dock_do(cmd: Value) -> Result<String, String> {
         "hlclear" => { hl_clear(); Ok(String::new()) }
         // (its settings changed on the page itself, its gear in OBS: kept by OmniPulse, as its own page's)
         "delete" | "timeout" | "ban" | "unban" | "say" | "rerun" | "settings" | "autoban" | "chatmode" | "shield" | "clearchat" | "lockdown" | "info" | "catsearch" | "setinfo" | "refund" | "stats"
-        | "raid" | "unraid" | "raidfind" | "shoutout" | "announce" | "marker" | "ad" | "rally" | "pinball" | "plunge" | "pancake" => {
+        | "raid" | "unraid" | "raidfind" | "shoutout" | "announce" | "marker" | "ad" | "rally" | "pinball" | "plunge" | "pancake" | "music" => {
             // (a self-test's game: shown in its log, never sent on to the chatbot and your real chat)
             if matches!(cmd["do"].as_str(), Some("rally" | "pinball" | "plunge" | "pancake")) && std::env::var_os("OMNIPULSE_SELFTEST").is_some() {
                 println!("selftest: dock do {} {} players {} share {}", cmd["do"].as_str().unwrap_or(""), cmd["ev"].as_str().unwrap_or(""), cmd["players"].as_array().map_or(0, |a| a.len()), cmd["share"]);

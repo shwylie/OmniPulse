@@ -4984,6 +4984,9 @@ function feed(ev, ctx) {
   if (lastAlert && Date.now() - lastAlert.at < 3000 && String(lastAlert.a.user || "").toLowerCase() === String(ctx.user || "").toLowerCase()) { alert = lastAlert.a; lastAlert = null; }
   const keep = { type: ev, platform: ctx.platform || "twitch", channel: String(ctx.channel || ""), user: ctx.user || "", userId: ctx.userId || "", amount: String(ctx.amount == null ? "" : ctx.amount), message: ctx.message || "", rawInput: ctx.rawInput || "", reward: ctx.reward || "", rewardId: ctx.rewardId || "", redemptionId: ctx.redemptionId || "", currency: ctx.currency || "", winner: ctx.winner || "", service: ctx.service || "", chatbot: true };
   if (alert) keep.alert = Object.assign({ feed: false }, alert);
+  // (an ad's warnings: one in the feed at a time, its minutes as its amount; gone when the ad starts)
+  if (ev === "adsoon") { keep.amount = String(ctx.minutes || ""); keep.replaces = ["adsoon"]; }
+  if (ev === "adbreak") keep.replaces = ["adsoon"];
   OmniPulse.app.dockActivity(keep).catch(() => {});
 }
 

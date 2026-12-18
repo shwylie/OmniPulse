@@ -204,6 +204,7 @@
     ["prediction", "Predictions", "⚖", "#8b91a1", "Stream", (e) => ["", "Prediction: " + (e.message || "started")]],
     ["predictionend", "Predictions Ending", "⚖", "#8b91a1", "Stream", (e) => ["", "Prediction ended" + (e.winner ? ": " + e.winner : "")]],
     ["adbreak", "Ad Breaks", "▶", "#8b91a1", "Stream", (e) => ["", "Ad break" + (amt(e) ? " (" + amt(e) + " s)" : "")]],
+    ["adsoon", "Ads Coming Up", "⏱", "#8b91a1", "Stream", (e) => ["", "Ad break in " + (amt(e) === "1" ? "1 minute" : (amt(e) || "a few") + " minutes")]],
     ["online", "Going Live", "●", "#ff4f4f", "Stream", () => ["", "You went live"]],
     ["offline", "Going Offline", "○", "#8b91a1", "Stream", () => ["", "You went offline"]],
     ["ban", "Bans", "⛔", "#ff5c6c", "Stream", (e) => [e.user, " was banned"]],
@@ -432,6 +433,13 @@
       if (j.last < last) { last = 0; items.length = 0; first = true; }
       const got = (j.items || []).filter((e) => e.n > last);
       got.forEach((e) => { last = Math.max(last, e.n); });
+      // (one that takes the place of others: the next ad's warning the last one's, the ad itself both)
+      const gone = new Set(got.flatMap((e) => e.replaces || []));
+      if (!first && gone.size) {
+        for (let k = items.length - 1; k >= 0; k--) if (gone.has(items[k].type)) items.splice(k, 1);
+        for (let k = waiting.length - 1; k >= 0; k--) if (gone.has(waiting[k].type)) waiting.splice(k, 1);
+        render();
+      }
       if (first) { first = false; got.forEach((e) => { items.push(e); seenKinds.add(e.type); }); render(); }
       else if (paused) waiting.push(...got);
       else got.forEach(add);

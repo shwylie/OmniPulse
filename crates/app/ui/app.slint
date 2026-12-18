@@ -7921,7 +7921,9 @@ component BotPage inherits Rectangle {
                             { n: "Viewer List", t: "Who's in your chat, with moderators, VIPs and subscribers first, and a time-out or ban a click away.", p: "/dock/viewers", i: Icons.person, k: "dockviewers" },
                             { n: "Session Stats", t: "Live or not, uptime, viewers, followers and subs, Twitch and Kick each in a block of their own.", p: "/dock/stats", i: Icons.stats, k: "dockstats" }],
                         // (several of them in one: for an app with room for only a dock or two)
-                        [{ n: "Combined Dock", t: "Several of these docks at one address, stacked and in tabs. Made for apps with room for only a dock or two, like Meld Studio. Works in any other too.", p: "/dock/combined", i: Icons.panes, k: "dockcombined" }],
+                        [{ n: "Combined Dock", t: "Several of these docks at one address, stacked and in tabs. Made for apps with room for only a dock or two, like Meld Studio. Works in any other too.", p: "/dock/combined", i: Icons.panes, k: "dockcombined" },
+                            // (the music, simply: play or pause, skip, like and the volume, without leaving your streaming software)
+                            { n: "Music Dock", t: "What's playing, with play or pause, skip, back, like and the volume. Control your music without leaving your streaming software.", p: "/dock/music", i: Icons.play, k: "" }],
                     ]: HorizontalLayout {
                         spacing: 10px;
                         for d[di] in row: WidgetTile {
@@ -11825,10 +11827,49 @@ export component AppWindow inherits Window {
                                     border-radius: 1px;
                                     background: Theme.accent;
                                 }
-                                // (trimmed off: shaded)
-                                Rectangle { x: 8px; y: 0; height: parent.height; width: (parent.width - 16px) * (f.options.length > 1 ? f.options[0].to-float() : 0); background: Theme.bg.with-alpha(0.72); }
-                                Rectangle { property <float> e: f.options.length > 1 ? f.options[1].to-float() : 0; x: 8px + (parent.width - 16px) * (1 - self.e); y: 0; height: parent.height; width: (parent.width - 16px) * self.e; background: Theme.bg.with-alpha(0.72); }
+                                // (trimmed off: shaded; while an edge is dragged, where it's being dragged to)
+                                property <float> s0: f.options.length > 1 ? f.options[0].to-float() : 0;
+                                property <float> e0: f.options.length > 1 ? f.options[1].to-float() : 0;
+                                property <float> ds: -1;
+                                property <float> de: -1;
+                                property <float> sv: self.ds >= 0 ? self.ds : self.s0;
+                                property <float> ev: self.de >= 0 ? self.de : self.e0;
+                                property <length> w: self.width - 16px;
+                                Rectangle { x: 8px; y: 0; height: parent.height; width: parent.w * parent.sv; background: Theme.bg.with-alpha(0.72); }
+                                Rectangle { x: 8px + parent.w * (1 - parent.ev); y: 0; height: parent.height; width: parent.w * parent.ev; background: Theme.bg.with-alpha(0.72); }
+                                // (the edges: a handle each, to drag)
+                                for side in [0, 1]: Rectangle {
+                                    x: 8px + parent.w * (side == 0 ? parent.sv : 1 - parent.ev) - 2px;
+                                    y: 0;
+                                    width: 4px;
+                                    height: parent.height;
+                                    background: Theme.accent;
+                                    Rectangle { y: (parent.height - 22px) / 2; x: -3px; width: 10px; height: 22px; border-radius: 3px; background: Theme.accent; }
+                                }
+                                wavedrag := TouchArea {
+                                    mouse-cursor: ew-resize;
+                                    property <bool> start-side;
+                                    property <float> at: max(0, min(1, (self.mouse-x - 8px) / parent.w));
+                                    pointer-event(ev) => {
+                                        if ev.kind == PointerEventKind.down {
+                                            // (the nearer edge is the one dragged)
+                                            self.start-side = abs(self.at - parent.sv) <= abs(self.at - (1 - parent.ev));
+                                        }
+                                        if ev.kind == PointerEventKind.up && (parent.ds >= 0 || parent.de >= 0) {
+                                            root.pf-set(i, "trim:" + parent.sv + ":" + parent.ev);
+                                            parent.ds = -1;
+                                            parent.de = -1;
+                                        }
+                                    }
+                                    moved => {
+                                        if self.pressed {
+                                            if self.start-side { parent.ds = min(self.at, 1 - parent.ev - 0.01); }
+                                            else { parent.de = min(1 - self.at, 1 - parent.sv - 0.01); }
+                                        }
+                                    }
+                                }
                               }
+                              HorizontalLayout { alignment: start; Pill { label: "Play the Sound"; clicked => { root.pf-set(i, "play"); } } }
                              }
                              // an address: shown, and copied
                              if f.kind == "info" || f.kind == "output": VerticalLayout {
@@ -11898,7 +11939,7 @@ export component AppWindow inherits Window {
                               }
                               if f.kind == "toggle": CenterToggle { checked: f.value == "true"; toggled => { root.pf-set(i, self.checked ? "true" : "false"); } }
                       // a list's row: its buttons, then its switch
-                      if f.kind == "row": HorizontalLayout {
+                      if f.kind == "row" || f.kind == "hit": HorizontalLayout {
                           spacing: 6px;
                           for o[k] in f.options: VerticalLayout { alignment: center; Pill { label: o; clicked => { root.pf-set(i, "btn:" + k); } } }
                       }

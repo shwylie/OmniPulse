@@ -223,6 +223,28 @@ pub fn edit_fields(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Vec<Val
     let note = |t: &str| json!({ "key": "", "label": t, "note": "", "type": "note" });
     let mut f = Vec::new();
     f.push(json!({ "key": "alCanvas", "label": "", "note": "", "type": "alertcanvas", "kind": k }));
+    // (its sound's waveform first, when it has one: dragged at either edge to trim it, and played from here; the
+    // preview above never plays it, as it shows the alert again and again)
+    if prefs["alertSounds"][k]["name"].as_str().is_some() {
+        let lv = &prefs["alertLevels"][k];
+        let ms = lv["ms"].as_u64().unwrap_or(0).max(1);
+        let (ts, te) = (ms_of(vals.get("e.tstart")), ms_of(vals.get("e.tend")));
+        if let Some(env) = lv["env"].as_array().filter(|e| !e.is_empty()) {
+            let frac = |x: u64| format!("{:.4}", (x as f64 / ms as f64).clamp(0.0, 1.0));
+            let wave: Vec<String> = [frac(ts), frac(te)].into_iter().chain(wave_heights(env)).collect();
+            let kept = ms.saturating_sub(ts + te);
+            f.push(json!({ "key": "", "type": "wave", "label": "Its Sound", "note": format!("Drag either edge to trim it. The shaded parts are left out. It plays for {:.1} s.", kept as f64 / 1000.0), "labels": wave, "ms": ms, "kind": k }));
+        }
+    }
+    // (a sound from MyInstants, found by name: listened to, then used, without saving it first)
+    f.push(field("mi.q", "Find a Sound on MyInstants", "Type what you want, like airhorn or bruh, then click Search.", "text"));
+    f.push(button(format!("alMiFind:{k}"), "", "Search", ""));
+    if let Some(hits) = vals.get("mi.hits").and_then(|h| h.as_array()) {
+        if hits.is_empty() { f.push(note("MyInstants found nothing for that. Try other words.")); }
+        for (n, h) in hits.iter().enumerate() {
+            f.push(json!({ "key": "", "label": h["name"].as_str().unwrap_or(""), "note": "", "type": "hit", "actions": [format!("miHear:{n}"), format!("miUse:{k}:{n}")], "labels": ["Listen", "Use It"] }));
+        }
+    }
     match b {
         Some(b) => f.push(field("e.name", "Name", &format!("In Settings. Empty: {}.", b.1), "text")),
         None => {
@@ -273,14 +295,7 @@ pub fn edit_fields(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Vec<Val
             let secs = lv["ms"].as_u64().map(|ms| format!(", {:.1} s", ms as f64 / 1000.0)).unwrap_or_default();
             let auto = lv["auto"].as_f64().map(|a| format!(" Measured: {}{a} dB to match the others.", if a > 0.0 { "+" } else { "" })).unwrap_or_default();
             f.push(note(&format!("Sound: {file}{secs}.{auto}")));
-            // (its waveform, to see it was measured right, with what's trimmed off shaded; and the trims)
-            let ms = lv["ms"].as_u64().unwrap_or(0).max(1);
-            let (ts, te) = (ms_of(vals.get("e.tstart")), ms_of(vals.get("e.tend")));
-            if let Some(env) = lv["env"].as_array().filter(|e| !e.is_empty()) {
-                let frac = |x: u64| format!("{:.4}", (x as f64 / ms as f64).clamp(0.0, 1.0));
-                let wave: Vec<String> = [frac(ts), frac(te)].into_iter().chain(wave_heights(env)).collect();
-                f.push(json!({ "key": "", "type": "wave", "label": "Waveform", "note": "As measured. Shaded: what Trim Start and Trim End leave out.", "labels": wave }));
-            }
+            // (its waveform is at the top of the page; the trims as numbers here too)
             f.push(field("e.tstart", "Trim Start", "In ms: this much of its start left out (silence before it, say).", "number"));
             f.push(field("e.tend", "Trim End", "In ms: this much of its end left out.", "number"));
             let mut adj = Vec::new();

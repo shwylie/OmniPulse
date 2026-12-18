@@ -473,7 +473,19 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
             break; // switched off or restarted
         }
         match listener.accept() {
-            Ok((mut stream, peer)) => {
+            Ok((stream, peer)) => {
+                // (each on its own thread: one slow to send its request, or a big picture or sound on its way,
+                // never holds up the rest; the docks gave up on a wait of a few seconds and said OmniPulse was gone)
+                let _ = std::thread::Builder::new().name("widget request".into()).spawn(move || widget_handle(stream, peer, port));
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// One request to the widget server, answered (on a thread of its own)
+fn widget_handle(mut stream: std::net::TcpStream, peer: std::net::SocketAddr, port: u16) {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut buf = vec![0u8; 8192];
@@ -497,7 +509,7 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     let given = query_map(query).get("key").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
                     if path != "/alert" || key.is_empty() || given != key {
                         reply(&mut stream, "403 Forbidden", "application/json", json!({ "ok": false, "error": "Wrong or missing key." }).to_string().as_bytes());
-                        continue;
+                        return;
                     }
                 }
                 match path {
@@ -538,6 +550,9 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     p if p == "/chat" || p.strip_prefix("/chat/").is_some_and(|n| !n.is_empty() && n.len() < 4 && n.bytes().all(|b| b.is_ascii_digit())) => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::MULTICHAT_HTML.as_bytes()),
                     "/dock/activity" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::ACTIVITY_HTML.as_bytes()),
                     "/dock/info" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::INFO_HTML.as_bytes()),
+                    // (the Music Dock: what's playing and the buttons for it)
+                    "/dock/music" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::MUSIC_HTML.as_bytes()),
+                    "/dock/music.json" => reply_own(&mut stream, "200 OK", "application/json", crate::docks::music_json().to_string().as_bytes()),
                     // (the Combined Dock, 1 and 2: the docks you pick in one, for an app with room for a dock or two)
                     "/dock/combined" | "/dock/combined2" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::COMBINED_HTML.as_bytes()),
                     "/dock/stats" => reply_own(&mut stream, "200 OK", "text/html; charset=utf-8", crate::docks::STATS_HTML.as_bytes()),
@@ -673,7 +688,7 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     "/alert" => {
                         if method == "OPTIONS" {
                             reply(&mut stream, "204 No Content", "text/plain", b"");
-                            continue;
+                            return;
                         }
                         let mut fields = query_map(query);
                         if method == "POST" {
@@ -708,11 +723,6 @@ pub fn widget_serve(listener: TcpListener, gen: u64) {
                     }
                     _ => reply(&mut stream, "404 Not Found", "text/plain", b"Not found"),
                 }
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
-            Err(_) => std::thread::sleep(Duration::from_millis(200)),
-        }
-    }
 }
 
 /// The settings page's preview (the app's pop-out): what's on the page so far, unsaved, over the widget's
@@ -794,6 +804,26 @@ pub fn widget_update(state: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Connections that send nothing (a browser's opened ahead of time) don't hold up a dock's request: each
+    /// is answered on a thread of its own (the Chat Dock said "Can't reach OmniPulse" while they waited)
+    #[test]
+    fn a_silent_connection_never_holds_up_the_rest() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let gen = WIDGET_GEN.load(Ordering::SeqCst);
+        std::thread::spawn(move || widget_serve(listener, gen));
+        let idle: Vec<std::net::TcpStream> = (0..6).map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(150));
+        let t = std::time::Instant::now();
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"GET /dock/activity.json?after=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut got = String::new();
+        let _ = s.read_to_string(&mut got);
+        assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+        assert!(t.elapsed() < Duration::from_millis(1000), "took {:?}", t.elapsed());
+        drop(idle);
+    }
 
     #[test]
     fn web_request_fields_are_read() {

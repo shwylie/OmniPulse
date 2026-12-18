@@ -1038,6 +1038,9 @@
   function alertSound(look) {
     const { a, k } = look;
     if (!acfg.sounds || !acfg.sounds[a.type]) return;
+    // (the editor's preview shows the alert again and again: seen there, never heard; the sound is tried from
+    // its own waveform in the editor)
+    if (/[?&]preview=1/.test(location.search)) return;
     if (k.music) { fetch("/shown?type=" + encodeURIComponent(a.type)).catch(() => {}); return; }
     const vol = Math.max(0, Math.min(1, acfg.volume === undefined ? 0.8 : Number(acfg.volume)));
     const gain = vol * Math.pow(10, (Number(k.gain) || 0) / 20);
