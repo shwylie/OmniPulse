@@ -100,6 +100,9 @@ pub enum How {
     Album(u64),
     /// one of Spotify's own mixes (a Daily Mix, Discover Weekly, ...): its playlist's address
     Spotify(String),
+    /// Remix My Library: remixes and covers of songs from your library; the songs it may pick from (those
+    /// in the genres you like first) and those genres
+    Remix(Vec<Track>, Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -674,7 +677,108 @@ async fn mix_tracks_any(m: &Mix, flags: (bool, bool, bool), liked: &Liked) -> Ve
         How::Sub(name) => subgenre_tracks(name).await,
         How::Album(id) => album_tracks(*id).await,
         How::Spotify(uri) => core::spotify_engine::spe_playlist(uri.clone()).await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(Track::spotify).take(200).collect(),
+        How::Remix(pool, genres) => remix_tracks(pool, genres, liked).await,
     }
+}
+
+// ---------- Remix My Library ----------
+/// Words that say a track is a remix or a cover of a song (not a radio edit or the song itself)
+const REMIX_WORDS: [&str; 8] = ["remix", "cover", "bootleg", "flip", "rework", "vip", "covered by", "mashup"];
+
+/// Lowercase, letters and digits only, one space between words
+fn plain(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a title says it's a remix or cover ("Song (Someone Remix)", "Song - Acoustic Cover")
+pub fn says_remix(title: &str) -> bool {
+    let t = format!(" {} ", plain(title));
+    REMIX_WORDS.iter().any(|w| [format!(" {w} "), format!(" {w}s "), format!(" {w}es ")].iter().any(|x| t.contains(x.as_str())))
+}
+
+/// A song's own name, without what's in brackets or after " - " ("Song (feat. X) - Radio Edit" as "song")
+fn song_name(title: &str) -> String {
+    let mut t = title.to_string();
+    for (a, b) in [('(', ')'), ('[', ']')] {
+        while let (Some(i), Some(j)) = (t.find(a), t.find(b)) { if j > i { t.replace_range(i..=j, " "); } else { break; } }
+    }
+    let t = t.split(" - ").next().unwrap_or(&t).to_string();
+    plain(&t)
+}
+
+/// A found track is a remix or cover of this song: it's named for it, says it's a remix or cover, and
+/// isn't the song itself
+pub fn remix_of(song: &Track, found: &Track) -> bool {
+    let name = song_name(&song.title);
+    if name.chars().count() < 2 || found.key == song.key || found.is_mix() || !says_remix(&found.title) { return false; }
+    let t = format!(" {} ", plain(&found.title));
+    t.contains(&format!(" {name} "))
+}
+
+/// The songs Remix My Library picks from: your liked originals (not remixes or covers themselves), those in
+/// the genres you like first, each group shuffled; and those genres (picked for Discover, then your likes' own)
+pub fn remix_pool(library: &[Track], prefs: &Value) -> (Vec<Track>, Vec<String>) {
+    let mut genres: Vec<String> = taste_genres(prefs).iter().chain(taste_subgenres(prefs).iter()).map(|g| plain(g)).collect();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for t in library { let g = plain(&t.genre); if !g.is_empty() { *counts.entry(g).or_default() += 1; } }
+    let mut by: Vec<(String, usize)> = counts.into_iter().collect();
+    by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    // (a genre you like: one a real share of your likes are in, not one song's)
+    let tagged: usize = by.iter().map(|x| x.1).sum();
+    let least = (tagged / 20).max(2);
+    for (g, _) in by.into_iter().filter(|x| x.1 >= least).take(6) { if !genres.contains(&g) { genres.push(g); } }
+    let originals = library.iter().filter(|t| t.plat() != "local" && !t.is_mix() && !says_remix(&t.title) && song_name(&t.title).chars().count() >= 2);
+    let (mut fits, mut rest): (Vec<Track>, Vec<Track>) = originals.cloned().partition(|t| genre_fits(&t.genre, &genres));
+    crate::queue::shuffle_in_place(&mut fits);
+    crate::queue::shuffle_in_place(&mut rest);
+    fits.extend(rest);
+    fits.truncate(400);
+    (fits, genres)
+}
+
+/// A track's genre is among these ("Melodic Dubstep" fits "dubstep")
+fn genre_fits(genre: &str, genres: &[String]) -> bool {
+    let g = plain(genre);
+    !g.is_empty() && genres.iter().any(|x| g == *x || g.contains(x.as_str()) || x.contains(g.as_str()))
+}
+
+/// Remix My Library's tracks: songs taken from the pool (mostly from its front, the genres you like, with
+/// some from further on), each looked up on SoundCloud and YouTube Music; one or two remixes or covers of
+/// each, those in the genres you like first, none you've liked already
+async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked) -> Vec<Track> {
+    if pool.is_empty() { return Vec::new(); }
+    let mut seeds: Vec<Track> = pool.iter().take(60).cloned().collect();
+    crate::queue::shuffle_in_place(&mut seeds);
+    seeds.truncate(24);
+    let sc = core::soundcloud::signed_in();
+    let mut found: Vec<Vec<Track>> = Vec::new();
+    for chunk in seeds.chunks(6) {
+        let got = futures_util::future::join_all(chunk.iter().map(|song| async move {
+            let artist = first_artist(song);
+            let name = song_name(&song.title);
+            let q = format!("{artist} {name} remix");
+            let qc = format!("{name} cover");
+            let (a, b, c) = tokio::join!(
+                async { if sc { crate::sources::sc_search(&q, 20).await } else { Vec::new() } },
+                async { core::youtube::search(&q).await.map(|l| l.iter().map(Track::youtube).collect::<Vec<_>>()).unwrap_or_default() },
+                async { core::youtube::search(&qc).await.map(|l| l.iter().map(Track::youtube).collect::<Vec<_>>()).unwrap_or_default() },
+            );
+            let mut hits: Vec<Track> = a.into_iter().chain(b).chain(c).filter(|f| remix_of(song, f) && !liked.has(f)).collect();
+            // (the genres you like first, then the most played)
+            hits.sort_by(|x, y| genre_fits(&y.genre, genres).cmp(&genre_fits(&x.genre, genres)).then(y.plays.cmp(&x.plays)));
+            let mut seen = std::collections::HashSet::new();
+            hits.retain(|h| seen.insert(plain(&h.title)));
+            hits.truncate(2);
+            hits
+        })).await;
+        found.extend(got);
+        if found.iter().map(|l| l.len()).sum::<usize>() >= 40 { break; }
+    }
+    let mut out = crate::sources::interleave(found);
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|t| seen.insert(t.key.clone()));
+    out.truncate(50);
+    out
 }
 
 // ---------- the shelves ----------
@@ -856,7 +960,19 @@ async fn build_any(input: Input) -> Vec<Shelf> {
             how: How::Crew(crew, false, ""),
         })
     }).collect();
-    let mixes: Vec<Item> = sp_daily.into_iter().chain(mixes).collect();
+    let mut mixes: Vec<Item> = sp_daily.into_iter().chain(mixes).collect();
+    // Remix My Library: remixes and covers of songs you like
+    let (pool, genres) = remix_pool(&input.library, &input.prefs);
+    if pool.len() >= 5 {
+        mixes.push(Item::Mix(Mix {
+            title: "Remix My Library".into(),
+            sub: "Remixes and covers".into(),
+            art: pool[0].art.clone(),
+            plat: if input.soundcloud { "soundcloud" } else { "youtube" },
+            desc: "Remixes and covers of songs from your library, in the genres you like where it can. A new selection each time you open it.".into(),
+            how: How::Remix(pool, genres),
+        }));
+    }
     if !mixes.is_empty() { shelves.push(Shelf { key: "mixes", title: "Made for you".into(), items: mixes }); }
     // Spotify's other mixes: Discover Weekly, Release Radar, your top mixes...
     if !sp_other.is_empty() { shelves.push(Shelf { key: "spmixes", title: "More mixes from Spotify".into(), items: sp_other }); }
@@ -1159,6 +1275,44 @@ mod title_key_tests {
     fn titles_compare_without_their_brackets_and_tails() {
         assert_eq!(super::title_key("Rain Falling Slowly (feat. X) - Remastered 2011"), super::title_key("Rain Falling Slowly [Live]"));
         assert_ne!(super::title_key("Rain"), super::title_key("Rain Falling Slowly"));
+    }
+}
+
+#[cfg(test)]
+mod remix_tests {
+    use super::*;
+
+    fn t(title: &str, artist: &str) -> Track { Track { key: format!("k:{title}:{artist}"), title: title.into(), artist: artist.into(), ms: 200_000, ..Default::default() } }
+
+    /// Remixes and covers named for the song are found; the song itself, a radio edit, another song that
+    /// only shares a word, and a remix of something else aren't
+    #[test]
+    fn remixes_and_covers_of_a_song_are_told_apart() {
+        let song = t("Faded (feat. Iselin)", "Alan Walker");
+        assert!(remix_of(&song, &t("Faded (Tiësto's Northern Lights Remix)", "Alan Walker")));
+        assert!(remix_of(&song, &t("Faded - Acoustic Cover", "Someone")));
+        assert!(remix_of(&song, &t("Faded [VIP]", "Alan Walker")));
+        assert!(!remix_of(&song, &t("Faded", "Alan Walker")));
+        assert!(!remix_of(&song, &t("Faded - Radio Edit", "Alan Walker")));
+        assert!(!remix_of(&song, &t("Fadeaway (Remix)", "Other")));
+        assert!(!remix_of(&song, &t("Sing Me to Sleep (Remix)", "Alan Walker")));
+        assert!(says_remix("Song (Someone Remix)") && says_remix("Song - Bootleg") && says_remix("Song (Remixes)"));
+        assert!(!says_remix("Song - Radio Edit") && !says_remix("Remixed Feelings"));
+    }
+
+    /// The pool is your originals (not remixes), the genres you like first
+    #[test]
+    fn the_pool_is_originals_in_your_genres_first() {
+        let mut a = t("Song A", "X"); a.genre = "Drum & Bass".into(); a.src = crate::track::Src::YouTube("a".into());
+        let mut b = t("Song B", "Y"); b.genre = "Country".into(); b.src = crate::track::Src::YouTube("b".into());
+        let mut c = t("Song C (Z Remix)", "Y"); c.genre = "Drum & Bass".into(); c.src = crate::track::Src::YouTube("c".into());
+        let prefs = serde_json::json!({});
+        let lib = vec![b.clone(), a.clone(), a.clone(), c];
+        let (pool, genres) = remix_pool(&lib, &prefs);
+        assert!(pool.iter().all(|p| !says_remix(&p.title)));
+        assert_eq!(genres.first().map(String::as_str), Some("drum bass"));
+        assert_eq!(pool[0].title, "Song A");
+        assert!(pool.iter().any(|p| p.title == "Song B"));
     }
 }
 
