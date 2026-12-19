@@ -220,31 +220,15 @@ pub fn edit_fields(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Vec<Val
     let field = |key: &str, label: &str, note: &str, kind: &str| json!({ "key": key, "label": label, "note": note, "type": kind });
     let sel = |key: &str, label: &str, note: &str, opts: Vec<(Value, String)>| json!({ "key": key, "label": label, "note": note, "type": "select", "options": opts.iter().map(|o| o.0.clone()).collect::<Vec<_>>(), "labels": opts.iter().map(|o| o.1.clone()).collect::<Vec<_>>() });
     let button = |key: String, label: &str, press: &str, note: &str| json!({ "key": key, "label": label, "note": note, "type": "button", "value": press });
+    // (a few buttons on one line, beside a name: one card, not one each)
+    let buttons = |label: &str, note: &str, acts: Vec<(String, &str)>| json!({ "key": "", "label": label, "note": note, "type": "hit", "actions": acts.iter().map(|a| a.0.clone()).collect::<Vec<_>>(), "labels": acts.iter().map(|a| a.1).collect::<Vec<_>>() });
     let note = |t: &str| json!({ "key": "", "label": t, "note": "", "type": "note" });
     let mut f = Vec::new();
+    // (the alert itself, to type on, above the tabs; its waveform and the rest in them)
     f.push(json!({ "key": "alCanvas", "label": "", "note": "", "type": "alertcanvas", "kind": k }));
-    // (its sound's waveform first, when it has one: dragged at either edge to trim it, and played from here; the
-    // preview above never plays it, as it shows the alert again and again)
-    if prefs["alertSounds"][k]["name"].as_str().is_some() {
-        let lv = &prefs["alertLevels"][k];
-        let ms = lv["ms"].as_u64().unwrap_or(0).max(1);
-        let (ts, te) = (ms_of(vals.get("e.tstart")), ms_of(vals.get("e.tend")));
-        if let Some(env) = lv["env"].as_array().filter(|e| !e.is_empty()) {
-            let frac = |x: u64| format!("{:.4}", (x as f64 / ms as f64).clamp(0.0, 1.0));
-            let wave: Vec<String> = [frac(ts), frac(te)].into_iter().chain(wave_heights(env)).collect();
-            let kept = ms.saturating_sub(ts + te);
-            f.push(json!({ "key": "", "type": "wave", "label": "Its Sound", "note": format!("Drag either edge to trim it. The shaded parts are left out. It plays for {:.1} s.", kept as f64 / 1000.0), "labels": wave, "ms": ms, "kind": k }));
-        }
-    }
-    // (a sound from MyInstants, found by name: listened to, then used, without saving it first)
-    f.push(field("mi.q", "Find a Sound on MyInstants", "Type what you want, like airhorn or bruh, then click Search.", "text"));
-    f.push(button(format!("alMiFind:{k}"), "", "Search", ""));
-    if let Some(hits) = vals.get("mi.hits").and_then(|h| h.as_array()) {
-        if hits.is_empty() { f.push(note("MyInstants found nothing for that. Try other words.")); }
-        for (n, h) in hits.iter().enumerate() {
-            f.push(json!({ "key": "", "label": h["name"].as_str().unwrap_or(""), "note": "", "type": "hit", "actions": [format!("miHear:{n}"), format!("miUse:{k}:{n}")], "labels": ["Listen", "Use It"] }));
-        }
-    }
+
+    // Words: what it says, how long it shows, how it comes in, its colours
+    f.push(note("Words"));
     match b {
         Some(b) => f.push(field("e.name", "Name", &format!("In Settings. Empty: {}.", b.1), "text")),
         None => {
@@ -255,12 +239,6 @@ pub fn edit_fields(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Vec<Val
     let (head, main) = b.map(|b| (b.3, b.4)).unwrap_or(("{user}", "{message}"));
     f.push(field("e.head", "Heading", &format!("Empty: \"{head}\". {{user}}, {{amount}} and {{message}} are filled in."), "text"));
     f.push(field("e.main", "Main Line", &format!("Empty: \"{main}\"."), "text"));
-    f.push(field("own", "Own Colours", "Off: the colours set for all the alerts.", "toggle"));
-    if vals.get("own").and_then(|v| v.as_bool()) == Some(true) {
-        f.push(field("e.color", "Colour", "As #rrggbb: where its gradient starts.", "text"));
-        f.push(field("e.color2", "Second Colour", "As #rrggbb: where it ends.", "text"));
-        f.push(button("alSwap".to_string(), "", "Swap the Two Colours", ""));
-    }
     let has_sound = prefs["alertSounds"][k].is_object();
     let mut secs: Vec<(Value, String)> = vec![(json!(""), "As set for all".into())];
     if has_sound || s("e.secs") == "sound" { secs.push((json!("sound"), "As long as its sound".into())); }
@@ -268,63 +246,88 @@ pub fn edit_fields(prefs: &Value, k: &str, vals: &Map<String, Value>) -> Vec<Val
     f.push(sel("e.secs", "Show For", "", secs));
     let collage = prefs["alertTrans"].as_str() == Some("collage");
     f.push(sel("e.anim", "Animation", if collage { "Not used with Collage: its tiles bring the alert in." } else { "" }, std::iter::once((json!(""), "As set for all".to_string())).chain(ANIMS.iter().map(|(v, l)| (json!(v), l.to_string()))).collect()));
-    // the picture: an icon, or your own
+    f.push(field("own", "Own Colours", "Off: the colours set for all the alerts.", "toggle"));
+    if vals.get("own").and_then(|v| v.as_bool()) == Some(true) {
+        f.push(field("e.color", "Colour", "As #rrggbb: where the gradient starts.", "text"));
+        f.push(field("e.color2", "Second Colour", "As #rrggbb: where it ends.", "text"));
+        f.push(button("alSwap".to_string(), "", "Swap the Two Colours", ""));
+    }
+    if b.is_none() { f.push(button(format!("alDelete:{k}"), "", "Delete This Alert", "")); }
+    else if !edits(prefs, k).is_empty() { f.push(button(format!("alReset:{k}"), "", "Back to How It Was", "")); }
+
+    // Picture: an icon, or your own
+    f.push(note("Picture"));
     match prefs["alertImages"][k]["name"].as_str() {
         Some(file) => {
-            f.push(note(&format!("Picture: {file}")));
-            f.push(button(format!("alPic:{k}"), "", "Change Picture", ""));
-            f.push(button(format!("alPicClear:{k}"), "", "Use an Icon", ""));
+            f.push(buttons("Your Picture", file, vec![(format!("alPic:{k}"), "Change"), (format!("alPicClear:{k}"), "Use an Icon")]));
             let steps = |from: f64, to: f64, by: f64, show: &dyn Fn(f64) -> String| { let mut o = Vec::new(); let mut v = from; while v <= to + 1e-9 { o.push((json!((v * 100.0).round() / 100.0), show(v))); v += by; } o };
             f.push(sel("crop.fit", "Crop", "", vec![(json!("contain"), "Fit in the Tile".into()), (json!("cover"), "Fill the Tile".into())]));
             f.push(sel("crop.z", "Zoom", "", steps(1.0, 4.0, 0.25, &|v| format!("{v}×"))));
-            f.push(sel("crop.x", "Across", "Which part is in the middle: 0 is its left edge, 100 its right.", steps(0.0, 100.0, 10.0, &|v| format!("{v}"))));
-            f.push(sel("crop.y", "Down", "0 is its top, 100 its bottom.", steps(0.0, 100.0, 10.0, &|v| format!("{v}"))));
+            f.push(sel("crop.x", "Across", "Which part is in the middle: 0 is the left edge, 100 the right.", steps(0.0, 100.0, 10.0, &|v| format!("{v}"))));
+            f.push(sel("crop.y", "Down", "0 is the top, 100 the bottom.", steps(0.0, 100.0, 10.0, &|v| format!("{v}"))));
         }
         None => {
             let dflt = if b.is_some() { k } else { "bell" };
-            let mut icons: Vec<(Value, String)> = vec![(json!(""), format!("{} (its own)", ICONS.iter().find(|i| i.0 == dflt).map(|i| i.1).unwrap_or("Bell")))];
+            let mut icons: Vec<(Value, String)> = vec![(json!(""), format!("{} (the usual one)", ICONS.iter().find(|i| i.0 == dflt).map(|i| i.1).unwrap_or("Bell")))];
             icons.extend(ICONS.iter().filter(|i| i.0 != dflt).map(|(v, l)| (json!(v), l.to_string())));
             f.push(sel("e.icon", "Icon", "", icons));
-            f.push(button(format!("alPic:{k}"), "", "Image or GIF...", "Your own picture (a GIF, say) in place of the icon."));
+            f.push(buttons("Your Own Picture", "A picture, GIF or video in place of the icon.", vec![(format!("alPic:{k}"), "Choose a File...")]));
         }
     }
-    // its sound
+
+    // Sound: its waveform to trim, its level, and a new one from your PC or MyInstants
+    f.push(note("Sound"));
     match prefs["alertSounds"][k]["name"].as_str() {
         Some(file) => {
             let lv = &prefs["alertLevels"][k];
-            let secs = lv["ms"].as_u64().map(|ms| format!(", {:.1} s", ms as f64 / 1000.0)).unwrap_or_default();
+            let ms = lv["ms"].as_u64().unwrap_or(0).max(1);
+            let (ts, te) = (ms_of(vals.get("e.tstart")), ms_of(vals.get("e.tend")));
             let auto = lv["auto"].as_f64().map(|a| format!(" Measured: {}{a} dB to match the others.", if a > 0.0 { "+" } else { "" })).unwrap_or_default();
-            f.push(note(&format!("Sound: {file}{secs}.{auto}")));
-            // (its waveform is at the top of the page; the trims as numbers here too)
-            f.push(field("e.tstart", "Trim Start", "In ms: this much of its start left out (silence before it, say).", "number"));
-            f.push(field("e.tend", "Trim End", "In ms: this much of its end left out.", "number"));
+            if let Some(env) = lv["env"].as_array().filter(|e| !e.is_empty()) {
+                let frac = |x: u64| format!("{:.4}", (x as f64 / ms as f64).clamp(0.0, 1.0));
+                let wave: Vec<String> = [frac(ts), frac(te)].into_iter().chain(wave_heights(env)).collect();
+                let kept = ms.saturating_sub(ts + te);
+                f.push(json!({ "key": "", "type": "wave", "label": file, "note": format!("Drag either edge to trim it. The shaded parts are left out. It plays for {:.1} s.", kept as f64 / 1000.0), "labels": wave, "ms": ms, "kind": k }));
+            } else {
+                f.push(note(&format!("Sound: {file}, {:.1} s.", ms as f64 / 1000.0)));
+            }
+            f.push(buttons("This Sound", "", vec![(format!("alMeasure:{k}"), "Measure Again"), (format!("alSndClear:{k}"), "Remove It")]));
             let mut adj = Vec::new();
             let mut v = -12.0;
             while v <= 12.0 { adj.push((json!(v), format!("{}{v} dB", if v > 0.0 { "+" } else { "" }))); v += 1.0; }
-            f.push(sel("adj", "Volume", "Yours, on top of what was measured.", adj));
-            f.push(field("e.sdelay", "Delay", "In ms: how long after the alert shows its sound starts.", "number"));
-            f.push(field("e.music", "Musical Alert", "The app plays its sound itself, pausing the music for it and fading the music back in after.", "toggle"));
-            f.push(button(format!("alMeasure:{k}"), "", "Measure Again", "Works out its level again (your own adjustment stays)."));
-            f.push(button(format!("alSnd:{k}"), "", "Change Sound", ""));
-            f.push(button(format!("alSndClear:{k}"), "", "Remove Sound", ""));
+            f.push(sel("adj", "Volume", &format!("Yours, on top of what was measured.{auto}"), adj));
+            f.push(field("e.sdelay", "Delay", "In ms: how long after the alert shows the sound starts.", "number"));
+            f.push(field("e.music", "Musical Alert", "The app plays the sound itself, pausing the music for it and fading the music back in after.", "toggle"));
+            f.push(field("e.tstart", "Trim Start", "In ms, if you'd rather type it than drag.", "number"));
+            f.push(field("e.tend", "Trim End", "In ms, from the end.", "number"));
         }
-        None => f.push(button(format!("alSnd:{k}"), "Sound", "Add a Sound...", "Measured as it's added, so it plays about as loud as the others.")),
+        None => f.push(note("No sound yet. Add one below.")),
     }
-    // its collage (with the Collage transition): its icons, its own pictures, its tiles' colours
-    f.push(note(if prefs["alertTrans"].as_str() == Some("collage") { "Collage: its tiles show its own picture, then these (nothing chosen: its icon, with a couple that go with it)." } else { "Collage (with the Collage transition): its tiles show its own picture, then these." }));
+    // (a new sound: from your PC, or found on MyInstants, listened to and used without saving it first)
+    f.push(note("New Sound"));
+    f.push(buttons("From Your PC", "It's measured as it's added, so it plays about as loud as the others.", vec![(format!("alSnd:{k}"), "Choose a File...")]));
+    f.push(json!({ "key": "mi.q", "label": "From MyInstants", "note": "Type what you want, like airhorn or bruh, then press Enter or click Search.", "type": "search", "value": "Search", "press": format!("alMiFind:{k}") }));
+    if let Some(hits) = vals.get("mi.hits").and_then(|h| h.as_array()) {
+        if hits.is_empty() { f.push(note("MyInstants found nothing for that. Try other words.")); }
+        for (n, h) in hits.iter().enumerate() {
+            f.push(json!({ "key": "", "label": h["name"].as_str().unwrap_or(""), "note": "", "type": "hit", "actions": [format!("miHear:{n}"), format!("miUse:{k}:{n}")], "labels": ["Listen", "Use It"] }));
+        }
+    }
+
+    // Collage (with the Collage transition): its icons, its own pictures, its tiles' colours
+    f.push(note("Collage"));
+    f.push(note(if collage { "The tiles show this alert's own picture, then these (nothing chosen: its icon, with a couple that go with it)." } else { "Used with the Collage transition: the tiles show this alert's own picture, then these." }));
     for (id, label) in ICONS { f.push(field(&format!("ci:{id}"), &format!("Icon: {label}"), "", "toggle")); }
     let pics = prefs["alertCollage"][k].as_array().cloned().unwrap_or_default();
     for i in 0..COLLAGE_MAX {
         match pics.get(i).and_then(|p| p["name"].as_str()) {
-            Some(file) => f.push(button(format!("clrm:{i}:{k}"), &format!("Picture {}: {file}", i + 1), "Take It Out", "")),
-            None => f.push(button(format!("cladd:{i}:{k}"), &format!("Picture {}", i + 1), "Add...", "")),
+            Some(file) => f.push(buttons(&format!("Picture {}", i + 1), file, vec![(format!("clrm:{i}:{k}"), "Take It Out")])),
+            None => f.push(buttons(&format!("Picture {}", i + 1), "", vec![(format!("cladd:{i}:{k}"), "Add...")])),
         }
     }
     f.push(sel("cpal", "Tile Colours", "", PALETTES.iter().map(|(v, l)| (json!(v), l.to_string())).collect()));
     if s("cpal") == "custom" { f.push(field("cpalOwn", "Your Colours", "Two to six, as #rrggbb, with commas between.", "text")); }
     f.push(note("Each tile's own position and background are set in the web app for now."));
-    if b.is_none() { f.push(button(format!("alDelete:{k}"), "", "Delete This Alert", "")); }
-    else if !edits(prefs, k).is_empty() { f.push(button(format!("alReset:{k}"), "", "Back to How It Was", "")); }
     f
 }
 

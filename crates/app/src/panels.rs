@@ -196,6 +196,13 @@ pub fn lyrics_move(vals: &mut Map<String, Value>, id: &str, by: i32) {
 
 /// The values a panel starts with: what's set, else the default
 pub fn values(name: &str, prefs: &Value) -> Map<String, Value> {
+    let mut v = values_plain(name, prefs);
+    // (the Alerts page: its settings and, in Your Alerts, each alert's switch)
+    if name == "alerts" { v.extend(crate::alerts::list_values(prefs)); }
+    v
+}
+
+fn values_plain(name: &str, prefs: &Value) -> Map<String, Value> {
     if name == "lyrics" { return lyrics_values(prefs); }
     // (Chat Replies: each one's own words, empty for the default)
     if name == "replies" {
@@ -536,7 +543,8 @@ fn fields_own(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) -
     }
     let mut f = fields_of(name, vals, prefs, lan);
     // (the Stream Widget's and its alerts' pages: a pop-out preview first, as the Lyrics Widget's has)
-    if matches!(name, "widget" | "alerts" | "alertlist") || name.starts_with("alert:") {
+    // (not an alert's own page: the alert is drawn there, with the real one beside it)
+    if matches!(name, "widget" | "alerts" | "alertlist") {
         f.insert(0, button("previewOpen", "Preview", "Pop Out Preview", "Opens a window that shows how it will look. It updates as you change these, before you save."));
     }
     f
@@ -679,13 +687,16 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             ];
             if !in_widget { look.push(info("Alerts Address", &format!("http://127.0.0.1:{port}/alerts"), &format!("http://127.0.0.1:{port}/alerts"), "Add this as a Browser source in your streaming software, where you'd like your alerts.")); }
             look.extend([
-                button("alList", "Alerts and Their Order", "Open", "Which alerts show and which goes first, and each one's words, picture, GIF and sound."),
+                // (the alerts themselves, as tiles, here and not a page away)
+                note("Click an alert to change its words, picture and sound. Test shows it on stream. When several are waiting, the one further left shows first: move one with its arrows."),
+                json!({ "key": "alTiles", "label": "", "note": "", "type": "alerttiles" }),
+                button("alNew", "Your Own Alert", "New Alert", "One of your own, set off by a web request with its trigger."),
                 button("alSlImport", "Import from Streamlabs", "Import", "Copies your Streamlabs Alert Box into these alerts: each one's picture, sound, message, how long it shows and its colours."),
                 note("How They Look"),
                 alertpick("alertTheme", "Design", "Click one to see it in the preview above. The last five are made for GIFs: each alert shows its own GIF or picture, or one you give for them all."),
             ]);
             if matches!(theme.as_str(), "gif" | "gifpop" | "meme" | "classic" | "classiccard") {
-                look.push(text("alertGif", "Their GIF", "A GIF's address, for the alerts without a picture of their own (each alert's own is in Alerts and Their Order). On GIPHY or Tenor, right-click a GIF and choose Copy Image Address."));
+                look.push(text("alertGif", "Their GIF", "A GIF's address, for the alerts without a picture of their own (click an alert in Your Alerts for its own). On GIPHY or Tenor, right-click a GIF and choose Copy Image Address."));
                 if theme == "gifpop" { look.push(note("GIF Pop-Out's GIF stands taller than the alert: leave some room above it on your canvas.")); }
                 // (the stacked ones: what they're like, and the shape their source wants)
                 if theme.starts_with("classic") { look.push(note(if in_widget { "Classic GIF and Classic Card put the GIF over the words, the way Streamlabs and StreamElements alerts look. That needs a source of their own: switch off Show Them in the Stream Widget. In the widget, the GIF sits beside the words." } else { "Classic GIF and Classic Card put the GIF over the words, the way Streamlabs and StreamElements alerts look. Make the alerts' source about 600 × 400 for them." })); }
@@ -757,7 +768,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             }
             f.push(note("Time and Sound"));
             if !matches!(theme.as_str(), "meme" | "classic" | "classiccard") || in_widget && theme != "meme" { f.push(stepper("alertIcon", if matches!(theme.as_str(), "gif" | "gifpop") { "GIF Size" } else { "Icon Size" }, "", pct(0.6, 2.0, 0.2))); }
-            f.push(sel("alertSecs", "Show For", "Each alert can have its own time too, in Alerts and Their Order.", &[(json!(3), "3 s"), (json!(5), "5 s"), (json!(8), "8 s"), (json!(12), "12 s")]));
+            f.push(sel("alertSecs", "Show For", "Each alert can have its own time too: click it in Your Alerts.", &[(json!(3), "3 s"), (json!(5), "5 s"), (json!(8), "8 s"), (json!(12), "12 s")]));
             f.push(range("alertVol", "Sound Volume", "", 0.0, 1.0, 0.01, "%", false));
             // (the Stream Suite sends its own: no other bot to set up, so none of this)
             if !crate::SHARED.with(|s| s.borrow().as_ref().is_some_and(|sh| crate::plugin_runs(&sh.borrow().web.prefs, crate::botpage::BOT))) {
@@ -1105,6 +1116,8 @@ fn tab_breaks(name: &str) -> &'static [(&'static str, &'static str)] {
         "widget" => &[("Layout", "In Your Streaming Software"), ("Theme", "Theme"), ("What It Shows", "What It Shows")],
         "alerts" => &[("Your Alerts", "^"), ("Design", "How They Look"), ("Motion and Sound", "How They Come In"), ("Where They Come From", "Where They Come From")],
         "dockviewers" => &[("Who It Lists", "Who It Lists"), ("Look", "Look")],
+        // (one alert's own page: the alert itself above the tabs)
+        n if n.starts_with("alert:") => &[("Words", "Words"), ("Picture", "Picture"), ("Sound", "Sound"), ("Collage", "Collage")],
         _ => &[],
     }
 }
@@ -1132,7 +1145,9 @@ pub fn in_tab(fields: Vec<Value>, tabs: &[(String, usize)], open: usize) -> Vec<
     let end = tabs.get(open + 1).map(|t| t.1).unwrap_or(fields.len());
     let mut out: Vec<Value> = fields[..tabs[0].1].to_vec();
     out.push(json!({ "type": "tabs", "key": "", "label": "", "labels": tabs.iter().map(|t| t.0.clone()).collect::<Vec<_>>(), "value": tabs[open].0 }));
-    out.extend(fields[tabs[open].1..end].iter().cloned());
+    // (its heading left out when it only says the tab's name again)
+    let from = tabs[open].1 + usize::from(fields.get(tabs[open].1).is_some_and(|f| is_head(f) && f["label"].as_str() == Some(tabs[open].0.as_str())));
+    out.extend(fields[from.min(end)..end].iter().cloned());
     out
 }
 

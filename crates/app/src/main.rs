@@ -8677,11 +8677,13 @@ fn pf_changes() -> usize {
         let mut keys: Vec<&String> = vals.keys().chain(o.keys()).collect();
         keys.sort();
         keys.dedup();
-        keys.into_iter().filter(|k| vals.get(*k) != o.get(*k)).count()
+        // (a search typed in a page (MyInstants'), and what it found, aren't settings)
+        keys.into_iter().filter(|k| !k.starts_with("mi.") && vals.get(*k) != o.get(*k)).count()
     })
 }
 
 fn pf_changed(key: &str) -> bool {
+    if key.starts_with("mi.") { return false; }
     let now = PF_EDIT.with(|e| e.borrow().as_ref().and_then(|(_, v)| v.get(key).cloned()));
     now != PF_ORIG.with(|o| o.borrow().get(key).cloned())
 }
@@ -10197,7 +10199,7 @@ const SET_HAND: [(&str, &str, &str); 28] = [
     ("About", "Updates", "Checks for a newer version a little after it starts, and installs it."),
     ("About", "Bugs and Ideas", "Report a bug or suggest a feature, to the developer."),
     ("About", "Send Crash Logs", "Off until you turn it on. After a crash or a freeze, sends the developer what went wrong."),
-    ("About", "Run Setup Again", "The steps from when OmniPulse first opened."),
+    ("About", "Initial Setup", "The steps from when OmniPulse first opened."),
     ("About", "Support OmniPulse", "Say thanks with a coffee on Ko-fi."),
     ("App & Look", "Theme", "Light to dark."),
     ("App & Look", "Tint", "A colour through the theme."),
@@ -10403,10 +10405,7 @@ fn panel_open(shared: &Shared, name: &str) {
             "alertlist" => path.push((panels::title("alerts"), "panel:alerts".into())),
             "replies" => path.push((panels::title("requests"), "panel:requests".into())),
             n if n.starts_with("social:") => path.push((panels::title("socials"), "panel:socials".into())),
-            n if n.starts_with("alert:") => {
-                path.push((panels::title("alerts"), "panel:alerts".into()));
-                path.push((panels::title("alertlist"), "panel:alertlist".into()));
-            }
+            n if n.starts_with("alert:") => path.push((panels::title("alerts"), "panel:alerts".into())),
             _ => {}
         }
         // (an output's page: its widget's page above it)
@@ -10564,6 +10563,33 @@ fn fonts_ready() {
     SHARED.with(|s| if let Some(sh) = s.borrow().clone() { pf_paint(&sh); bot_paint(&sh); });
 }
 
+/// An alert's own page: the alert drawn to type on, and the real one beside it, as its values are now
+fn alert_edit_look(shared: &Shared, ui: &AppWindow, k: &str, vals: &serde_json::Map<String, serde_json::Value>) {
+    let accents = theme_accents(&shared.borrow().web.prefs);
+    let prefs = shared.borrow().web.prefs.clone();
+    let mut t = alert_tile(&prefs, &accents, alerts::edit_tile(&prefs, k, vals));
+    let raw = |x: &str| vals.get(x).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    t.head_raw = raw("e.head").into();
+    t.line_raw = raw("e.main").into();
+    ui.set_pf_alert_edit(t);
+    // (and the real alert beside it, in the look set for them all, with its own colours if it has them)
+    let p = &prefs;
+    let th = ui.global::<Theme>();
+    let own_all = p["alertOwnCol"].as_bool() == Some(true);
+    let col = |c: Option<&str>, k: &str, d: slint::Color| c.and_then(look::Rgb::parse).or_else(|| if own_all { p[k].as_str().and_then(look::Rgb::parse) } else { None }).map(|c| c.slint()).unwrap_or(d);
+    let own = vals.get("own").and_then(|v| v.as_bool()) == Some(true);
+    ui.set_pf_alert(AlertLook {
+        theme: p["alertTheme"].as_str().unwrap_or("widget").into(),
+        c1: col(if own { vals.get("e.color").and_then(|v| v.as_str()) } else { None }, "alertCol1", th.get_accent()),
+        c2: col(if own { vals.get("e.color2").and_then(|v| v.as_str()) } else { None }, "alertCol2", th.get_accent_2()),
+        glow: p["alertDir"].as_str() == Some("glow"),
+        icon: p["alertIcon"].as_f64().unwrap_or(1.0) as f32,
+        transition: p["alertTrans"].as_str().unwrap_or("seamless").into(),
+        anim: vals.get("e.anim").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).or(p["alertAnim"].as_str()).unwrap_or("slide").into(),
+        in_widget: p["alertInWidget"].as_bool() == Some(true),
+    });
+}
+
 fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde_json::Value>) {
     // (a dock's page: its preview given the settings as they are now. They're left with it when the page is
     // closed: only a preview asks for them, and the next page opened gives its own)
@@ -10589,6 +10615,8 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
             "row" | "hit" | "select" | "designpick" | "themepick" | "alertpick" | "stepper" | "wave" | "tabs" => labels(),
             "range" | "rangenum" => vec![f["min"].to_string().into(), f["max"].to_string().into(), f["step"].to_string().into(), f["unit"].as_str().unwrap_or("").into()],
             "togglecfg" => vec!["Configure".into()],
+            // (a box to type in with its own button: the button's words)
+            "search" => vec![f["value"].as_str().unwrap_or("Search").into()],
             // (colours picked by eye: the automatic one, the ready-made pairs, your own)
             "palette" => std::iter::once(f["auto"].as_str().unwrap_or("Your App Theme's").into()).chain(panels::PALETTES.iter().map(|p| p.0.into())).chain(std::iter::once("Your Own".into())).collect(),
             _ => Vec::new(),
@@ -10630,35 +10658,12 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
         if name == "socials" { social_preview(&ui, &shared.borrow().web.prefs, vals); }
         if name == "multichat" { chat_preview(&ui, vals); }
         // (the alerts as tiles; an alert's own page: the alert drawn to type on)
-        if name == "alertlist" {
+        if name == "alertlist" || name == "alerts" {
             let prefs = shared.borrow().web.prefs.clone();
             let t: Vec<AlertTile> = alerts::tiles(&prefs, vals).into_iter().map(|t| alert_tile(&prefs, &accents, t)).collect();
             ui.set_pf_alert_tiles(ModelRc::from(Rc::new(VecModel::from(t))));
         }
-        if let Some(k) = name.strip_prefix("alert:") {
-            let prefs = shared.borrow().web.prefs.clone();
-            let mut t = alert_tile(&prefs, &accents, alerts::edit_tile(&prefs, k, vals));
-            let raw = |x: &str| vals.get(x).and_then(|v| v.as_str()).unwrap_or("").to_string();
-            t.head_raw = raw("e.head").into();
-            t.line_raw = raw("e.main").into();
-            ui.set_pf_alert_edit(t);
-            // (and the real alert beside it, in the look set for them all, with its own colours if it has them)
-            let p = &prefs;
-            let th = ui.global::<Theme>();
-            let own_all = p["alertOwnCol"].as_bool() == Some(true);
-            let col = |c: Option<&str>, k: &str, d: slint::Color| c.and_then(look::Rgb::parse).or_else(|| if own_all { p[k].as_str().and_then(look::Rgb::parse) } else { None }).map(|c| c.slint()).unwrap_or(d);
-            let own = vals.get("own").and_then(|v| v.as_bool()) == Some(true);
-            ui.set_pf_alert(AlertLook {
-                theme: p["alertTheme"].as_str().unwrap_or("widget").into(),
-                c1: col(if own { vals.get("e.color").and_then(|v| v.as_str()) } else { None }, "alertCol1", th.get_accent()),
-                c2: col(if own { vals.get("e.color2").and_then(|v| v.as_str()) } else { None }, "alertCol2", th.get_accent_2()),
-                glow: p["alertDir"].as_str() == Some("glow"),
-                icon: p["alertIcon"].as_f64().unwrap_or(1.0) as f32,
-                transition: p["alertTrans"].as_str().unwrap_or("seamless").into(),
-                anim: vals.get("e.anim").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).or(p["alertAnim"].as_str()).unwrap_or("slide").into(),
-                in_widget: p["alertInWidget"].as_bool() == Some(true),
-            });
-        }
+        if let Some(k) = name.strip_prefix("alert:") { alert_edit_look(shared, &ui, k, vals); }
         if name == "widget" {
             let t = ui.global::<Theme>();
             let own = vals.get("widgetOwnCol").and_then(|v| v.as_bool()) == Some(true);
@@ -10820,8 +10825,33 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
                 return pf_paint(shared);
             }
             if let Some((k, x)) = v.strip_prefix("on:").and_then(|r| r.split_once('=')) { vals.insert(format!("on:{k}"), serde_json::json!(x == "true")); true }
-            else if let Some((k, x)) = v.strip_prefix("set:").and_then(|r| r.split_once('=')) { vals.insert(k.to_string(), serde_json::json!(x)); true }
+            else if let Some((k, x)) = v.strip_prefix("set:").and_then(|r| r.split_once('=')) {
+                // (typed on the alert itself: not drawn again, so the box keeps its focus; only the
+                // alert's look and the same setting's box below brought up to date)
+                vals.insert(k.to_string(), serde_json::json!(x));
+                PF_EDIT.with(|e| *e.borrow_mut() = Some((format!("panel:{name}"), vals.clone())));
+                if let (Some(ui), Some(a)) = (shared.borrow().ui.upgrade(), name.strip_prefix("alert:")) {
+                    alert_edit_look(shared, &ui, a, &vals);
+                    let model = ui.get_pf_fields();
+                    for r in 0..model.row_count() {
+                        if let Some(mut row) = model.row_data(r) { if row.key.as_str() == k { row.value = x.into(); model.set_row_data(r, row); } }
+                    }
+                }
+                return;
+            }
             else { return }
+        }
+        // (a box with its own button: typed in, or its button pressed (or Enter))
+        "search" => {
+            if let Some(t) = v.strip_prefix('\u{6}') {
+                // (the button sends nothing: what was typed is kept already)
+                if !t.is_empty() { vals.insert(key, serde_json::json!(t)); }
+                PF_EDIT.with(|e| *e.borrow_mut() = Some((format!("panel:{name}"), vals.clone())));
+                if let Some(act) = f["press"].as_str() { panel_press(shared, act); }
+                return;
+            }
+            vals.insert(key, serde_json::json!(v));
+            false
         }
         // (a found thing's row, a MyInstants sound's: only its buttons)
         "hit" => {
@@ -10840,7 +10870,12 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             vals.insert(key, serde_json::json!(v == "true"));
             true
         }
-        _ => { if let Some(x) = panels::typed(&key, v) { vals.insert(key, x); } false }
+        _ => {
+            if let Some(x) = panels::typed(&key, v) { vals.insert(key, x); }
+            // (an alert's own words, typed below it: the alert at the top follows, the box keeping its focus)
+            if let (Some(a), Some(ui)) = (name.strip_prefix("alert:"), shared.borrow().ui.upgrade()) { alert_edit_look(shared, &ui, a, &vals); }
+            false
+        }
     };
     // (the Lyrics Widget's theme: its whole look at once; a part of it changed after, Custom)
     let mut redraw = redraw;
@@ -10860,7 +10895,7 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
 /// The alerts' list, as it is (its switches), kept before going elsewhere from it
 fn alerts_list_keep(shared: &Shared) {
     let Some((id, vals)) = PF_EDIT.with(|e| e.borrow().clone()) else { return };
-    if id != "panel:alertlist" { return; }
+    if id != "panel:alertlist" && id != "panel:alerts" { return; }
     let changes = alerts::list_save(&shared.borrow().web.prefs, &vals);
     for (k, v) in changes { pref_put(shared, k, v); }
 }
@@ -11264,7 +11299,7 @@ fn panel_press(shared: &Shared, key: &str) {
             for slot in ["sound", "image"] { omnipulse_core::widget::alert_media_clear(&kind, slot); }
             for n in 1..=6 { omnipulse_core::widget::alert_media_clear(&format!("{kind}-{n}"), "collage"); }
             push_out(shared, true);
-            panel_open(shared, "alertlist");
+            panel_open(shared, "alerts");
             return;
         }
         k if k.starts_with("alReset:") => {
@@ -12372,6 +12407,11 @@ fn panel_save(shared: &Shared, name: &str, vals: serde_json::Map<String, serde_j
         let all = socials::list_save(&shared.borrow().web.prefs, &vals);
         pref_put(shared, "socialList", all);
     }
+    // (the Alerts page: the alerts switched off there too)
+    if name == "alerts" {
+        let changes = alerts::list_save(&shared.borrow().web.prefs, &vals);
+        for (k, v) in changes { pref_put(shared, k, v); }
+    }
     if docksets::page_of(name).is_some() {
         bot_keys_save(shared, &vals);
         let all = docksets::saved(&shared.borrow().web.prefs, name, &vals);
@@ -12405,7 +12445,7 @@ fn panel_save(shared: &Shared, name: &str, vals: serde_json::Map<String, serde_j
         let changes = { let p = &shared.borrow().web.prefs; if let Some(k) = name.strip_prefix("alert:") { alerts::edit_save(p, k, &vals) } else { alerts::list_save(p, &vals) } };
         for (k, v) in changes { pref_put(shared, k, v); }
         push_out(shared, true);
-        if name.starts_with("alert:") { panel_open(shared, "alertlist"); return; }
+        if name.starts_with("alert:") { panel_open(shared, "alerts"); return; }
         PF_EDIT.with(|e| e.borrow_mut().take());
         if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_pf_open(false); ui.set_status("Alerts saved.".into()); }
         return;
@@ -14543,7 +14583,7 @@ fn sl_import_apply(shared: &Shared, list: Vec<slimport::One>, files: Vec<(&'stat
     push_out(shared, true);
     let names: Vec<&str> = list.iter().filter_map(|o| alerts::KINDS.iter().find(|k| k.0 == o.kind).map(|k| k.1)).collect();
     let note = format!("Imported from Streamlabs: {} ({} {}, {} {}){}.", names.join(", "), pics, if pics == 1 { "picture" } else { "pictures" }, sounds, if sounds == 1 { "sound" } else { "sounds" },
-        if skipped > 0 { format!(". {skipped} couldn't come across (not a kind alerts take, or over 20 MB): choose those in Alerts and Their Order") } else { String::new() });
+        if skipped > 0 { format!(". {skipped} couldn't come across (not a kind alerts take, or over 20 MB): choose those in Your Alerts") } else { String::new() });
     if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(note.into()); }
     pf_paint(shared);
 }
@@ -16295,7 +16335,7 @@ fn update_check(shared: &Shared, said: bool) {
                 Ok(Some(rel)) => {
                     // (got ready already: said again only when asked)
                     if UPDATE_READY.with(|r| r.borrow().as_ref().is_some_and(|x| x.0 == rel.version)) {
-                        if said { update_ready_say(&ui, &rel.version); }
+                        if said { update_ready_say(&ui, &rel.version, &rel.notes); }
                         return;
                     }
                     ui.set_update_note(format!("OmniPulse {} is out (this is {}). {}", rel.version, updater::VERSION, rel.notes).into());
@@ -16324,7 +16364,7 @@ fn update_ahead(shared: &Shared, rel: updater::Release) {
         let _ = weak.upgrade_in_event_loop(move |ui| match got {
             Ok(path) => {
                 UPDATE_READY.with(|r| *r.borrow_mut() = Some((rel.version.clone(), path)));
-                update_ready_say(&ui, &rel.version);
+                update_ready_say(&ui, &rel.version, &rel.notes);
             }
             // (couldn't: offered the usual way, downloaded when you click Update)
             Err(e) => {
@@ -16336,9 +16376,10 @@ fn update_ahead(shared: &Shared, rel: updater::Release) {
 }
 
 /// The update's ready: Settings > About's button, and the status line's
-fn update_ready_say(ui: &AppWindow, version: &str) {
+fn update_ready_say(ui: &AppWindow, version: &str, notes: &str) {
     ui.set_update_label("Restart and Update".into());
-    ui.set_update_note(format!("OmniPulse {version} is ready to install (this is {}). Click Restart and Update when it suits you.", updater::VERSION).into());
+    // (its notes kept, after the word that it's ready)
+    ui.set_update_note(format!("OmniPulse {version} is ready to install (this is {}). Click Restart and Update when it suits you. {notes}", updater::VERSION).trim_end().into());
     say_with(ui, &format!("OmniPulse {version} is ready."), vec![("Restart and Update", StatusAct::Update), ("Later", StatusAct::Dismiss)]);
 }
 
@@ -19686,6 +19727,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 v
             }
             // (an alert's editor: its sound's waveform at the top, and MyInstants' results (made up))
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertpage") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (11, "ppress:alEdit:follow"), (13, "click:933,513"), (14, "keys:Pals"), (16, "click:933,587"), (17, "keys:Yo {user}"), (21, "click:456,429"), (23, "sidesfirst"), (24, "scroll:400"), (26, "sideopen"), (27, "mifake"), (29, "scroll:1200"), (31, "sidesfirst"), (33, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alerttype") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (12, "click:725,284"), (13, "keys:Hello"), (15, "sideopen"), (40, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertedit") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (13, "mifake"), (15, "scroll:350"), (17, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("previews") { vec![(6, "size:1500:950"), (8, "openpanel:widget"), (12, "scroll:500"), (14, "openpanel:multichat"), (18, "end")] }
             // (the first-run setup, each step, in a narrow window and a wide one: run with APPDATA set to an empty folder)
@@ -20674,6 +20717,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 "mifake" => {
                     PF_EDIT.with(|e| if let Some((_, v)) = e.borrow_mut().as_mut() { v.insert("mi.q".into(), serde_json::json!("airhorn")); v.insert("mi.hits".into(), serde_json::json!([{ "name": "DJ Airhorn", "url": "" }, { "name": "Airhorn", "url": "" }, { "name": "Sad Trombone", "url": "" }])); });
                     pf_paint(&s);
+                }
+                // keys pressed, one every 120 ms, into whatever has the focus (as a keyboard would)
+                w if w.starts_with("keys:") => {
+                    let (text, weak) = (w[5..].to_string(), ui.as_weak());
+                    let tt: &'static slint::Timer = Box::leak(Box::new(slint::Timer::default()));
+                    let mut n = 0usize;
+                    tt.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(120), move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        let Some(c) = text.chars().nth(n) else { tt.stop(); return };
+                        n += 1;
+                        use slint::platform::WindowEvent;
+                        ui.window().dispatch_event(WindowEvent::KeyPressed { text: c.to_string().into() });
+                        ui.window().dispatch_event(WindowEvent::KeyReleased { text: c.to_string().into() });
+                    });
                 }
                 // a click where a pointer would (pressed and let go), in the window's own coordinates
                 w if w.starts_with("click:") => {

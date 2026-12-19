@@ -8310,7 +8310,8 @@ export component AppWindow inherits Window {
     // Island: the pages reach the window's foot, the pill (and the bar it opens into) laid over them
     property <bool> island: root.player-style == "island";
     // (laid over the pages' foot: Tab's tab, or Island: room left under the pages' last rows to scroll past it)
-    property <bool> over-foot: root.tab-style || root.island;
+    // (Tab's tab on the left under a full sidebar sits on the sidebar, not the page: no room kept for it)
+    property <bool> over-foot: (root.tab-style && (root.tab-right || root.side-collapsed || root.slim-side)) || root.island;
     callback player-style-picked(string);
     // Settings > App & Look > Title Bar Colour: "match" (the player bar's colours, changing with the cover), "subtle"
     // (the same, faint) or "plain" (the panel's colour, never changing)
@@ -10553,9 +10554,9 @@ export component AppWindow inherits Window {
                                         padding-top: 12px;
                                         padding-bottom: 12px;
                                         spacing: 10px;
-                                        GroupSwitch { name: "Get Updates Ready by Themselves"; note: "A new version downloads in the background while you use OmniPulse. Then click Restart and Update when it suits you. Nothing installs until you do."; checked <=> root.updates-ahead; toggled(v) => { root.app-pref("updatesAhead", v); } }
+                                        GroupSwitch { name: "Background Update Download"; note: "A new version downloads in the background while you use OmniPulse. Then click Restart and Update when it suits you. Nothing installs until you do."; checked <=> root.updates-ahead; toggled(v) => { root.app-pref("updatesAhead", v); } }
                                         GroupLine { }
-                                        GroupSwitch { name: "Show What's New After an Update"; note: "The first time OmniPulse opens after an update, it shows what changed."; checked <=> root.whats-new-on; toggled(v) => { root.app-pref("whatsNew", v); } }
+                                        GroupSwitch { name: "Display Patch Notes"; note: "The first time OmniPulse opens after an update, it shows what changed."; checked <=> root.whats-new-on; toggled(v) => { root.app-pref("whatsNew", v); } }
                                         GroupLine { }
                                         GroupSwitch { name: "Start With Windows"; note: "OmniPulse opens minimized when you sign in to Windows. With Minimize to Tray on, it waits in the tray."; checked <=> root.start-with-windows; toggled(v) => { root.app-pref("startWithWindows", v); } }
                                     }
@@ -10629,7 +10630,7 @@ export component AppWindow inherits Window {
                                             horizontal-stretch: 1;
                                             alignment: center;
                                             spacing: 2px;
-                                            HiTitle { text: "Run Setup Again"; }
+                                            HiTitle { text: "Initial Setup"; }
                                             Text { text: "The steps from when OmniPulse first opened: your theme, your music, how it sounds and streaming."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                         }
                                         VerticalLayout { alignment: center; Pill { label: "Run Setup"; clicked => { root.setup-go("again"); } } }
@@ -11783,7 +11784,8 @@ export component AppWindow inherits Window {
                             // (its height from its layout, which knows how its notes wrap: a preferred height
                             // reads them as one line)
                             for f[i] in root.pf-fields: Rectangle {
-                             property <bool> bare: f.kind == "note" || f.kind == "tabs" || f.kind == "alerttiles" || f.kind == "alertcanvas";
+                             // (and a lone button with no words beside it: just the button, no card round a small thing)
+                             property <bool> bare: f.kind == "note" || f.kind == "tabs" || f.kind == "alerttiles" || f.kind == "alertcanvas" || (f.kind == "button" && f.label == "" && f.note == "");
                              background: self.bare ? transparent : Theme.panel;
                              border-radius: self.bare ? 0px : 12px;
                              border-width: self.bare ? 0px : 1px;
@@ -11996,17 +11998,19 @@ export component AppWindow inherits Window {
                               // a switch with its own settings beside it (Alerts: Configure, with it on)
                               if f.kind == "togglecfg" && f.value == "true": VerticalLayout { alignment: center; Pill { label: f.options.length > 0 ? f.options[0] : "Configure"; clicked => { root.pf-set(i, "btn:0"); } } }
                               if f.kind == "togglecfg": CenterToggle { checked: f.value == "true"; toggled => { root.pf-set(i, self.checked ? "true" : "false"); } }
-                              if f.kind == "text" || f.kind == "password" || f.kind == "number": Rectangle {
+                              if f.kind == "text" || f.kind == "password" || f.kind == "number" || f.kind == "search": Rectangle {
                                   clip: true;
-                                  width: 180px;
+                                  width: f.kind == "search" ? 220px : 180px;
                                   height: 34px;
                                   y: (parent.height - self.height) / 2;
                                   border-radius: 8px;
                                   background: Theme.panel;
                                   border-width: 1px;
                                   border-color: Theme.line;
-                                  TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 20px - 2px) { self.sx = parent.width - 20px - 2px - p.x; } }  x: 10px + min(0px, max(parent.width - 20px - self.width, self.sx)); width: max(parent.width - 20px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 14px; single-line: true; input-type: f.kind == "password" ? InputType.password : f.kind == "number" ? InputType.decimal : InputType.text; text: f.value; edited => { root.pf-set(i, self.text); } }
+                                  TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 20px - 2px) { self.sx = parent.width - 20px - 2px - p.x; } }  x: 10px + min(0px, max(parent.width - 20px - self.width, self.sx)); width: max(parent.width - 20px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 14px; single-line: true; input-type: f.kind == "password" ? InputType.password : f.kind == "number" ? InputType.decimal : InputType.text; text: f.value; edited => { root.pf-set(i, self.text); } accepted => { if (f.kind == "search") { root.pf-set(i, "\u{6}" + self.text); } } }
                               }
+                              // (its own button, beside the box: Search)
+                              if f.kind == "search": VerticalLayout { alignment: center; Pill { label: f.options[0]; clicked => { root.pf-set(i, "\u{6}"); } } }
                               // a box for a few lines (a report's words)
                               if f.kind == "area": Rectangle {
                                   width: 380px;
