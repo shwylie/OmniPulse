@@ -129,10 +129,13 @@ fn tokens_on() -> bool {
     tokens_ready() && bot_state(|b| b.2) > crate::now_secs()
 }
 
-/// What makes yt-dlp's lookup a token's: its plugin, its script, and YouTube's web client (which sends one)
+/// What makes yt-dlp's lookup a token's: its plugin and its script, with yt-dlp's own choice of YouTube's
+/// clients (the plugin gives a token to those that need one). Not its mobile web client alone: since
+/// 2026-12-19 that gives every song only its newer streaming (SABR), no address, and every lookup failed
+/// for hours ("Bust Your Windows" was passed over that way)
 fn tokens_args() -> Vec<String> {
     let mut a = crate::pot::ytdlp_args();
-    a.extend(["--extractor-args".into(), "youtube:player_client=mweb".into()]);
+    a.extend(["--extractor-args".into(), "youtube:player_client=default".into()]);
     a
 }
 
@@ -405,8 +408,8 @@ mod tests {
     #[tokio::test]
     async fn with_tokens_set_up_youtube_asking_moves_lookups_onto_them() {
         TEST_TOKENS.with(|t| t.set(true));
-        // (YouTube asks unless it's its web client, with a token)
-        let p = fake("tokens", "echo %* | findstr /c:\"player_client=mweb\" >nul && (echo https://rr1.googlevideo.com/videoplayback?id=tok & exit /b 0)\r\necho ERROR: [youtube] abc: Sign in to confirm you're not a bot. 1>&2\r\nexit /b 1");
+        // (YouTube asks unless it's a lookup with a token)
+        let p = fake("tokens", "echo %* | findstr /c:\"player_client=default\" >nul && (echo https://rr1.googlevideo.com/videoplayback?id=tok & exit /b 0)\r\necho ERROR: [youtube] abc: Sign in to confirm you're not a bot. 1>&2\r\nexit /b 1");
         // (asked: this one again with a token, at once, and it works; YouTube isn't left alone)
         assert_eq!(resolve_with(&p, "x").await.unwrap(), "https://rr1.googlevideo.com/videoplayback?id=tok");
         assert!(bot_wait().is_none() && tokens_on());

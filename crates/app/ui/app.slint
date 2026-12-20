@@ -431,6 +431,16 @@ export struct MenuEntry { cat: string, label: string, head: bool, hit: bool }
 /// shown unless its group is folded or it isn't what's searched for
 /// A Channel Points reward to make (Twitch, Kick or both), and whether an action's made for it
 export struct RewardForm { title: string, cost: string, prompt: string, input: bool, cooldown: string, per-stream: string, per-user: string, skip: bool, where: string, colour: color, action: bool }
+/// The chatbot's Simple view: a part of a rule's sentence (kind 0: words, 1: what starts it, 2: a step, its number in node)
+export struct SimplePart { text: string, kind: int, node: int }
+/// A rule in the Simple view: which action (at), its name, on or off, its sentence; custom: too much for one
+export struct SimpleRule { at: int, name: string, on: bool, parts: [SimplePart], custom: bool }
+/// A Quick Setup switch
+export struct QuickTile { id: string, title: string, note: string, on: bool }
+/// A tile of the command wizard: what starts a rule, or what it does
+export struct WizTile { id: string, title: string, note: string, icon: string, on: bool }
+/// A line of Try It Out's pretend chat (who empty: what happens)
+export struct WizLine { who: string, text: string }
 export struct FlowItem { name: string, summary: string, on: bool, group: string, head: bool, shown: bool, count: int, shut: bool, marked: bool }
 /// A slice of the Ring visualiser: its outline, and where it is from the foot (0, the bass) to the top (1)
 export struct RingPiece { d: string, f: float }
@@ -1900,6 +1910,449 @@ component FlowCard inherits Rectangle {
         }
         if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
         FlowFieldsView { fields: root.fields; changed(i, v) => { root.changed(i, v); } picked(i, k) => { root.picked(i, k); } }
+    }
+}
+
+/// The Simple view's and the wizard's icons, by name
+component NamedGlyph inherits Glyph {
+    in property <string> name;
+    d: root.name == "chat" ? Icons.chat : root.name == "heart-out" ? Icons.heart-out : root.name == "star-out" ? Icons.star-out : root.name == "search" ? Icons.search
+        : root.name == "repeat" ? Icons.repeat : root.name == "key" ? Icons.key : root.name == "queue" ? Icons.queue : root.name == "actions" ? Icons.actions
+        : root.name == "send" ? Icons.send : root.name == "dice" ? Icons.dice : root.name == "volume" ? Icons.volume : root.name == "bell" ? Icons.bell
+        : root.name == "broadcast" ? Icons.broadcast : root.name == "copy" ? Icons.copy : root.name == "panes" ? Icons.panes : root.name == "lyrics" ? Icons.lyrics
+        : root.name == "bulb" ? Icons.bulb : Icons.add;
+}
+
+/// A sentence's coloured part: what starts it (the accent) or a step (the second accent); clicked to change it
+component SentenceChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> step;
+    callback clicked;
+    property <color> c: root.step ? Theme.accent-2 : Theme.accent;
+    width: min(260px, sct.preferred-width + 18px);
+    height: 26px;
+    border-radius: 7px;
+    background: scta.has-hover ? root.c.with-alpha(0.3) : root.c.with-alpha(0.16);
+    border-width: 1px;
+    border-color: root.c.with-alpha(0.55);
+    sct := Text { x: 9px; width: parent.width - 18px; text: root.text; color: root.c.mix(Theme.text, 0.45); font-size: 13px; vertical-alignment: center; overflow: elide; }
+    scta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+}
+
+/// The accent button: Add a Rule, Next, Save
+component GlowButton inherits Rectangle {
+    in property <string> label;
+    in property <string> d;
+    callback clicked;
+    width: gbl.preferred-width + (root.d == "" ? 32px : 54px);
+    height: 38px;
+    border-radius: 19px;
+    background: gba.has-hover ? Theme.accent.brighter(0.12) : Theme.accent;
+    opacity: gba.pressed ? 0.85 : 1;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 7px;
+        if root.d != "": VerticalLayout { alignment: center; Glyph { d: root.d; width: 15px; height: 15px; fill: Theme.on-accent; } }
+        gbl := Text { text: root.label; color: Theme.on-accent; font-size: 13px; font-weight: 800; vertical-alignment: center; }
+    }
+    gba := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+}
+
+/// Settings > Chatbot > Actions, Simple: Quick Setup's switches, then your rules as sentences
+component SimpleView inherits VerticalLayout {
+    in property <[QuickTile]> quick;
+    in property <[SimpleRule]> rules;
+    in property <bool> undo;
+    callback act(string);
+    property <length> gap: 10px;
+    property <length> tile-h: 64px;
+    spacing: 10px;
+    ScrollView {
+        vertical-stretch: 1;
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            alignment: start;
+            spacing: 10px;
+            padding-right: 12px;
+            padding-bottom: 12px;
+            Text { text: "Quick Setup: Turn On What You Want"; color: Theme.muted; font-size: 13px; font-weight: 700; }
+            Rectangle {
+                height: ceil(root.quick.length / 3) * (root.tile-h + root.gap) - root.gap;
+                for q[i] in root.quick: Rectangle {
+                    x: mod(i, 3) * (self.width + root.gap);
+                    y: floor(i / 3) * (root.tile-h + root.gap);
+                    width: (parent.width - 2 * root.gap) / 3;
+                    height: root.tile-h;
+                    border-radius: 12px;
+                    background: q.on ? Theme.elevated : Theme.panel;
+                    border-width: 1px;
+                    border-color: q.on ? Theme.accent.with-alpha(0.45) : Theme.line;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Text { text: q.title; color: Theme.text; font-size: 13px; font-weight: 700; overflow: elide; }
+                            Text { text: q.note; color: Theme.muted; font-size: 11px; overflow: elide; }
+                        }
+                        // (its wording: the wizard, at Make It Yours)
+                        if q.on && q.id != "requests": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: qet.preferred-width + 20px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: qea.has-hover ? Theme.accent.with-alpha(0.22) : transparent;
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.6);
+                                qet := Text { text: "Edit"; color: Theme.text; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
+                                qea := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("quick-edit:" + q.id); } }
+                            }
+                        }
+                        CenterToggle { checked: q.on; toggled => { root.act("quick:" + q.id); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 8px;
+                Text { text: "Your Rules"; color: Theme.muted; font-size: 13px; font-weight: 700; horizontal-stretch: 1; }
+                if root.rules.length > 0: Text { text: "Click any coloured part to change it"; color: Theme.accent; font-size: 12px; }
+            }
+            if root.rules.length == 0: Text { text: "No rules of your own yet. Click Add a Rule, and the wizard walks you through making one."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            for r in root.rules: Rectangle {
+                height: 52px;
+                border-radius: 12px;
+                background: r.custom ? transparent : Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                // (a custom rule: dashed, as in the mockup, shown with a fainter border)
+                opacity: r.on ? 1 : 0.6;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 10px;
+                    CenterToggle { checked: r.on; toggled => { root.act("on:" + r.at); } }
+                    if !r.custom: HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 0px;
+                        for p in r.parts: HorizontalLayout {
+                            padding-left: p.text == "," ? 1px : 6px;
+                            if p.kind == 0: Text { text: p.text; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            if p.kind != 0: VerticalLayout { alignment: center; SentenceChip { text: p.text; step: p.kind == 2; clicked => { root.act("edit:" + r.at + ":" + p.node); } } }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                    if r.custom: HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Glyph { d: Icons.actions; width: 14px; height: 14px; fill: Theme.muted; } }
+                        Text { text: r.name + ": a custom rule"; color: Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        Text {
+                            text: "Open in Full Editor";
+                            color: rfa.has-hover ? Theme.text : Theme.accent;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            rfa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("full:" + r.at); } }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            tip: "More";
+                            d: Icons.more;
+                            size: 30px;
+                            clicked => { rmenu.show(); }
+                        }
+                    }
+                }
+                rmenu := PopupWindow {
+                    x: parent.width - 220px;
+                    y: parent.height - 6px;
+                    width: 210px;
+                    PopBeat { }
+                    Rectangle {
+                        background: Theme.menu;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        VerticalLayout {
+                            padding: 6px;
+                            if !r.custom: MenuRow { label: "Edit With the Wizard"; clicked => { root.act("edit:" + r.at + ":-2"); } }
+                            MenuRow { label: "Open in Full Editor"; clicked => { root.act("full:" + r.at); } }
+                            MenuRow { label: "Duplicate"; clicked => { root.act("copy:" + r.at); } }
+                            MenuRow { label: "Delete"; clicked => { root.act("delete:" + r.at); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        GlowButton { label: "Add a Rule"; d: Icons.add; clicked => { root.act("add"); } }
+        if root.undo: VerticalLayout { alignment: center; Pill { label: "Undo Delete"; clicked => { root.act("undo"); } } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+/// The command wizard: a new rule (or one being changed) a step at a time. It works on the rule itself, kept
+/// switched off till it's saved (a new one taken out again if it's cancelled)
+component CommandWizard inherits Rectangle {
+    in property <int> step;
+    in property <bool> new;
+    in property <[WizTile]> starts;
+    in property <[WizTile]> dos;
+    in property <[SimplePart]> chain;
+    in property <[WizLine]> lines;
+    in property <[SimplePart]> parts;
+    in property <[bool]> words;
+    in property <string> name;
+    in property <string> more-start;
+    in property <FlowNode> trigger;
+    in property <[FlowNode]> steps;
+    in property <[MenuEntry]> trigger-menu;
+    in property <[MenuEntry]> step-menu;
+    callback act(string);
+    callback trigger-type(int);
+    callback step-add(int);
+    callback menu-query(bool, string);
+    callback field(int, int, string);
+    callback name-edited(string);
+    property <[string]> titles: ["What Should Start It?", "What Should Happen?", "Make It Yours", "Try It Out"];
+    property <[string]> subs: ["Pick one. You can change it later.", "Add as many as you like. They run in order, left to right.", "Fill in the words and choices. Most are ready as they are.", "This is how it plays in your chat. Nothing is sent."];
+    background: #000000a0;
+    TouchArea { }
+    card := Rectangle {
+        width: min(820px, parent.width - 60px);
+        height: min(640px, parent.height - 40px);
+        border-radius: 18px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        clip: true;
+        Rectangle { x: parent.width - 260px; y: -200px; width: 420px; height: 420px; background: @radial-gradient(circle, Theme.accent.with-alpha(0.32) 0%, transparent 70%); }
+        Rectangle { x: -170px; y: parent.height - 200px; width: 380px; height: 380px; background: @radial-gradient(circle, Theme.accent-2.with-alpha(0.26) 0%, transparent 70%); }
+        VerticalLayout {
+            padding: 26px;
+            padding-bottom: 20px;
+            spacing: 10px;
+            Text { text: (root.new ? "NEW RULE" : "CHANGE A RULE") + "  \u{b7}  STEP " + root.step + " OF 4"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+            HorizontalLayout {
+                spacing: 6px;
+                for k in 4: Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: root.step > k ? @linear-gradient(90deg, Theme.accent 0%, Theme.accent-2 100%) : Theme.line;
+                    wsa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("go:" + (k + 1)); } }
+                }
+            }
+            Text { text: root.titles[root.step - 1]; color: Theme.text; font-size: 26px; font-weight: 800; font-family: Theme.head-font; }
+            Text { text: root.subs[root.step - 1]; color: Theme.muted; font-size: 13px; }
+            // (1: what starts it)
+            if root.step == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+                Rectangle {
+                    height: 2 * 92px + 10px;
+                    for t[i] in root.starts: Rectangle {
+                        x: mod(i, 4) * (self.width + 10px);
+                        y: floor(i / 4) * 102px;
+                        width: (parent.width - 30px) / 4;
+                        height: 92px;
+                        border-radius: 12px;
+                        background: t.on ? Theme.accent.with-alpha(0.16) : sta.has-hover ? Theme.elevated : Theme.elevated.with-alpha(0.7);
+                        border-width: t.on ? 2px : 1px;
+                        border-color: t.on ? Theme.accent : Theme.line;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 4px;
+                            NamedGlyph { name: t.icon; width: 22px; height: 22px; fill: Theme.accent; }
+                            Text { text: t.title; color: Theme.text; font-size: 13px; font-weight: 700; wrap: word-wrap; }
+                            Text { text: t.note; color: Theme.muted; font-size: 11px; overflow: elide; }
+                        }
+                        sta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("start:" + t.id); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Something else?"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                    GroupedPicker { entries: root.trigger-menu; label: root.more-start; placeholder: "Pick from everything"; picked(k) => { root.trigger-type(k); } query(t) => { root.menu-query(true, t); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+            // (2: what it does, in order)
+            if root.step == 2: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 6px;
+                    if root.chain.length == 0: Text { text: "Nothing yet: pick what it does below."; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    for c[i] in root.chain: HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 6px;
+                        if i > 0: Text { horizontal-stretch: 0; text: "\u{2192}"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            width: cht.preferred-width + 40px;
+                            border-radius: 15px;
+                            background: Theme.accent-2.with-alpha(0.16);
+                            border-width: 1px;
+                            border-color: Theme.accent-2.with-alpha(0.55);
+                            cht := Text { x: 12px; text: c.text; color: Theme.accent-2.mix(Theme.text, 0.45); font-size: 12px; vertical-alignment: center; }
+                            Text {
+                                x: parent.width - 20px;
+                                text: "\u{d7}";
+                                color: chx.has-hover ? Theme.text : Theme.muted;
+                                font-size: 15px;
+                                vertical-alignment: center;
+                                chx := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("drop:" + c.node); } }
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Rectangle {
+                    height: 3 * 64px + 2 * 10px;
+                    for t[i] in root.dos: Rectangle {
+                        x: mod(i, 3) * (self.width + 10px);
+                        y: floor(i / 3) * 74px;
+                        width: (parent.width - 20px) / 3;
+                        height: 64px;
+                        border-radius: 12px;
+                        background: t.on ? Theme.accent-2.with-alpha(0.16) : dta.has-hover ? Theme.elevated : Theme.elevated.with-alpha(0.7);
+                        border-width: t.on ? 2px : 1px;
+                        border-color: t.on ? Theme.accent-2 : Theme.line;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; NamedGlyph { name: t.icon; width: 20px; height: 20px; fill: Theme.accent-2; } }
+                            Text { text: t.title; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        }
+                        dta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("do:" + t.id); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Something else?"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
+                    GroupedPicker { entries: root.step-menu; label: ""; placeholder: "Add from everything"; picked(k) => { root.step-add(k); } query(t) => { root.menu-query(false, t); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+            // (3: its words and choices)
+            if root.step == 3: ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 12px;
+                    padding-right: 12px;
+                    Rectangle {
+                        border-radius: 12px;
+                        background: Theme.bg.with-alpha(0.6);
+                        border-width: 1px;
+                        border-color: Theme.accent.with-alpha(0.5);
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text { text: "IT STARTS WHEN  \u{b7}  " + root.trigger.label; color: Theme.accent; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+                            FlowFieldsView { fields: root.trigger.fields; changed(i, v) => { root.field(-1, i, v); } picked(i, k) => { root.field(-1, i, "\u{2}" + k); } }
+                        }
+                    }
+                    for st[n] in root.steps: Rectangle {
+                        border-radius: 12px;
+                        background: Theme.bg.with-alpha(0.6);
+                        border-width: 1px;
+                        border-color: Theme.accent-2.with-alpha(0.45);
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            Text { text: "THEN " + (n + 1) + "  \u{b7}  " + st.label; color: Theme.accent-2; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+                            if st.fields.length == 0: Text { text: st.note != "" ? st.note : "Nothing to fill in."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                            FlowFieldsView { fields: st.fields; changed(i, v) => { root.field(n, i, v); } picked(i, k) => { root.field(n, i, "\u{2}" + k); } }
+                            if root.words[n]: HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: "Add to the message:"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                Pill { label: "Their Name"; clicked => { root.act("word:" + n + ":0"); } }
+                                Pill { label: "Who They Named"; clicked => { root.act("word:" + n + ":1"); } }
+                                Pill { label: "What They Typed"; clicked => { root.act("word:" + n + ":2"); } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if root.words[n]: Text { text: "In the message they show as %user% (their name), %input0% (who they named) and %rawInput% (what they typed). Try It Out shows them filled in."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                        }
+                    }
+                }
+            }
+            // (4: Try It Out)
+            if root.step == 4: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 12px;
+                Rectangle {
+                    border-radius: 12px;
+                    background: Theme.bg.with-alpha(0.7);
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+                        for l in root.lines: HorizontalLayout {
+                            spacing: 6px;
+                            if l.who != "": Text { text: l.who + ":"; color: l.who == "OmniPulse" ? Theme.accent-2 : Theme.accent; font-size: 13px; font-weight: 800; }
+                            Text { text: l.text; color: l.who == "" ? Theme.muted : Theme.text; font-size: 13px; font-italic: l.who == ""; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 0px;
+                    for p in root.parts: HorizontalLayout {
+                        padding-left: p.text == "," ? 1px : 6px;
+                        if p.kind == 0: Text { text: p.text; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                        if p.kind != 0: VerticalLayout { alignment: center; SentenceChip { text: p.text; step: p.kind == 2; clicked => { root.act(p.kind == 1 ? "go:1" : "go:3"); } } }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: "Its Name"; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle {
+                        clip: true;
+                        width: 280px;
+                        height: 34px;
+                        border-radius: 8px;
+                        background: Theme.bg;
+                        border-width: 1px;
+                        border-color: wnti.has-focus ? Theme.accent : Theme.line;
+                        wnti := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: root.name; edited => { root.name-edited(self.text); } }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Rectangle { vertical-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.step == 1 ? "Cancel" : "Back";
+                    color: wba.has-hover ? Theme.text : Theme.muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    wba := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(root.step == 1 ? "cancel" : "back"); } }
+                }
+                if root.step > 1: Text {
+                    text: "Cancel";
+                    color: wca.has-hover ? Theme.text : Theme.muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    wca := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("cancel"); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                GlowButton { label: root.step == 4 ? "Save Rule" : "Next"; clicked => { root.act(root.step == 4 ? "save" : "next"); } }
+            }
+        }
     }
 }
 
@@ -8646,6 +9099,23 @@ export component AppWindow inherits Window {
     // the chatbot's Actions page: its actions, the one picked (its name, on or off, its trigger and steps),
     // and the kinds of trigger and step there are, and New Action's templates
     in-out property <bool> flow-open;
+    // the chatbot's Simple view and its command wizard (simple.rs)
+    in-out property <bool> simple-view: true;
+    in property <[QuickTile]> simple-quick;
+    in property <[SimpleRule]> simple-rules;
+    in property <bool> simple-undo;
+    in-out property <bool> wiz-open;
+    in property <int> wiz-step: 1;
+    in property <bool> wiz-new;
+    in property <[WizTile]> wiz-starts;
+    in property <[WizTile]> wiz-dos;
+    in property <[SimplePart]> wiz-chain;
+    in property <[WizLine]> wiz-lines;
+    in property <[SimplePart]> wiz-parts;
+    in property <[bool]> wiz-words;
+    in property <string> wiz-more;
+    callback simple-act(string);
+    callback wiz-act(string);
     in property <[FlowItem]> flow-items;
     in property <int> flow-sel: -1;
     // (Song Requests: the chatbot's own, as a group of their own at the top, folded at first; picked, its
@@ -12127,8 +12597,31 @@ export component AppWindow inherits Window {
                             }
                             Text { text: "\u{203a}"; color: Theme.muted; font-size: 26px; vertical-alignment: center; }
                             Text { text: "Actions"; color: Theme.text; font-size: 28px; font-weight: 800; font-family: Theme.head-font; vertical-alignment: center; horizontal-stretch: 1; }
+                            // (Simple or the Full Editor: kept)
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: sgs.preferred-width + 6px;
+                                    height: 34px;
+                                    border-radius: 9px;
+                                    background: Theme.elevated;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    sgs := HorizontalLayout {
+                                        padding: 3px;
+                                        spacing: 2px;
+                                        for m[i] in ["Simple", "Full Editor"]: Rectangle {
+                                            width: sgt.preferred-width + 24px;
+                                            border-radius: 7px;
+                                            background: (i == 0) == root.simple-view ? Theme.accent : sga.has-hover ? Theme.panel : transparent;
+                                            sgt := Text { text: m; color: (i == 0) == root.simple-view ? Theme.on-accent : Theme.muted; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                                            sga := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.simple-act(i == 0 ? "mode:simple" : "mode:full"); } }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        HorizontalLayout {
+                        if !root.simple-view: HorizontalLayout {
                             vertical-stretch: 1;
                             spacing: 18px;
                             // the actions
@@ -12626,8 +13119,39 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+                        // (Simple: Quick Setup and your rules as sentences)
+                        if root.simple-view: SimpleView {
+                            vertical-stretch: 1;
+                            quick: root.simple-quick;
+                            rules: root.simple-rules;
+                            undo: root.simple-undo;
+                            act(a) => { root.simple-act(a); }
+                        }
                         // (clear of the player's tab, laid over the page's foot)
                         if root.over-foot: Rectangle { height: 64px; }
+                    }
+                    // ---- the command wizard, over the page ----
+                    if root.wiz-open: CommandWizard {
+                        step: root.wiz-step;
+                        new: root.wiz-new;
+                        starts: root.wiz-starts;
+                        dos: root.wiz-dos;
+                        chain: root.wiz-chain;
+                        lines: root.wiz-lines;
+                        parts: root.wiz-parts;
+                        words: root.wiz-words;
+                        name: root.flow-name;
+                        more-start: root.wiz-more;
+                        trigger: root.flow-trigger;
+                        steps: root.flow-steps;
+                        trigger-menu: root.flow-trigger-menu;
+                        step-menu: root.flow-step-menu;
+                        act(a) => { root.wiz-act(a); }
+                        trigger-type(k) => { root.flow-trigger-type(k); root.wiz-act("picked-start"); }
+                        step-add(k) => { root.flow-step-add(k); root.wiz-act("picked-do"); }
+                        menu-query(t, q) => { root.flow-menu-query(t, q); }
+                        field(n, i, v) => { root.flow-field(n, i, v); }
+                        name-edited(t) => { root.flow-name-edited(t); }
                     }
                     // ---- a new Channel Points reward: what it's called and costs, and how it behaves ----
                     if root.reward-make-open: Rectangle {

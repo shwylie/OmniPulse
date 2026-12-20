@@ -69,6 +69,7 @@ mod queue;
 mod requests;
 mod sound;
 mod share;
+mod simple;
 mod sources;
 mod streamsafe;
 mod tiktok;
@@ -5717,6 +5718,9 @@ fn flows_open(shared: &Shared) {
     ui.set_flow_templates(strs(flows::templates().into_iter().map(|t| t.0).collect()));
     flow_gallery_paint(&ui, "");
     ui.set_flow_req(false);
+    WIZ.with(|w| w.borrow_mut().take());
+    SIMPLE_UNDO.with(|u| u.borrow_mut().take());
+    ui.set_simple_view(shared.borrow().web.prefs["actionsView"].as_str() != Some("full"));
     flows_paint(shared);
     ui.set_flow_open(true);
     picks_refresh(shared, false);
@@ -5871,6 +5875,12 @@ fn flow_items_empty(empty: &[String], find: &str) -> Vec<FlowItem> {
 
 /// The page drawn again: the list, and the picked one's flow
 fn flows_paint(shared: &Shared) {
+    flows_paint_full(shared);
+    simple_paint(shared);
+    wiz_paint(shared);
+}
+
+fn flows_paint_full(shared: &Shared) {
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     // (in their groups' order: put there as it's painted, not as a group's typed in)
     let (list, sel) = FLOW.with(|f| { let mut f = f.borrow_mut(); let (mut list, sel) = (std::mem::take(&mut f.0), f.1); let sel = flows_sort(sel, &mut list); *f = (list, sel); f.clone() });
@@ -5961,6 +5971,7 @@ fn flow_list_act(shared: &Shared, i: i32, what: &str, v: &str) {
 
 /// The picked one's line in the list, drawn again where it is (its name or trigger typed in)
 fn flows_item_paint(shared: &Shared) {
+    if wiz_at().is_some() { wiz_paint(shared); }
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     let (list, sel) = FLOW.with(|f| f.borrow().clone());
     if (sel >= 0) && (sel as usize) < list.len() {
@@ -5975,6 +5986,259 @@ fn flows_item_paint(shared: &Shared) {
             m.set_row_data(sel as usize, it);
         }
     }
+}
+
+// ---------- the chatbot's Simple view and its command wizard (simple.rs) ----------
+
+/// The wizard open: on which action (its place in the list), at which step, and the action as it was before
+/// (None: a new one, taken out again if it's cancelled)
+struct Wiz { at: usize, step: i32, orig: Option<serde_json::Value> }
+
+thread_local! {
+    static WIZ: RefCell<Option<Wiz>> = const { RefCell::new(None) };
+    /// the last rule deleted in the Simple view, and where it was, for Undo Delete
+    static SIMPLE_UNDO: RefCell<Option<(usize, serde_json::Value)>> = const { RefCell::new(None) };
+}
+
+fn wiz_at() -> Option<usize> { WIZ.with(|w| w.borrow().as_ref().map(|w| w.at)) }
+
+/// Song requests on or off (the chatbot's own setting, on unless it's been switched off)
+fn requests_on(shared: &Shared) -> bool {
+    match bot_current(shared).get(simple::QUICK_SETTING) { Some(serde_json::Value::Bool(b)) => *b, Some(serde_json::Value::String(x)) => x == "true", _ => true }
+}
+
+fn simple_parts(parts: Vec<simple::Part>) -> ModelRc<SimplePart> {
+    ModelRc::from(Rc::new(VecModel::from(parts.into_iter().map(|p| SimplePart { text: p.text.into(), kind: p.kind, node: p.node }).collect::<Vec<_>>())))
+}
+
+/// Quick Setup's switches and your rules, as the actions are now
+fn simple_paint(shared: &Shared) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let list = FLOW.with(|f| f.borrow().0.clone());
+    let req = requests_on(shared);
+    let quick: Vec<QuickTile> = simple::QUICK.iter().map(|(id, title, note)| QuickTile {
+        id: (*id).into(), title: (*title).into(), note: (*note).into(),
+        on: if *id == simple::QUICK_SETTING { req } else { simple::quick_find(&list, id).is_some_and(|i| list[i]["on"].as_bool() != Some(false)) },
+    }).collect();
+    ui.set_simple_quick(ModelRc::from(Rc::new(VecModel::from(quick))));
+    let rules: Vec<SimpleRule> = simple::rules(&list, wiz_at()).into_iter().map(|r| SimpleRule { at: r.at as i32, name: r.name.into(), on: r.on, parts: simple_parts(r.parts), custom: r.custom }).collect();
+    ui.set_simple_rules(ModelRc::from(Rc::new(VecModel::from(rules))));
+    ui.set_simple_undo(SIMPLE_UNDO.with(|u| u.borrow().is_some()));
+}
+
+/// The wizard as its rule is now (nothing of the fields it shows: those are the Full Editor's own, painted by
+/// flows_paint, so what's being typed is left alone)
+fn wiz_paint(shared: &Shared) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let Some((at, step, new)) = WIZ.with(|w| w.borrow().as_ref().map(|w| (w.at, w.step, w.orig.is_none()))) else { ui.set_wiz_open(false); return };
+    let Some(a) = FLOW.with(|f| f.borrow().0.get(at).cloned()) else { ui.set_wiz_open(false); return };
+    let start = simple::start_of(&a["trigger"]);
+    let tiles = |v: Vec<WizTile>| ModelRc::from(Rc::new(VecModel::from(v)));
+    ui.set_wiz_starts(tiles(simple::STARTS.iter().map(|(id, title, note, icon)| WizTile { id: (*id).into(), title: (*title).into(), note: (*note).into(), icon: (*icon).into(), on: *id == start }).collect()));
+    let steps: Vec<serde_json::Value> = a["steps"].as_array().cloned().unwrap_or_default();
+    ui.set_wiz_dos(tiles(simple::DOS.iter().map(|(id, title, icon)| WizTile { id: (*id).into(), title: (*title).into(), note: "".into(), icon: (*icon).into(), on: steps.iter().any(|s| s["type"].as_str() == Some(id)) }).collect()));
+    ui.set_wiz_more(if start.is_empty() { flow_node(flows::TRIGGERS, &a["trigger"]).label } else { "".into() });
+    let name_of = |s: &serde_json::Value| { let id = s["type"].as_str().unwrap_or(""); simple::DOS.iter().find(|d| d.0 == id).map(|d| d.1.to_string()).or_else(|| flows::kind_of(flows::STEPS, id).map(|k| k.label.to_string())).unwrap_or_default() };
+    ui.set_wiz_chain(simple_parts(steps.iter().enumerate().map(|(i, s)| simple::Part { text: name_of(s), kind: 2, node: i as i32 }).collect()));
+    ui.set_wiz_words(ModelRc::from(Rc::new(VecModel::from(steps.iter().map(|s| simple::takes_words(s["type"].as_str().unwrap_or("")).is_some()).collect::<Vec<_>>()))));
+    ui.set_wiz_lines(ModelRc::from(Rc::new(VecModel::from(simple::preview(&a).into_iter().map(|l| WizLine { who: l.who.into(), text: l.text.into() }).collect::<Vec<_>>()))));
+    ui.set_wiz_parts(simple_parts(simple::sentence(&a)));
+    ui.set_wiz_step(step);
+    ui.set_wiz_new(new);
+    ui.set_wiz_open(true);
+}
+
+/// The wizard opened on an action, at a step
+fn wiz_begin(shared: &Shared, at: usize, orig: Option<serde_json::Value>, step: i32) {
+    WIZ.with(|w| *w.borrow_mut() = Some(Wiz { at, step, orig }));
+    FLOW.with(|f| f.borrow_mut().1 = at as i32);
+    flows_paint(shared);
+}
+
+/// A new rule's name, once it's clear what it is ("!hug" makes "Hug"), if it's still the one it was given
+fn wiz_name(shared: &Shared) {
+    flow_change(shared, |a| {
+        if a["name"].as_str() != Some("New Rule") { return; }
+        let t = &a["trigger"];
+        let name = match t["type"].as_str() {
+            Some("command") => { let c = t["command"].as_str().unwrap_or("").trim_start_matches('!').to_string(); let mut ch = c.chars(); ch.next().map(|f| f.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default() }
+            _ => { let w = simple::start_words(t).0; let mut ch = w.chars(); ch.next().map(|f| f.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default() }
+        };
+        if !name.is_empty() { a["name"] = serde_json::json!(name); }
+    });
+    let free = FLOW.with(|f| { let f = f.borrow(); let at = f.1 as usize; let others: Vec<serde_json::Value> = f.0.iter().enumerate().filter(|(i, _)| *i != at).map(|x| x.1.clone()).collect(); f.0.get(at).map(|a| flow_name_free(&others, a["name"].as_str().unwrap_or(""))) });
+    if let Some(n) = free { flow_change(shared, |a| a["name"] = serde_json::json!(n)); }
+}
+
+fn simple_act(shared: &Shared, act: &str) {
+    let say = |t: &str| if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); };
+    let (cmd, rest) = act.split_once(':').unwrap_or((act, ""));
+    let at = |x: &str| x.split(':').next().and_then(|n| n.parse::<usize>().ok());
+    let len = FLOW.with(|f| f.borrow().0.len());
+    match cmd {
+        "mode" => {
+            pref_put(shared, "actionsView", serde_json::json!(rest));
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_simple_view(rest != "full"); }
+            simple_paint(shared);
+        }
+        "quick" if rest == simple::QUICK_SETTING => { let on = requests_on(shared); flow_req_set(shared, simple::QUICK_SETTING, if on { "false" } else { "true" }); simple_paint(shared); }
+        "quick" => {
+            flow_snap();
+            let list = FLOW.with(|f| f.borrow().0.clone());
+            match simple::quick_find(&list, rest) {
+                Some(i) => FLOW.with(|f| { let a = &mut f.borrow_mut().0[i]; let on = a["on"].as_bool() != Some(false); a["on"] = serde_json::json!(!on); a["quick"] = serde_json::json!(rest); }),
+                None => {
+                    let Some(mut a) = simple::quick_action(rest) else { return };
+                    a["name"] = serde_json::json!(flow_name_free(&list, a["name"].as_str().unwrap_or("")));
+                    FLOW.with(|f| f.borrow_mut().0.push(a));
+                }
+            }
+            flows_save(shared);
+            flows_paint(shared);
+        }
+        "quick-edit" => {
+            let list = FLOW.with(|f| f.borrow().0.clone());
+            let Some(i) = simple::quick_find(&list, rest) else { return };
+            FLOW.with(|f| f.borrow_mut().0[i]["quick"] = serde_json::json!(rest));
+            wiz_begin(shared, i, Some(list[i].clone()), 3);
+        }
+        "on" => {
+            let Some(i) = at(rest).filter(|i| *i < len) else { return };
+            flow_snap();
+            FLOW.with(|f| { let a = &mut f.borrow_mut().0[i]; let on = a["on"].as_bool() != Some(false); a["on"] = serde_json::json!(!on); });
+            flows_save(shared);
+            flows_paint(shared);
+        }
+        "edit" => {
+            let Some(i) = at(rest).filter(|i| *i < len) else { return };
+            let node: i32 = rest.split(':').nth(1).and_then(|n| n.parse().ok()).unwrap_or(-1);
+            let orig = FLOW.with(|f| f.borrow().0[i].clone());
+            wiz_begin(shared, i, Some(orig), if node >= 0 { 3 } else { 1 });
+        }
+        "full" => {
+            let Some(i) = at(rest).filter(|i| *i < len) else { return };
+            pref_put(shared, "actionsView", serde_json::json!("full"));
+            FLOW.with(|f| f.borrow_mut().1 = i as i32);
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_simple_view(false); ui.set_flow_req(false); ui.set_flow_new_open(false); }
+            flows_paint(shared);
+        }
+        "copy" => {
+            let Some(i) = at(rest).filter(|i| *i < len) else { return };
+            flow_snap();
+            FLOW.with(|f| {
+                let mut f = f.borrow_mut();
+                let mut a = f.0[i].clone();
+                if let Some(o) = a.as_object_mut() { o.remove("quick"); }
+                a["name"] = serde_json::json!(flow_name_free(&f.0, a["name"].as_str().unwrap_or("")));
+                f.0.insert(i + 1, a);
+            });
+            flows_save(shared);
+            flows_paint(shared);
+        }
+        "delete" => {
+            let Some(i) = at(rest).filter(|i| *i < len) else { return };
+            flow_snap();
+            let a = FLOW.with(|f| { let mut f = f.borrow_mut(); let a = f.0.remove(i); if f.1 >= f.0.len() as i32 { f.1 = f.0.len() as i32 - 1; } a });
+            say(&format!("Deleted {}.", a["name"].as_str().unwrap_or("the rule")));
+            SIMPLE_UNDO.with(|u| *u.borrow_mut() = Some((i, a)));
+            flows_save(shared);
+            flows_paint(shared);
+        }
+        "undo" => {
+            let Some((i, a)) = SIMPLE_UNDO.with(|u| u.borrow_mut().take()) else { return };
+            FLOW.with(|f| { let mut f = f.borrow_mut(); let i = i.min(f.0.len()); f.0.insert(i, a); });
+            flows_save(shared);
+            flows_paint(shared);
+        }
+        "add" => {
+            flow_snap();
+            let a = serde_json::json!({ "name": "New Rule", "on": false, "trigger": simple::start_trigger("command"), "steps": [] });
+            let i = FLOW.with(|f| { let mut f = f.borrow_mut(); f.0.push(a); f.0.len() - 1 });
+            wiz_begin(shared, i, None, 1);
+        }
+        _ => {}
+    }
+}
+
+fn wiz_act(shared: &Shared, act: &str) {
+    let Some((at, step)) = WIZ.with(|w| w.borrow().as_ref().map(|w| (w.at, w.step))) else { return };
+    let (cmd, rest) = act.split_once(':').unwrap_or((act, ""));
+    let steps_now = || FLOW.with(|f| f.borrow().0.get(at).and_then(|a| a["steps"].as_array().cloned()).unwrap_or_default());
+    let go = |s: &Shared, to: i32| {
+        let to = to.clamp(1, 4);
+        if to > 2 && steps_now().is_empty() {
+            if let Some(ui) = s.borrow().ui.upgrade() { ui.set_status("Pick at least one thing for it to do first.".into()); }
+            WIZ.with(|w| if let Some(w) = w.borrow_mut().as_mut() { w.step = 2; });
+            return wiz_paint(s);
+        }
+        if to == 4 { wiz_name(s); }
+        WIZ.with(|w| if let Some(w) = w.borrow_mut().as_mut() { w.step = to; });
+        flows_paint(s);
+    };
+    match cmd {
+        "start" => {
+            let now = FLOW.with(|f| f.borrow().0.get(at).map(|a| simple::start_of(&a["trigger"]).to_string())).unwrap_or_default();
+            if now != rest { let t = simple::start_trigger(rest); flow_change(shared, |a| a["trigger"] = t); }
+            flows_paint(shared);
+        }
+        "do" => {
+            let id = rest.to_string();
+            flow_change(shared, |a| {
+                if !a["steps"].is_array() { a["steps"] = serde_json::json!([]); }
+                let l = a["steps"].as_array_mut().unwrap();
+                match l.iter().rposition(|s| s["type"].as_str() == Some(&id)) { Some(i) => { l.remove(i); } None => l.push(simple::do_step(&id)) }
+            });
+            flows_paint(shared);
+        }
+        "drop" => {
+            let Ok(n) = rest.parse::<usize>() else { return };
+            flow_change(shared, |a| if let Some(l) = a["steps"].as_array_mut() { if n < l.len() { l.remove(n); } });
+            flows_paint(shared);
+        }
+        "word" => {
+            let mut p = rest.split(':');
+            let (Some(n), Some(k)) = (p.next().and_then(|x| x.parse::<usize>().ok()), p.next().and_then(|x| x.parse::<usize>().ok())) else { return };
+            let Some(word) = simple::WORDS.get(k).map(|w| w.1) else { return };
+            flow_change(shared, |a| {
+                let Some(st) = a["steps"].get_mut(n) else { return };
+                let Some(key) = simple::takes_words(st["type"].as_str().unwrap_or("")) else { return };
+                let now = st[key].as_str().unwrap_or("").to_string();
+                st[key] = serde_json::json!(if now.is_empty() || now.ends_with(' ') || now.ends_with('\n') { format!("{now}{word}") } else { format!("{now} {word}") });
+            });
+            flows_paint(shared);
+        }
+        "picked-start" | "picked-do" => wiz_paint(shared),
+        "next" => go(shared, step + 1),
+        "back" => go(shared, step - 1),
+        "go" => go(shared, rest.parse().unwrap_or(step)),
+        "cancel" => {
+            let Some(w) = WIZ.with(|w| w.borrow_mut().take()) else { return };
+            FLOW.with(|f| {
+                let mut f = f.borrow_mut();
+                match w.orig { Some(a) => { if w.at < f.0.len() { f.0[w.at] = a; } } None => { if w.at < f.0.len() { f.0.remove(w.at); } } }
+                if f.1 >= f.0.len() as i32 { f.1 = f.0.len() as i32 - 1; }
+            });
+            flows_save(shared);
+            flows_paint(shared);
+        }
+        "save" => {
+            let new = WIZ.with(|w| w.borrow().as_ref().is_some_and(|w| w.orig.is_none()));
+            if new { flow_change(shared, |a| a["on"] = serde_json::json!(true)); }
+            WIZ.with(|w| *w.borrow_mut() = None);
+            let name = FLOW.with(|f| f.borrow().0.get(at).and_then(|a| a["name"].as_str().map(String::from))).unwrap_or_default();
+            flows_save(shared);
+            flows_paint(shared);
+            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(format!("Saved {name}.").into()); }
+        }
+        _ => {}
+    }
+}
+
+fn simple_wire(ui: &AppWindow, shared: &Shared) {
+    let s = shared.clone();
+    ui.on_simple_act(move |a| simple_act(&s, &a));
+    let s = shared.clone();
+    ui.on_wiz_act(move |a| wiz_act(&s, &a));
 }
 
 /// A change to the picked action (its JSON), then kept a moment after the last one
@@ -7987,6 +8251,12 @@ fn tick(shared: &Shared, events: &std::sync::mpsc::Receiver<Event>, n: u64) {
         }
         match ev {
             Event::Mixed => mix_started(shared),
+            // (the next song is still loading: what ended is the one before it, left playing under a fade or a
+            // mix, not this one; moving on would pass over a song that hasn't started (2026-12-20: "Bust Your
+            // Windows", a request, loading for 25 s while YouTube failed, was skipped for the song after it))
+            Event::Ended if ui.get_track_loading() => {
+                omnipulse_core::diag::note("the song before ended while the next one was still loading: it isn't skipped");
+            }
             Event::Ended if shared.borrow().repeat == "one" => { CHANGE_HOW.with(|h| h.set("ended")); start(shared) }
             Event::Ended if shared.borrow().closest.is_some() => {
                 let (done, cur) = { let a = shared.borrow(); (a.closest.clone(), a.queue.current().cloned()) };
@@ -18643,6 +18913,7 @@ fn main() -> Result<(), slint::PlatformError> {
         panel_open(&s, &p)
     });
     flows_wire(&ui, &shared);
+    simple_wire(&ui, &shared);
     let s = shared.clone();
     ui.on_set_more(move |key| {
         // (from a Settings page itself, not the Suite's Widgets and Docks: its crumbs as usual)
@@ -19727,6 +19998,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 v
             }
             // (an alert's editor: its sound's waveform at the top, and MyInstants' results (made up))
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("simplewiz") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:add"), (12, "wiz:start:command"), (13, "wiz:next"), (14, "wiz:do:say"), (15, "wiz:do:sound"), (17, "wiz:next"), (19, "wiz:word:0:1"), (21, "wiz:next"), (23, "wiz:save"), (25, "simple:delete:3"), (27, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertpage") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (11, "ppress:alEdit:follow"), (13, "click:933,513"), (14, "keys:Pals"), (16, "click:933,587"), (17, "keys:Yo {user}"), (21, "click:456,429"), (23, "sidesfirst"), (24, "scroll:400"), (26, "sideopen"), (27, "mifake"), (29, "scroll:1200"), (31, "sidesfirst"), (33, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alerttype") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (12, "click:725,284"), (13, "keys:Hello"), (15, "sideopen"), (40, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertedit") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (13, "mifake"), (15, "scroll:350"), (17, "end")] }
@@ -20710,6 +20982,24 @@ fn main() -> Result<(), slint::PlatformError> {
                     let a = s.borrow();
                     println!("selftest: spotify: now \"{}\" at {} ms, paused {}, from its YouTube Music version {}", a.queue.current().map(|t| t.title.clone()).unwrap_or_default(), a.engine.position_ms(), a.engine.is_paused(), MIX_OUT_OK.with(|c| c.get()));
                 }
+                // (the chatbot's Simple view, with sample rules in memory only, and its wizard driven a step at a time)
+                "flowsdemo" => {
+                    ui.invoke_nav("settings".into());
+                    flows_open(&s);
+                    let st = |t: &str, set: serde_json::Value| { let mut d = flows::defaults(flows::STEPS, t); if let (Some(o), Some(x)) = (d.as_object_mut(), set.as_object()) { for (k, v) in x { o.insert(k.clone(), v.clone()); } } d };
+                    let tr = |t: &str, set: serde_json::Value| { let mut d = flows::defaults(flows::TRIGGERS, t); if let (Some(o), Some(x)) = (d.as_object_mut(), set.as_object()) { for (k, v) in x { o.insert(k.clone(), v.clone()); } } d };
+                    let list = vec![
+                        simple::quick_action("follows").unwrap(), simple::quick_action("lurk").unwrap(),
+                        serde_json::json!({ "name": "Discord", "on": true, "trigger": tr("command", serde_json::json!({ "command": "!discord" })), "steps": [st("say", serde_json::json!({ "text": "Join us at discord.gg/omnipulse" }))] }),
+                        serde_json::json!({ "name": "Raid", "on": true, "trigger": tr("event", serde_json::json!({ "event": "raid" })), "steps": [st("sound", serde_json::json!({ "file": "C:\\Sounds\\Airhorn.mp3" })), st("shoutout", serde_json::json!({ "who": "%user%" }))] }),
+                        serde_json::json!({ "name": "Clip", "on": false, "trigger": tr("command", serde_json::json!({ "command": "!clip", "who": "mods" })), "steps": [st("clip", serde_json::json!({})), st("say", serde_json::json!({ "text": "Clipped: %clip%" }))] }),
+                        serde_json::json!({ "name": "Hype Train Lights", "on": true, "trigger": tr("event", serde_json::json!({ "event": "hypetrain" })), "steps": [st("ifblock", serde_json::json!({})), st("lights", serde_json::json!({})), st("endif", serde_json::json!({}))] }),
+                    ];
+                    FLOW.with(|f| *f.borrow_mut() = (list, 0));
+                    flows_paint(&s);
+                }
+                w if w.starts_with("simple:") => simple_act(&s, &w[7..]),
+                w if w.starts_with("wiz:") => wiz_act(&s, &w[4..]),
                 w if w.starts_with("openpanel:") => { ui.invoke_nav("settings".into()); panel_open(&s, &w[10..]); }
                 // (a page's button pressed, as if clicked: "ppress:alEdit:follow")
                 w if w.starts_with("ppress:") => { panel_press(&s, &w[7..]); pf_paint(&s); }
