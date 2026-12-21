@@ -209,15 +209,18 @@ pub fn sentence_text(a: &Value) -> String {
 
 /// One of the Simple view's rules: which action (its place in the list), its name, on or off, its sentence (or
 /// none: a custom rule), and a line about it
-pub struct Rule { pub at: usize, pub name: String, pub on: bool, pub parts: Vec<Part>, pub custom: bool }
+pub struct Rule { pub at: usize, pub name: String, pub on: bool, pub parts: Vec<Part>, pub custom: bool, pub group: String }
 
-/// The Simple view's rules: every action but Quick Setup's and the one the wizard's making
+/// The Simple view's rules: every action but Quick Setup's and the one the wizard's making, by category
+/// (the Full Editor's groups, A to Z, those in none last) and by name in each
 pub fn rules(list: &[Value], drafting: Option<usize>) -> Vec<Rule> {
     let quick: Vec<usize> = QUICK.iter().filter_map(|q| quick_find(list, q.0)).collect();
-    list.iter().enumerate().filter(|(i, _)| !quick.contains(i) && Some(*i) != drafting).map(|(i, a)| {
+    let mut out: Vec<Rule> = list.iter().enumerate().filter(|(i, _)| !quick.contains(i) && Some(*i) != drafting).map(|(i, a)| {
         let custom = !fits(a);
-        Rule { at: i, name: a["name"].as_str().unwrap_or("").to_string(), on: a["on"].as_bool() != Some(false), parts: if custom { Vec::new() } else { sentence(a) }, custom }
-    }).collect()
+        Rule { at: i, name: a["name"].as_str().unwrap_or("").to_string(), on: a["on"].as_bool() != Some(false), parts: if custom { Vec::new() } else { sentence(a) }, custom, group: a["group"].as_str().unwrap_or("").trim().to_string() }
+    }).collect();
+    out.sort_by_key(|r| (r.group.is_empty(), r.group.to_lowercase(), r.name.to_lowercase()));
+    out
 }
 
 /// The wizard's first step: what can start a rule (id, title, what it is, icon name, the trigger made)
@@ -329,6 +332,22 @@ pub fn preview(a: &Value) -> Vec<Line> {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests_sorted {
+    use super::*;
+
+    #[test]
+    fn rules_come_by_category_then_name() {
+        let a = |name: &str, group: &str| json!({ "name": name, "group": group, "on": true, "trigger": { "type": "command", "command": "!x" }, "steps": [] });
+        let list = vec![a("Zebra", ""), a("Dice", "Games"), a("Ban Words", "Moderation"), a("Apple", ""), a("Coin", "games")];
+        let got: Vec<(String, String)> = rules(&list, None).into_iter().map(|r| (r.group, r.name)).collect();
+        let want: Vec<(String, String)> = [("Games", "Dice"), ("games", "Coin"), ("Moderation", "Ban Words"), ("", "Apple"), ("", "Zebra")].iter().map(|(g, n)| (g.to_string(), n.to_string())).collect();
+        // (Games and games: the same category, A to Z by name in it)
+        let mut want = want; want.swap(0, 1);
+        assert_eq!(got, want);
+    }
 }
 
 #[cfg(test)]

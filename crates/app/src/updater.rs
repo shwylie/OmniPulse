@@ -25,6 +25,30 @@ pub struct Release {
     pub notes: String,
     pub url: String,
     pub signature: String,
+    /// a big update: one that changes how some things work. Never got ready or installed by itself: you
+    /// choose to take it, or to stay on the updates for the version you have (stay_line)
+    pub big: bool,
+    /// what a big update changes, in a few plain lines, for that choice
+    pub changes: Vec<String>,
+}
+
+/// A version's line: its first two numbers ("0.6" for 0.6.7). Someone who stays on a line gets its own
+/// updates from then on (scripts/release-native.mjs --stay), not the big one
+pub fn line(v: &str) -> String {
+    let p = parts(v);
+    format!("{}.{}", p.first().copied().unwrap_or(0), p.get(1).copied().unwrap_or(0))
+}
+
+/// The updates for those who stayed on a line (on the relay: /updates/stay-0.6/latest.json)
+fn stay_latest(line: &str) -> String {
+    format!("{}/updates/stay-{line}/latest.json", omnipulse_core::bundled::RELAY_URL)
+}
+
+/// What a check found: the update to offer, and a big update waiting for your choice (or that you stayed off)
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub next: Option<Release>,
+    pub big: Option<Release>,
 }
 
 fn parts(v: &str) -> Vec<u64> {
@@ -43,6 +67,8 @@ fn release_of(v: &Value) -> Option<Release> {
         notes: v["notes"].as_str().unwrap_or("").to_string(),
         url: w["url"].as_str().filter(|u| u.starts_with("https://github.com/shwylie/omnipulse-native-releases/") || u.starts_with(&format!("{}/updates/download/", omnipulse_core::bundled::RELAY_URL)))?.to_string(),
         signature: w["signature"].as_str()?.to_string(),
+        big: v["big"].as_bool().unwrap_or(false),
+        changes: v["changes"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default(),
     })
 }
 
@@ -52,15 +78,37 @@ async fn latest_from(url: &str) -> Result<Release, String> {
     release_of(&v).ok_or_else(|| "the release info isn't readable".to_string())
 }
 
-/// This version's release notes, as the stable channel has them (none if it's moved on since, or isn't there)
+/// This version's release notes, as the stable channel (or this line's stay channel) has them (none if it's moved on since, or isn't there)
 pub async fn notes_now() -> Option<String> {
-    let r = latest_from(&stable_latest()).await.ok()?;
-    (r.version == VERSION && !r.notes.trim().is_empty()).then_some(r.notes)
+    for url in [stable_latest(), stay_latest(&line(VERSION))] {
+        let Ok(r) = latest_from(&url).await else { continue };
+        if r.version == VERSION && !r.notes.trim().is_empty() { return Some(r.notes); }
+    }
+    None
+}
+
+/// What to offer: the latest release if it's newer, unless it's a big update on another line. That one
+/// waits for your choice (`stay`: the line you chose to stay on, if you did): staying, your line's own
+/// updates are offered instead, the big one kept to show in Settings
+pub async fn check(beta: bool, stay: Option<&str>) -> Result<Found, String> {
+    let next = check_channel(beta).await?;
+    let Some(r) = next else { return Ok(Found::default()) };
+    if !(r.big && line(&r.version) != line(VERSION)) { return Ok(Found { next: Some(r), big: None }); }
+    if stay != Some(line(VERSION).as_str()) { return Ok(Found { next: None, big: Some(r) }); }
+    let mine = latest_from(&stay_latest(&line(VERSION))).await.ok().filter(|m| newer(&m.version, VERSION) && line(&m.version) == line(VERSION));
+    Ok(Found { next: mine, big: Some(r) })
+}
+
+/// Whether a check's big update takes this choice (pure, for the tests): offered as usual, waiting for a
+/// choice, or staying on this line
+#[cfg(test)]
+fn waits(r: &Release, stay: Option<&str>) -> &'static str {
+    if !(r.big && line(&r.version) != line(VERSION)) { "offered" } else if stay == Some(line(VERSION).as_str()) { "stayed" } else { "asks" }
 }
 
 /// The latest release on your channel, if it's newer than this one: stable's, or with Beta Updates on, the
 /// newer of stable's and beta's (either one answering is enough)
-pub async fn check(beta: bool) -> Result<Option<Release>, String> {
+async fn check_channel(beta: bool) -> Result<Option<Release>, String> {
     let stable = latest_from(&stable_latest()).await;
     let r = if !beta { stable? } else {
         match (stable, latest_from(LATEST).await) {
@@ -102,6 +150,21 @@ pub fn install(path: &std::path::Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_update_waits_for_your_choice() {
+        let rel = |v: &str, big: bool| Release { version: v.into(), notes: String::new(), url: String::new(), signature: String::new(), big, changes: Vec::new() };
+        assert_eq!(line("0.6.7"), "0.6");
+        assert_eq!(line("1.0.0"), "1.0");
+        let here = line(VERSION);
+        let big_next = rel("99.0.0", true);
+        assert_eq!(waits(&big_next, None), "asks");
+        assert_eq!(waits(&big_next, Some(here.as_str())), "stayed");
+        assert_eq!(waits(&big_next, Some("0.1")), "asks");
+        assert_eq!(waits(&rel("99.0.0", false), None), "offered");
+        // (marked big on your own line: nothing to choose)
+        assert_eq!(waits(&rel(&format!("{here}.99"), true), None), "offered");
+    }
 
     #[test]
     fn versions_compare() {

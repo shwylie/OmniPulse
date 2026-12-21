@@ -215,11 +215,12 @@ export default {
       } });
     }
 
-    // the native app's stable updates, from R2 (put there by scripts/release-native.mjs): latest.json and
+    // the native app's stable updates, from R2 (put there by scripts/release-native.mjs): latest.json (and a
+    // line's own, stay-0.6/latest.json, for those who stayed on it when a big update came), and
     // the installers (betas are on GitHub). Only what's signed with OmniPulse's key is ever run by the app
     if (req.method === "GET" && parts[0] === "updates" && env.UPDATES) {
       const key = parts.slice(1).join("/");
-      const ok = /^stable\/latest\.json$/.test(key) || /^download\/\d+\.\d+\.\d+\/OmniPulse_[\w.-]+\.exe$/.test(key);
+      const ok = /^(stable|stay-\d+\.\d+)\/latest\.json$/.test(key) || /^download\/\d+\.\d+\.\d+\/OmniPulse_[\w.-]+\.exe$/.test(key);
       if (!ok) return json({ error: "not found" }, 404);
       const obj = await env.UPDATES.get(key);
       if (!obj) return json({ error: "not found" }, 404);

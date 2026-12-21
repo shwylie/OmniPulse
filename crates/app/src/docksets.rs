@@ -41,6 +41,8 @@ fn defaults(page: &str) -> Map<String, Value> {
             "split": false, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         "viewers" => json!({ "mods": true, "vips": true, "subs": true, "viewers": true, "counts": true, "search": true, "marks": true, "colors": true, "ago": true, "dot": true, "sort": "active", "size": "13",
             "secs": "600", "hover": true, "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
+        // (the Music Dock: wide or tall (auto: by its shape), Up Next shown, and the other docks' look)
+        "music" => json!({ "layout": "auto", "queue": true, "size": "13", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         "info" => json!({ "now": true, "count": true, "art": true, "hint": true, "size": "13", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         "stats" => json!({ "twitch": true, "kick": true, "live": true, "uptime": true, "viewers": true, "followers": true, "subs": true, "clips": true, "layout": "stack", "size": "13", "follow": true, "look": "app", "style": "plain", "accent": "app", "font": "app", "corners": "app", "density": "normal" }),
         // (the Combined Dock: where each dock goes, "1a" Combined Dock 1's top part, "2c" Combined Dock 2's bottom,
@@ -126,7 +128,7 @@ pub fn saved(prefs: &Value, panel: &str, vals: &Map<String, Value>) -> Value {
 pub fn from_page(prefs: &Value, page: &str, opt: &Value) -> Value {
     let mut all = prefs["dockSet"].as_object().cloned().unwrap_or_default();
     let base = page.trim_end_matches(|c: char| c.is_ascii_digit());
-    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat") && page != "combined" && page != "rally" && page != "pinball" { return Value::Object(all); }
+    if !matches!(base, "chat" | "activity" | "viewers" | "info" | "stats" | "multichat" | "music") && page != "combined" && page != "rally" && page != "pinball" { return Value::Object(all); }
     let base = if page == "rally" || page == "pinball" { page } else { base };
     let base = if page == "combined" { page } else { base };
     let mut m = defaults(base);

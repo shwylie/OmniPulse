@@ -183,7 +183,9 @@ pub async fn spe_liked(known: Vec<String>) -> Result<serde_json::Value, String> 
         .collect()
         .await;
     crate::diag::note(&format!("spotify library: {} liked songs, {} read now", ids.len(), tracks.len()));
-    Ok(serde_json::json!({ "ids": ids, "tracks": tracks }))
+    // (when each was liked, as Spotify keeps it: for the Library's By Date Liked)
+    let added: Vec<u64> = liked.iter().map(|l| l.added_at).collect();
+    Ok(serde_json::json!({ "ids": ids, "tracks": tracks, "added": added }))
 }
 
 /// Your playlists (the ones in your library, in its order: folders left out), from Spotify's own

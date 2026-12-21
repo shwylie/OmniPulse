@@ -32,6 +32,7 @@ const fn pick(key: &'static str, label: &'static str, options: &'static [(&'stat
     Field { key, label, kind: "select", options, default, note }
 }
 
+const VQ_DO: &[(&str, &str)] = &[("join", "Join (the Viewer)"), ("leave", "Leave (the Viewer)"), ("next", "Take the Next"), ("remove", "Remove a Viewer"), ("list", "Just Read It"), ("clear", "Empty It"), ("open", "Open It"), ("close", "Close It")];
 const FROM: &[(&str, &str)] = &[("any", "Any Platform"), ("twitch", "Twitch"), ("kick", "Kick"), ("youtube", "YouTube"), ("tiktok", "TikTok")];
 /// (where a channel change goes: where the action came from, or a platform, or both)
 const WHERE: &[(&str, &str)] = &[("here", "Where It Came From"), ("twitch", "Twitch"), ("kick", "Kick"), ("both", "Twitch and Kick")];
@@ -126,7 +127,7 @@ const ALERTS: &[(&str, &str)] = &[
 
 /// What can start an action
 pub const TRIGGERS: &[Kind] = &[
-    Kind { id: "command", label: "A Chat Command", note: "Gives its steps %user% (who typed it), %rawInput% (what came after it), %input0%, %input1%... (each word of that), %emotes% and %emoteurls% (the message's emotes and their pictures), and %fromchannel% (the channel it was typed in: in a Twitch Shared Chat, it can be a partner's).", fields: &[
+    Kind { id: "command", label: "A Chat Command", note: "Gives its steps %user% (who typed it), %uptime% (how long you've been live, or offline), %rawInput% (what came after it), %input0%, %input1%... (each word of that), %emotes% and %emoteurls% (the message's emotes and their pictures), and %fromchannel% (the channel it was typed in: in a Twitch Shared Chat, it can be a partner's).", fields: &[
         f("command", "Command", "text", "!hello", "What's typed, with its !."),
         f("aliases", "Also As", "text", "", "Other names for it, with commas between (optional)."),
         pick("who", "Who Can Use It", WHO, "everyone", ""),
@@ -154,6 +155,10 @@ pub const TRIGGERS: &[Kind] = &[
         f("rewardid", "Reward ID", "text", "", "Filled in by an import from Streamer.bot. It matches that reward even if you rename it. Several, separated by commas, match any of them, like a Twitch one and a Kick one. Leave it empty to go by the name."),
         pick("from", "On", FROM, "any", "Kick has follows, subs, gifted subs, hosts and going live or offline."),
         f("users", "Only For", "text", "", "Viewers' names, separated by commas. Use this with First Words for an entrance greeting. Leave it empty for anyone."),
+    ] },
+    Kind { id: "combo", label: "An Emote Combo", note: "Different viewers send the same emote, one message after another. Runs once when the combo reaches the count, and again only after it's broken. Gives the steps %emote% (its name), %emoteurl% (its picture) and %combo% (how many in a row).", fields: &[
+        f("count", "In a Row", "number", "5", "How many viewers in a row. At least 2."),
+        pick("from", "On", FROM, "any", ""),
     ] },
     Kind { id: "presence", label: "Each Viewer, Every Few Minutes", note: "Runs once for each viewer who's chatted lately (Streamer.bot's present viewers): %user% is each of them in turn.", fields: &[
         f("minutes", "Every", "number", "10", "Minutes."),
@@ -589,6 +594,16 @@ pub const STEPS: &[Kind] = &[
         f("title", "Title", "text", "Thanks for watching!", ""),
         f("seconds", "For", "number", "25", "Seconds."),
     ] },
+    Kind { id: "permit", label: "Allow One Link", note: "The viewer can post one link within the time set. A Rule Broken (a link) lets it through. Gives the next steps %permitted% (who).", fields: &[
+        f("who", "Who", "text", "%input0%", "Their name. %input0% is the first word after the command."),
+        f("seconds", "For", "number", "60", "Seconds."),
+    ] },
+    Kind { id: "vqueue", label: "Viewer Queue", note: "Viewers line up to play with you, in order. Gives the next steps %position% (the viewer's place), %picked% (who was taken off the front), %queue% (everyone waiting), %queuelength% and %queueresult% (what happened: joined, already, full, closed, left, notin, picked, empty, removed, cleared, opened). The queue is kept when OmniPulse closes.", fields: &[
+        pick("do", "Do", VQ_DO, "join", ""),
+        f("most", "Most in the Queue", "number", "0", "For Join: 0 for no limit."),
+        f("count", "How Many", "number", "1", "For Take the Next: how many to take off the front."),
+        f("who", "Who", "text", "%input0%", "For Remove a Viewer."),
+    ] },
     Kind { id: "giveenter", label: "Enter the Giveaway", note: "Once each.", fields: &[] },
     Kind { id: "givepick", label: "Pick a Giveaway Winner", note: "Gives the steps after it %winner% and %entries% (how many were in).", fields: &[f("clear", "Then Start Again", "toggle", "true", "Everyone's entry let go.")] },
     Kind { id: "fetch", label: "Fetch a Web Address", note: "Passes what it answers to the next steps, as plain text (the first 500 letters).", fields: &[
@@ -670,6 +685,7 @@ pub fn trigger_menu() -> Vec<MenuItem> {
         item("Chat", "A Chat Command", "command", json!({})),
         item("Chat", "A Chat Message", "message", json!({})),
         item("Chat", "A Rule Broken", "filter", json!({})),
+        item("Chat", "An Emote Combo", "combo", json!({})),
     ];
     // (the Suite's fun: its own events, any platform)
     const FUN: [&str; 7] = ["hypelevel", "wheel", "voteskip", "tunewin", "suitetrain", "suitetrainend", "gamewon"];
@@ -709,7 +725,8 @@ pub fn trigger_menu() -> Vec<MenuItem> {
 /// What an action can do, by what it's for
 pub fn step_menu() -> Vec<MenuItem> {
     let cats: &[(&'static str, &[&'static str])] = &[
-        ("Chat", &["say", "random", "announce", "delete", "timeout", "ban", "shoutout", "chatmode", "role"]),
+        ("Chat", &["say", "random", "announce", "delete", "timeout", "ban", "shoutout", "chatmode", "role", "permit"]),
+        ("Viewer Queue", &["vqueue"]),
         ("Logic", &["ifblock", "else", "endif", "if", "repeat", "endrepeat", "eachline", "endeachline", "randomblock", "endrandom", "wait", "stop", "run", "groupstate", "queue", "queuestate", "note"]),
         ("Variables", &["setvar", "addvar", "math", "randomnum", "text", "userinfo"]),
         ("Twitch and Kick", &["title", "game", "marker", "clip", "randomclip", "poll", "pollend", "predict", "predictend", "reward", "ad", "raid"]),
@@ -826,6 +843,14 @@ pub fn gallery() -> Vec<(usize, &'static str, &'static str, String)> {
         ("Add Quotes (!addquote)", "Chat and Commands", "Your mods save a new quote with !addquote."),
         ("Shout Out on !so", "Chat and Commands", "!so and a name gives that streamer a shout-out."),
         ("A Reminder Every 15 Minutes", "Chat and Commands", "Posts a message in chat by itself, every so often."),
+        ("Uptime (!uptime)", "Chat and Commands", "!uptime says how long you've been live."),
+        ("Magic 8-Ball (!8ball)", "Chat and Commands", "Ask it a question, and it answers from a list you can change."),
+        ("Cheer an Emote Combo", "Chat and Commands", "Cheers when several viewers in a row send the same emote."),
+        ("Allow a Link (!permit)", "Keeping Chat Clean", "Your mods let one viewer post a link for a minute, past No Links in Chat."),
+        ("Viewer Queue: Join (!join)", "Viewer Queue", "Viewers line up to play with you. Change !join to any word you like."),
+        ("Viewer Queue: Leave (!leave)", "Viewer Queue", "A viewer takes themselves out of the queue."),
+        ("Viewer Queue: Show It (!queue)", "Viewer Queue", "Says who's waiting, in order."),
+        ("Viewer Queue: Take the Next (!next)", "Viewer Queue", "You or your mods take the next viewer off the front."),
         ("Thank New Followers", "Thank-Yous and Welcomes", "Says thanks in chat when someone follows."),
         ("Thank Subs", "Thank-Yous and Welcomes", "Says thanks in chat when someone subscribes."),
         ("Thank Bits", "Thank-Yous and Welcomes", "Says thanks in chat for bits, with how many."),
@@ -901,6 +926,51 @@ pub fn templates() -> Vec<(&'static str, Value)> {
         ("Duel", act("Duel", trig("command", json!({ "command": "!duel", "cooldown": 0 })), vec![defaults(STEPS, "duel")])),
         ("Heist", act("Heist", trig("command", json!({ "command": "!heist", "cooldown": 0, "usercooldown": 0 })), vec![defaults(STEPS, "heist")])),
         ("Trivia", act("Trivia", trig("command", json!({ "command": "!trivia", "who": "mods" })), vec![defaults(STEPS, "trivia")])),
+        ("Uptime (!uptime)", act("Uptime", trig("command", json!({ "command": "!uptime" })), vec![
+            step("ifblock", json!({ "left": "%uptime%", "test": "is", "right": "offline" })),
+            step("say", json!({ "text": "The stream isn't live right now." })),
+            step("else", json!({})),
+            step("say", json!({ "text": "Live for %uptime%." })),
+            step("endif", json!({})),
+        ])),
+        ("Allow a Link (!permit)", act("Permit", trig("command", json!({ "command": "!permit", "who": "mods" })), vec![
+            step("if", json!({ "left": "%input0%", "test": "notempty" })),
+            step("permit", json!({})),
+            step("say", json!({ "text": "%input0%, you can post one link in the next minute.", "reply": false })),
+        ])),
+        ("Magic 8-Ball (!8ball)", { let mut a = act("8-Ball", trig("command", json!({ "command": "!8ball", "aliases": "!ask" })), vec![step("say", json!({ "text": "\u{1f3b1} %answers%" }))]);
+            a["lists"] = json!([{ "name": "answers", "per": "", "items": ["It is certain.", "Without a doubt.", "Yes, definitely.", "Most likely.", "Signs point to yes.", "Ask again later.", "Better not tell you now.", "Cannot predict now.", "Don't count on it.", "My sources say no.", "Very doubtful.", "Outlook not so good."] }]); a }),
+        // (the Viewer Queue: four actions in one group; change any command's word to your own)
+        ("Viewer Queue: Join (!join)", { let mut a = act("Join the Queue", trig("command", json!({ "command": "!join", "cooldown": 0, "usercooldown": 5 })), vec![
+            step("vqueue", json!({ "do": "join" })),
+            step("ifblock", json!({ "left": "%queueresult%", "test": "is", "right": "joined" })),
+            step("say", json!({ "text": "You're in the queue, at number %position%." })),
+            step("endif", json!({})),
+            step("ifblock", json!({ "left": "%queueresult%", "test": "is", "right": "already" })),
+            step("say", json!({ "text": "You're already in the queue, at number %position%." })),
+            step("endif", json!({})),
+            step("ifblock", json!({ "left": "%queueresult%", "test": "is", "right": "closed" })),
+            step("say", json!({ "text": "The queue's closed right now." })),
+            step("endif", json!({})),
+            step("ifblock", json!({ "left": "%queueresult%", "test": "is", "right": "full" })),
+            step("say", json!({ "text": "The queue's full right now." })),
+            step("endif", json!({})),
+        ]); a["group"] = json!("Viewer Queue"); a }),
+        ("Viewer Queue: Leave (!leave)", { let mut a = act("Leave the Queue", trig("command", json!({ "command": "!leave", "cooldown": 0, "usercooldown": 5 })), vec![
+            step("vqueue", json!({ "do": "leave" })),
+            step("ifblock", json!({ "left": "%queueresult%", "test": "is", "right": "left" })),
+            step("say", json!({ "text": "You've left the queue." })),
+            step("endif", json!({})),
+        ]); a["group"] = json!("Viewer Queue"); a }),
+        ("Viewer Queue: Show It (!queue)", { let mut a = act("Show the Queue", trig("command", json!({ "command": "!queue", "cooldown": 10 })), vec![
+            step("vqueue", json!({ "do": "list" })),
+            step("say", json!({ "text": "In the queue (%queuelength%): %queue%" })),
+        ]); a["group"] = json!("Viewer Queue"); a }),
+        ("Viewer Queue: Take the Next (!next)", { let mut a = act("Next From the Queue", trig("command", json!({ "command": "!next", "who": "mods", "cooldown": 0 })), vec![
+            step("vqueue", json!({ "do": "next" })),
+            step("say", json!({ "text": "Up next: %picked%!", "reply": false })),
+        ]); a["group"] = json!("Viewer Queue"); a }),
+        ("Cheer an Emote Combo", act("Emote Combo", trig("combo", json!({})), vec![step("say", json!({ "text": "%combo%x %emote% combo!", "reply": false }))])),
         ("Shout Out on !so", act("Shout Out", trig("command", json!({ "command": "!so", "who": "mods" })), vec![
             step("if", json!({ "left": "%input0%", "test": "notempty" })),
             step("say", json!({ "text": "Go and check out %input0%!", "reply": false })),
@@ -946,6 +1016,7 @@ pub fn summary(a: &Value) -> String {
         "timer" => format!("Every {} minutes", t["minutes"].as_f64().unwrap_or(15.0)),
         "song" => if s("when") == "request" { "When a song is requested".into() } else { "When a song starts".into() },
         "obs" => format!("When OBS: {}", label(OBS_WHEN, &s("when")).to_lowercase()),
+        "combo" => format!("When {} viewers in a row send the same emote", t["count"].as_f64().unwrap_or(5.0)),
         "presence" => format!("Each viewer, every {} minutes", t["minutes"].as_f64().unwrap_or(10.0)),
         "hotkey" => format!("On {}", s("keys")),
         "process" => format!("When {} {}", if s("name").is_empty() { "a program".to_string() } else { s("name") }, if s("when") == "stop" { "closes" } else { "starts" }),

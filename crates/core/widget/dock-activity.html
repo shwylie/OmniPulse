@@ -44,6 +44,9 @@
   #feed { flex: 1; overflow-y: auto; padding: 4px 0 8px; overscroll-behavior: contain; }
   .item { display: grid; grid-template-columns: 26px 1fr auto; gap: 0 8px; align-items: start; padding: 6px 8px 6px 6px; border-left: 3px solid var(--c, var(--line)); margin: 0 0 1px; }
   .item:hover { background: #ffffff08; }
+  .item.fold { cursor: pointer; }
+  .item.fold .count { color: var(--dim); margin-left: 6px; font-size: 0.85em; }
+  .item.inner { margin-left: 18px; opacity: 0.85; }
   .glyph { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: color-mix(in srgb, var(--c, #888) 22%, transparent); font-size: 14px; }
   .what { min-width: 0; }
   .what b { font-weight: 700; }
@@ -205,6 +208,8 @@
     ["predictionend", "Predictions Ending", "⚖", "#8b91a1", "Stream", (e) => ["", "Prediction ended" + (e.winner ? ": " + e.winner : "")]],
     ["adbreak", "Ad Breaks", "▶", "#8b91a1", "Stream", (e) => ["", "Ad break" + (amt(e) ? " (" + amt(e) + " s)" : "")]],
     ["adsoon", "Ads Coming Up", "⏱", "#8b91a1", "Stream", (e) => ["", "Ad break in " + (amt(e) === "1" ? "1 minute" : (amt(e) || "a few") + " minutes")]],
+    ["sharedstart", "Shared Chat", "\u{21C4}", "#a970ff", "Stream", (e) => ["", "Shared chat started" + (e.user ? ", hosted by " + e.user : "")]],
+    ["sharedend", "Shared Chat Ending", "\u{21C4}", "#8b91a1", "Stream", () => ["", "Shared chat ended"]],
     ["online", "Going Live", "●", "#ff4f4f", "Stream", () => ["", "You went live"]],
     ["offline", "Going Offline", "○", "#8b91a1", "Stream", () => ["", "You went offline"]],
     ["ban", "Bans", "⛔", "#ff5c6c", "Stream", (e) => [e.user, " was banned"]],
@@ -377,11 +382,51 @@
     const list = items.filter(shown);
     feed.querySelectorAll(".item").forEach((x) => x.remove());
     $("empty").hidden = list.length > 0;
-    const ordered = opt.newest ? list.slice().reverse() : list;
-    for (const e of ordered) feed.append(row(e));
+    const groups = folded(list);
+    const ordered = opt.newest ? groups.slice().reverse() : groups;
+    for (const g of ordered) {
+      if (g.length === 1) { feed.append(row(g[0])); continue; }
+      const open = openFolds.has(g[0].n);
+      const head = foldRow(g, open);
+      const inner = g.map((e) => { const r = row(e); r.classList.add("inner"); return r; });
+      if (opt.newest) inner.reverse();
+      feed.append(head);
+      if (open) inner.forEach((r) => feed.append(r));
+    }
     if (!opt.newest) feed.scrollTop = feed.scrollHeight;
     $("count").textContent = list.length ? list.length + (list.length === items.length ? "" : " of " + items.length) : "";
     drawKinds();
+  }
+
+  // (ad warnings and ad breaks next to each other: one row, opened with a click; the same event twice within two
+  // minutes (Kick saying you went live on two channels): shown once)
+  const ADS = ["adbreak", "adsoon"];
+  const openFolds = new Set();
+  const same = (a, b) => a.type === b.type && (a.platform || "") === (b.platform || "") && (a.user || "") === (b.user || "") && (a.message || "") === (b.message || "") && (a.channel || "") === (b.channel || "") && Math.abs(a.ts - b.ts) < 120000;
+  function folded(list) {
+    const out = [];
+    for (const e of list) {
+      const g = out[out.length - 1], prev = g && g[g.length - 1];
+      if (prev && same(prev, e)) continue;
+      if (g && ADS.includes(e.type) && ADS.includes(prev.type)) { g.push(e); continue; }
+      out.push([e]);
+    }
+    return out;
+  }
+  function foldRow(g, open) {
+    const last = g[g.length - 1];
+    const r = row(last);
+    r.classList.add("fold");
+    const ads = g.filter((e) => e.type === "adbreak").length, soon = g.length - ads;
+    const words = [ads ? ads + (ads === 1 ? " ad break" : " ad breaks") : "", soon ? soon + (soon === 1 ? " warning" : " warnings") : ""].filter(Boolean).join(" · ");
+    const line = r.querySelector(".what > div");
+    const meta = r.querySelector(".meta");
+    [...line.childNodes].forEach((c) => { if (c.nodeType === 3) c.remove(); });
+    line.insertBefore(document.createTextNode(words), meta && meta.parentNode === line ? meta : null);
+    const c = document.createElement("span"); c.className = "count"; c.textContent = open ? "▾ hide" : "▸ show all"; line.insertBefore(c, meta && meta.parentNode === line ? meta : null);
+    r.title = open ? "Click to fold them up" : "Click to see each one";
+    r.onclick = (ev) => { if (ev.target.closest(".acts")) return; if (open) openFolds.delete(g[0].n); else openFolds.add(g[0].n); render(); };
+    return r;
   }
 
   // (a new one: put in its place without drawing the rest again)
@@ -390,6 +435,8 @@
     while (items.length > 250) items.shift();
     if (!seenKinds.has(e.type)) { seenKinds.add(e.type); drawKinds(); }
     if (!shown(e)) { $("count").textContent = items.filter(shown).length + " of " + items.length; return; }
+    // (folded in with the one before it, or the same as it: drawn again, folded)
+    { const before = items.slice(0, -1).filter(shown).pop(); if (before && (same(before, e) || (ADS.includes(e.type) && ADS.includes(before.type)))) { render(); return; } }
     const feed = $("feed"), r = row(e);
     $("empty").hidden = true;
     if (opt.newest) feed.insertBefore(r, $("empty").nextSibling);

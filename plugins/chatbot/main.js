@@ -563,6 +563,8 @@ function matchAction(a, base, r, tags, text, cmd, args) {
   if (!onPlatform(t, base.platform)) return null;
   if (t.type === "filter") {
     if (exempt(t.exempt, r) || !breaks(t, text, tags)) return null;
+    // (Allow One Link: their one link let through, once)
+    if ((t.rule || "links") === "links" && permitted(base.user)) return null;
     return Object.assign({}, base, { rawInput: text }, words(text));
   } else if (t.type === "command") {
     const names = [t.command].concat(String(t.aliases || "").split(",")).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
@@ -597,6 +599,16 @@ function onActions(m, text, cmd, args, user, msgId, noCommands) {
   base.gifcount = String(gifs.length);
   base.gifurls = gifs.join(", ");
   let used = false;
+  // (an emote combo: each combo action once its count's reached, again only after it's broken)
+  const combo = comboHeard(base.platform, user, em);
+  if (combo && combo.emote) {
+    for (const a of live) {
+      if (a.trigger.type !== "combo" || !onPlatform(a.trigger, base.platform)) continue;
+      const need = Math.max(2, num(a.trigger.count) || 5);
+      if (combo.who.length >= need && combo.fired < need) run(a, Object.assign({}, base, { emote: combo.emote, emoteurl: combo.url, combo: String(combo.who.length) }));
+    }
+    combo.fired = combo.who.length;
+  }
   for (const a of live) {
     if (noCommands && a.trigger.type === "command") continue;
     const ctx = matchAction(a, base, r, m.tags, text, cmd, args);
@@ -643,7 +655,7 @@ const DRY_SAYS = {
   timeout: "time them out", ban: "ban or unban them", delete: "delete their message", role: "change their role", shoutout: "shout them out", announce: "post an announcement",
   sound: "play a sound", speak: "say it out loud", overlay: "show it on stream", credits: "roll the credits", alert: "show an alert", request: "request a song", skip: "skip the song",
   playpause: "play or pause", points: "change their points", setvar: "set a variable", addvar: "add to a variable", quoteadd: "add a quote", giveenter: "enter them in the giveaway",
-  givepick: "pick a giveaway winner", gamble: "gamble their points", slots: "spin the slots", duel: "start a duel", heist: "start a heist", trivia: "ask a trivia question",
+  givepick: "pick a giveaway winner", vqueue: "change the viewer queue", permit: "allow them one link", gamble: "gamble their points", slots: "spin the slots", duel: "start a duel", heist: "start a heist", trivia: "ask a trivia question",
   strike: "give them a strike", writefile: "write to a file", discord: "post to Discord", fetch: "fetch a web address", marker: "add a stream marker", clip: "make a clip",
   title: "change the title", game: "change the category", poll: "start a poll", predict: "start a prediction", ad: "run an ad", raid: "start a raid", chatmode: "change the chat mode",
   obsscene: "switch the OBS scene", obssource: "show or hide an OBS source", obstext: "change OBS text", obsmute: "mute or unmute in OBS", obsfilter: "switch an OBS filter",
@@ -664,9 +676,14 @@ async function tryChat(text, platform, asMod, real) {
   const args = space < 0 ? "" : t.slice(space + 1).trim();
   if (S().requests !== false && t.startsWith("!")) {
     const rq = reqCommands();
-    if (rq.sr.includes(cmd)) out.push(args ? "(would request \u201c" + args + "\u201d, and say what it found)" : "@" + user + " what song? " + cmd + " song by artist");
+    // (run for real: the song's really requested, as from chat; only its answer stays here)
+    if (rq.sr.includes(cmd)) {
+      if (!args) out.push("@" + user + " what song? " + cmd + " song by artist");
+      else if (!real) out.push("(would request \u201c" + args + "\u201d, and say what it found)");
+      else { try { out.push((await OmniPulse.app.request(user, args, p)).message); } catch (e) { out.push("(couldn't request it: " + e.message + ")"); } }
+    }
     else if (rq.song.includes(cmd)) { try { out.push((await OmniPulse.app.nowPlaying()).message); } catch (e) {} }
-    else if (rq.wrong.includes(cmd)) out.push("(would take back your last request)");
+    else if (rq.wrong.includes(cmd)) { if (!real) out.push("(would take back your last request)"); else { try { out.push((await OmniPulse.app.wrongSong(user, true)).message); } catch (e) {} } }
   }
   const tags = { "display-name": user, badges: asMod ? "moderator/1" : "", mod: asMod ? "1" : "0" };
   const r = rank(tags);
@@ -721,8 +738,8 @@ function onEvent(type, e) {
   // (Twitch's own hype train: ours follows it, its level at least Twitch's)
   if (ev === "hypetrain" || ev === "hypetrainprogress" || ev === "hypetrainend") trainTwitch(ev, e);
   if (ev === "hypetrainprogress") return;
-  if (ev === "online") { isLive = true; spoken.clear(); credits = {}; chatters.clear(); viewersSoon(); }
-  if (ev === "offline") isLive = false;
+  if (ev === "online") { isLive = true; liveAt = Date.now(); spoken.clear(); credits = {}; chatters.clear(); viewersSoon(); }
+  if (ev === "offline") { isLive = false; liveAt = 0; }
   const a = asAlert(type, e) || {};
   if (ev === "sub" && e.is_gift) return;
   // (a poll's or a prediction's winner: its top choice, or the outcome that won)
@@ -827,6 +844,50 @@ function setTimers() {
   }
 }
 
+// %uptime%: how long you've been live (Going Live heard, else the stream's own start, Twitch's or Kick's)
+let liveAt = 0;
+function uptime() {
+  const st = (x) => (x && x.live && x.started) || 0;
+  const at = liveAt || st(sessionStats.twitch) || st(sessionStats.kick);
+  if (!at) return "offline";
+  const m = Math.max(0, Math.floor((Date.now() - at) / 60000)), h = Math.floor(m / 60);
+  return h ? h + (h === 1 ? " hour " : " hours ") + (m % 60) + ((m % 60) === 1 ? " minute" : " minutes") : m + (m === 1 ? " minute" : " minutes");
+}
+
+// Allow One Link: who may post a link, and until when (lower-case name: time)
+const permits = {};
+function permitted(who) {
+  const k = String(who || "").replace("@", "").trim().toLowerCase();
+  if (!k || !(permits[k] > Date.now())) return false;
+  delete permits[k];
+  return true;
+}
+
+// The Viewer Queue: viewers lined up to play with you, in order (kept between restarts); open unless closed
+let vq = null;
+function vqList() {
+  if (!vq) { try { vq = JSON.parse(S().viewerQueue || "null"); } catch (e) { vq = null; } }
+  if (!vq || !Array.isArray(vq.list)) vq = { list: [], open: true };
+  return vq;
+}
+function vqSave() {
+  const v = JSON.stringify(vqList());
+  OmniPulse.settings.viewerQueue = v;
+  OmniPulse.app.saveSettings({ viewerQueue: v }).catch(() => {});
+}
+
+// An emote combo: the same emote in message after message, from different viewers (each platform its own)
+const combos = {};
+function comboHeard(platform, user, emotes) {
+  const c = combos[platform] || (combos[platform] = { emote: "", url: "", who: [], fired: 0 });
+  const first = emotes[0];
+  if (!first) { combos[platform] = { emote: "", url: "", who: [], fired: 0 }; return null; }
+  const u = String(user || "").toLowerCase();
+  if (first[0] !== c.emote) { combos[platform] = { emote: first[0], url: first[1], who: [u], fired: 0 }; return combos[platform]; }
+  if (!c.who.includes(u)) c.who.push(u);
+  return c;
+}
+
 // A variable: this viewer's own, else everyone's; kept ones from the settings
 function getVar(name, user) {
   const kept = S().vars || {};
@@ -893,6 +954,9 @@ function fill(text, ctx) {
     if (k === "rank") return rankOf(ctx.user);
     if (k === "credits") return creditsLine();
     if (k === "sharedchat") return twitchSharedChatOn ? "yes" : "no";
+    if (k === "uptime") return uptime();
+    if (k === "queue") return vqList().list.map((x) => x.user).join(", ") || "no one";
+    if (k === "queuelength") return String(vqList().list.length);
     if (k in ctx) return String(ctx[k] == null ? "" : ctx[k]);
     return k.startsWith("input") ? "" : whole;
   });
@@ -1548,6 +1612,52 @@ async function step(st, ctx, depth) {
     }
     case "writefile": await OmniPulse.app.writeFile(f("file").trim().replace(/^"|"$/g, ""), f("text"), st.how === "append"); break;
     case "credits": creditsGo(f("title"), Math.min(120, Math.max(5, num(f("seconds")) || 25))); break;
+    case "permit": {
+      const who = f("who").replace("@", "").trim().toLowerCase();
+      if (!who) break;
+      permits[who] = Date.now() + Math.max(5, num(f("seconds")) || 60) * 1000;
+      ctx.permitted = who;
+      break;
+    }
+    case "vqueue": {
+      const q = vqList(), me = String(ctx.user || "").toLowerCase();
+      const at = () => q.list.findIndex((x) => x.user.toLowerCase() === me);
+      const most = Math.max(0, Math.floor(num(st.most)));
+      let said = "";
+      switch (st.do || "join") {
+        case "join":
+          if (!me) break;
+          if (at() >= 0) said = "already";
+          else if (!q.open) said = "closed";
+          else if (most && q.list.length >= most) said = "full";
+          else { q.list.push({ user: ctx.user, platform: ctx.platform || "twitch", at: Date.now() }); said = "joined"; vqSave(); }
+          break;
+        case "leave": { const i = at(); if (i >= 0) { q.list.splice(i, 1); vqSave(); said = "left"; } else said = "notin"; break; }
+        case "next": {
+          const n = Math.max(1, Math.floor(num(f("count"))) || 1);
+          const took = q.list.splice(0, n);
+          ctx.picked = took.map((x) => x.user).join(", ") || "no one (the queue's empty)";
+          said = took.length ? "picked" : "empty";
+          vqSave();
+          break;
+        }
+        case "remove": {
+          const who = f("who").replace("@", "").trim().toLowerCase();
+          const i = q.list.findIndex((x) => x.user.toLowerCase() === who);
+          if (i >= 0) { q.list.splice(i, 1); vqSave(); said = "removed"; } else said = "notin";
+          break;
+        }
+        case "clear": q.list = []; vqSave(); said = "cleared"; break;
+        case "open": q.open = true; vqSave(); said = "opened"; break;
+        case "close": q.open = false; vqSave(); said = "closed"; break;
+        default: said = q.open ? "open" : "closed";
+      }
+      const i = at();
+      ctx.position = i >= 0 ? String(i + 1) : "";
+      ctx.queueresult = said;
+      ctx.queueopen = q.open ? "yes" : "no";
+      break;
+    }
     case "giveenter": {
       if (ctx.user && !entries.some((x) => x.toLowerCase() === ctx.user.toLowerCase())) entries.push(ctx.user);
       break;
@@ -3218,6 +3328,8 @@ async function kickHook() {
 // (who's spoken this stream: their first words; begun again as you go live)
 const spoken = new Set();
 // What Kick sends: its chat as ours (a Twitch line's shape, its platform Kick), its events as ours
+// (Kick sends going live and offline on both its chat channel and the channel itself: said once per change)
+let kickLiveSaid = "";
 function onKick(event, d, guest) {
   const ev = event.replace(/^App\\Events\\/, "");
   // (Co-Stream: a guest's channel's (guest: its slug), marked with its name)
@@ -3256,7 +3368,7 @@ function onKick(event, d, guest) {
     return;
   }
   const alert = (a) => { if (S().alerts !== false) sendAlert(Object.assign({ platform: "kick", channel: gch }, a)); };
-  const go = (ours, ctx) => { if (guest && (ours === "online" || ours === "offline")) return; const c = Object.assign({ platform: "kick", channel: gch, rawInput: "", message: "", amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(ours, c); };
+  const go = (ours, ctx) => { if (guest && (ours === "online" || ours === "offline")) return; if (ours === "online" || ours === "offline") { if (kickLiveSaid === ours) return; kickLiveSaid = ours; } const c = Object.assign({ platform: "kick", channel: gch, rawInput: "", message: "", amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(ours, c); };
   switch (ev) {
     case "SubscriptionEvent": {
       const months = num(d.months);

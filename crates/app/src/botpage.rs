@@ -77,6 +77,20 @@ pub fn quote_media_said(m: &Value) -> String {
 
 #[cfg(test)]
 mod quote_tests {
+    #[test]
+    fn whats_next_from_own_settings() {
+        let mut cur = Map::new();
+        let st = serde_json::json!({});
+        let ids: Vec<_> = super::next_up(&cur, &st, 0).iter().map(|x| x.0).collect();
+        assert_eq!(ids, ["command", "autoban", "points"]);
+        // (a playlist to keep requests in: offered once there is one)
+        assert!(super::next_up(&cur, &st, 2).iter().any(|x| x.0 == "reqpl"));
+        // (hidden for good: the next one takes its place)
+        cur.insert("nextHidden".into(), serde_json::json!("command|autoban"));
+        let ids: Vec<_> = super::next_up(&cur, &st, 0).iter().map(|x| x.0).collect();
+        assert_eq!(ids, ["points", "games"]);
+    }
+
     use super::*;
     #[test]
     fn quotes_keep_their_numbers_as_the_chatbot_gives_them() {
@@ -808,6 +822,48 @@ pub fn theme_font(cur: &Map<String, Value>, theme: &str) -> String {
 }
 
 /// What a widget is, in a sentence or two: shown at the top of its own page (the Widgets page shows names only)
+/// Text settings that only ever take a few words
+const SHORT: [&str; 8] = ["pointsName", "srCommands", "songCommands", "wrongCommands", "abReason", "pointsCommand", "rankCommand", "giveCommand"];
+
+/// A page's banner (kind "hero"): its name, how it's set up now in a line, its icon (extra), its colour (n: 0 the
+/// accent, 1 gold, 2 rose, 3 violet) and its switch (key, value "true" or "false"; no key, no switch)
+fn hero(id: &str, cur: &Map<String, Value>) -> Option<Field> {
+    let or = |k: &str, d: &str| if s(cur, k).is_empty() { d.to_string() } else { s(cur, k).to_string() };
+    let (label, key, line, icon, tone) = match id {
+        "requests" => {
+            let on_ = on(cur, "requests", true);
+            let cmd = or("srCommands", "!sr").split(',').map(str::trim).find(|x| !x.is_empty()).unwrap_or("!sr").to_string();
+            let who = match or("srWho", "everyone").as_str() { "subscribers" => "Subscribers", "vips" => "VIPs", "mods" => "Moderators", "you" => "Only you", _ => "Everyone" };
+            let max = if on(cur, "pref_reqLimits", true) { format!(", up to {} waiting", or("pref_reqMax", "10")) } else { String::new() };
+            let pl = if s(cur, "pref_reqPlaylist").is_empty() { "" } else { ". Each one's saved to a playlist too" };
+            ("Song Requests", "requests", if on_ { format!("{who} can type {cmd} and a song{max}{pl}.") } else { "Off. Turn it on and your chat can ask for songs.".into() }, "queue", 0)
+        }
+        "points" => {
+            let on_ = on(cur, "pointsOn", false);
+            let name = or("pointsName", "points");
+            let line = if !on_ { "Off. Turn it on to give viewers points for watching, to spend on requests and games.".to_string() }
+                else if s(cur, "pointsCurrency") == "channel" { "Viewers spend your channel points, through rewards they redeem.".to_string() }
+                else { format!("Viewers get {} {name} every {} minutes they chat.", or("pointsAmount", "10"), or("pointsEvery", "10")) };
+            ("Points and Ranks", "pointsOn", line, "coins", 1)
+        }
+        "moderation" => {
+            let on_ = on(cur, "abOn", false);
+            let own = s(cur, "abTerms").split(['|', '\n']).filter(|x| !x.trim().is_empty()).count();
+            let line = if on_ { format!("Auto-Ban is taking down {own} of your terms{}.", if on(cur, "abPack", true) { ", and common spam" } else { "" }) } else { "Auto-Ban is off. Turn it on to take down spam the moment it's typed.".into() };
+            ("Moderation", "abOn", line, "shield", 2)
+        }
+        "games" => {
+            let on_ = pgames_on(&pgames_actions());
+            let line = if on_.is_empty() { "Chat plays by typing, on your stream: for a break, or all the time.".to_string() } else { format!("Chat games on stream, and on points: {}.", on_.join(", ")) };
+            ("Chat Games", "", line, "dice", 3)
+        }
+        _ => return None,
+    };
+    let mut h = f("hero", key, label, &line, if key.is_empty() { "" } else if on(cur, key, key == "requests") { "true" } else { "false" }, icon);
+    h.n = tone;
+    Some(h)
+}
+
 pub fn about(id: &str) -> Option<&'static str> {
     Some(match id {
         "goals" => "Bars on your stream that fill up as you get closer to a follower, sub, bits or tips goal.",
@@ -833,6 +889,18 @@ pub fn about(id: &str) -> Option<&'static str> {
 /// A Suite widget's sheet, with its look's choices after its theme: the colours, and a GIF with it
 pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let (title, mut v) = sheet_of(id, cur);
+    // (a few words only (a name, commands, a reason): a short box at the end of its row)
+    if matches!(id, "requests" | "points" | "moderation" | "games") {
+        for x in v.iter_mut().filter(|x| x.kind == "text" && (SHORT.contains(&x.key.as_str()) || x.key.ends_with("Command") || x.key.ends_with("Commands"))) { x.kind = "short"; }
+    }
+    // (Song Requests, Points, Moderation and Games: a banner first, saying how it's set up now, with its switch)
+    if let Some(h) = hero(id, cur) {
+        if !h.key.is_empty() { if let Some(at) = v.iter().position(|x| x.key == h.key && x.kind == "toggle") { v.remove(at); } }
+        // (Moderation's heading over its switch: the banner says it)
+        if id == "moderation" && v.first().is_some_and(|x| x.kind == "head") { v.remove(0); }
+        let at = v.iter().position(|x| x.kind != "suiteprev").unwrap_or(0);
+        v.insert(at, h);
+    }
     // (what it is, at the top: the page's own first line about it goes, so it isn't said twice)
     if about(id).is_some() {
         if let Some(at) = v.iter().take(4).position(|x| x.kind == "note") { v.remove(at); }
@@ -906,8 +974,8 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.extend(look);
         }
     }
-    // (what it is: first, after its preview)
-    if let Some(t) = about(id) {
+    // (what it is: first, after its preview; a page with a banner says it there)
+    if let Some(t) = about(id).filter(|_| !matches!(id, "requests" | "points" | "moderation" | "games")) {
         let at = v.iter().position(|x| x.kind != "suiteprev").unwrap_or(v.len());
         v.insert(at, f("note", "", t, "", "", ""));
     }
@@ -1535,6 +1603,11 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(f("head", "", "Which Songs", "", "", ""));
             v.push(f("toggle", "pref_reqRadioEdit", "Prefer Radio Edits", "Plays a long song's radio edit, if there is one.", if on(cur, "pref_reqRadioEdit", false) { "true" } else { "false" }, ""));
             v.push(f("toggle", "pref_reqNoAi", "Keep Out AI Music", "Requests never play AI-made music: artists on Soul Over AI's list of confirmed AI artists, and anything whose title or artist says it's AI, like Suno, Udio or an \"AI cover\".", if on(cur, "pref_reqNoAi", false) { "true" } else { "false" }, ""));
+            // (a playlist of yours that every request also goes into, marked with who asked for it)
+            v.push(f("head", "", "Save Requests", "", "", ""));
+            let pls = s(cur, "_playlists");
+            let now = s(cur, "pref_reqPlaylist");
+            v.push(f("chips", "pref_reqPlaylist", "Add Requests to a Playlist", if pls.is_empty() { "Make a playlist in OmniPulse first. Then every request can go into it too, marked with who asked for it." } else { "Every request also goes into this playlist, as well as the queue. Each song shows who asked for it." }, if now.is_empty() { "" } else { &now }, &format!("=None{}{}", if pls.is_empty() { "" } else { "|" }, pls)));
             v.push(f("head", "", "Limits", "", "", ""));
             v.push(f("toggle", "pref_reqLimits", "Limit Requests", "The most songs waiting, and the most per viewer. When this is off, chat can request as many songs as it likes.", if on(cur, "pref_reqLimits", true) { "true" } else { "false" }, ""));
             if on(cur, "pref_reqLimits", true) {
@@ -2200,6 +2273,26 @@ pub fn feats(cur: &Map<String, Value>, st: &Value) -> Vec<(&'static str, String,
         }, !s(cur, "widgetsOff").split('|').any(|x| x.trim() == "games"), true),
         ("actions", "Actions".into(), match (all, live) { (Some(a), Some(l)) => format!("{a} made, {l} on"), _ => "Commands, timers, events".into() }, true, false),
     ]
+}
+
+/// What's Next on the Suite's page: up to three things worth trying, from OmniPulse's own settings and the
+/// chatbot's own counts only (never an account's details): (id, title, line, act, icon). One hidden with its ×
+/// is kept in "nextHidden" and not offered again
+pub fn next_up(cur: &Map<String, Value>, st: &Value, playlists: usize) -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str)> {
+    let actions = pgames_actions();
+    let hidden: Vec<&str> = s(cur, "nextHidden").split('|').filter(|x| !x.is_empty()).collect();
+    let has_trigger = |t: &str| actions.iter().any(|a| a["trigger"]["type"] == t);
+    let requests = st["counts"]["requests"].as_u64().unwrap_or(0);
+    let mut v = Vec::new();
+    if actions.is_empty() { v.push(("command", "Make Your First Command", "Someone types a word in chat, the chatbot answers. Start from a ready-made one.", "actions", "actions")); }
+    if on(cur, "requests", true) && requests >= 10 && !on(cur, "pref_reqLimits", true) { v.push(("reqlimit", "Lots of Requests Today", "Set how many can wait at once, so your queue doesn't run away.", "sheet:requests", "queue")); }
+    if on(cur, "requests", true) && playlists > 0 && s(cur, "pref_reqPlaylist").is_empty() { v.push(("reqpl", "Keep Your Requests in a Playlist", "Every song your chat asks for is saved, with who asked for it.", "sheet:requests", "queue")); }
+    if !on(cur, "abOn", false) { v.push(("autoban", "Stop Spam Bots Before They Post", "Auto-Ban takes down follower-seller messages the moment they're typed.", "sheet:moderation", "shield")); }
+    if !on(cur, "pointsOn", false) { v.push(("points", "Give Your Regulars Points", "They earn them by chatting, and spend them on requests and games.", "sheet:points", "coins")); }
+    if !actions.is_empty() && !has_trigger("timer") { v.push(("timer", "Remind Your Chat Now and Then", "A timer says your socials or a tip every so often. Add one in Actions.", "actions", "clock")); }
+    if pgames_on(&actions).is_empty() { v.push(("games", "Try a Chat Game in Your Next Break", "Chat plays by typing while you step away. Start a break from the Games page.", "sheet:games", "dice")); }
+    if !on(cur, "alerts", true) { v.push(("alerts", "Turn On Alerts", "Follows, subs, bits and raids, shown on your stream.", "sheet:alerts", "bell")); }
+    v.into_iter().filter(|x| !hidden.contains(&x.0)).take(3).collect()
 }
 
 /// The card's name and line, and its counts

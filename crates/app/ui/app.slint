@@ -94,6 +94,9 @@ export struct Tile { miss: bool, title: string, sub: string, art: image, plat: s
 /// Pick genres (and Fine-tune): a row of up to four chips, under a group's name (on its first row)
 export struct TasteChip { label: string, on: bool }
 export struct TasteRow { head: string, chips: [TasteChip] }
+/// The Library's Shelves view: an artist's shelf, its songs root.rows[first .. first + count] (more: the
+/// artists with one song each, together)
+export struct LibShelf { title: string, first: int, count: int, more: bool }
 export struct Shelf { title: string, tiles: [Tile], open: bool, gone: bool, shown: int }
 /// Discover's platform cards: a platform to make Discover from alone ("" for Everything), what's there
 export struct DiscPlat { id: string, name: string, line: string, on: bool }
@@ -384,6 +387,8 @@ export global CamLook {
     // (the area shown's height for its width: the camera's and its parts', not the canvas's)
     in-out property <float> ratio: 0.5625;
     in-out property <string> shape;
+    // (the camera's shape: wide, classic, square or tall)
+    in-out property <string> ratio-id: "wide";
     in-out property <string> border;
     in-out property <string> theme;
     in-out property <color> c1;
@@ -409,6 +414,7 @@ export struct AlertTile { key: string, name: string, head: string, line: string,
 export struct PlugField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, changed: bool, cols: [color] }
 // the chatbot's page: a service's tile, a feature's card, a setup step, a line of what it did (or of a try), a sheet's line
 export struct BotTile { id: string, name: string, state: string, line1: string, line2: string }
+export struct BotNext { id: string, title: string, note: string, act: string, icon: string }
 export struct BotFeat { id: string, name: string, note: string, on: bool, open: bool, changed: bool }
 export struct BotStep { id: string, title: string, note: string, state: string, optional: bool }
 export struct BotLine { who: string, heard: string, did: string, platform: string }
@@ -421,6 +427,14 @@ export struct LoadStep { plat: string, name: string, done: bool }
 /// toggle; a select's choices and which is picked)
 export struct FlowField { key: string, label: string, note: string, kind: string, value: string, options: [string], at: int, tint: color }
 /// A trigger or a step: which kind it is (of the page's list of them), what it says, what it asks for
+/// The Full Editor's flow chart (see chart.rs): a box (at: its step, -1 what starts it; tone: 0 start, 1 step,
+/// 2 split, 3 random, 4 loop, 5 stop), a line (an SVG path in its own box, vw x vh before zooming), a + (act: what
+/// it adds), a path's label, and a Repeat's frame
+export struct ChartBox { x: length, y: length, w: length, h: length, at: int, tone: int, title: string, sub: string, icon: string, sel: bool }
+export struct ChartLine { x: length, y: length, w: length, h: length, vw: float, vh: float, path: string, tone: int, straight: bool }
+export struct ChartPlus { x: length, y: length, act: string, on: bool }
+export struct ChartTag { x: length, y: length, text: string, tone: int }
+export struct ChartFrame { x: length, y: length, w: length, h: length }
 export struct FlowNode { kind-at: int, note: string, fields: [FlowField], depth: int, label: string }
 /// An action's own random list: the word for it in a step (%name%), its lines, and whether a viewer keeps theirs
 export struct FlowList { name: string, items: string, same: bool }
@@ -434,7 +448,7 @@ export struct RewardForm { title: string, cost: string, prompt: string, input: b
 /// The chatbot's Simple view: a part of a rule's sentence (kind 0: words, 1: what starts it, 2: a step, its number in node)
 export struct SimplePart { text: string, kind: int, node: int }
 /// A rule in the Simple view: which action (at), its name, on or off, its sentence; custom: too much for one
-export struct SimpleRule { at: int, name: string, on: bool, parts: [SimplePart], custom: bool }
+export struct SimpleRule { at: int, name: string, on: bool, parts: [SimplePart], custom: bool, header: bool, folded: bool, count: int, group: string }
 /// A Quick Setup switch
 export struct QuickTile { id: string, title: string, note: string, on: bool }
 /// A tile of the command wizard: what starts a rule, or what it does
@@ -446,6 +460,19 @@ export struct FlowItem { name: string, summary: string, on: bool, group: string,
 export struct RingPiece { d: string, f: float }
 
 global Icons {
+    // (the editors' tools)
+    out property <string> undo: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
+    out property <string> redo: "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
+    out property <string> picture: "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z";
+    out property <string> words: "M2.5 4v3h5v12h3V7h5V4h-13zm19 5h-9v3h3v7h3v-7h3V9z";
+    out property <string> pointer: "M6 2.5l13 11.4-6.1.5 3.5 7.4-2.4 1.1-3.4-7.5L6 19.4z";
+    out property <string> frame-box: "M3 5v4h2V5h4V3H5c-1.1 0-2 .9-2 2zm2 10H3v4c0 1.1.9 2 2 2h4v-2H5v-4zm14 4h-4v2h4c1.1 0 2-.9 2-2v-4h-2v4zm0-16h-4v2h4v4h2V5c0-1.1-.9-2-2-2z";
+    out property <string> corners: "M15 16v1.26l-6-3v-3.17L11.7 8H16V2h-6v4.9L7.3 10H3v6h5l7 3.5V22h6v-6z";
+    out property <string> tune: "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z";
+    out property <string> shape-wide: "M21 6.5H3c-.6 0-1 .4-1 1v9c0 .6.4 1 1 1h18c.6 0 1-.4 1-1v-9c0-.6-.4-1-1-1zm-1 9H4v-7h16z";
+    out property <string> shape-classic: "M19 6H5c-.6 0-1 .4-1 1v10c0 .6.4 1 1 1h14c.6 0 1-.4 1-1V7c0-.6-.4-1-1-1zm-1 10H6V8h12z";
+    out property <string> shape-square: "M5 4h14c.6 0 1 .4 1 1v14c0 .6-.4 1-1 1H5c-.6 0-1-.4-1-1V5c0-.6.4-1 1-1zm1 2v12h12V6z";
+    out property <string> shape-tall: "M7.5 2h9c.6 0 1 .4 1 1v18c0 .6-.4 1-1 1h-9c-.6 0-1-.4-1-1V3c0-.6.4-1 1-1zm1 2v16h7V4z";
     out property <string> play: "M8 5v14l11-7z";
     out property <string> bulb: "M12 2a7 7 0 0 0-4 12.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26A7 7 0 0 0 12 2zM9 20h6v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z";
     out property <string> tiktok: "M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z";
@@ -482,6 +509,8 @@ global Icons {
     out property <string> key: "M12.65 10C11.83 7.67 9.61 6 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6c2.61 0 4.83-1.67 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z";
     out property <string> lastfm: "M10.584 17.21l-.88-2.392s-1.43 1.594-3.573 1.594c-1.897 0-3.244-1.649-3.244-4.288 0-3.382 1.704-4.591 3.381-4.591 2.42 0 3.189 1.567 3.849 3.574l.88 2.749c.88 2.666 2.529 4.81 7.285 4.81 3.409 0 5.718-1.044 5.718-3.793 0-2.227-1.265-3.381-3.63-3.931l-1.758-.385c-1.21-.275-1.567-.77-1.567-1.595 0-.934.742-1.484 1.952-1.484 1.32 0 2.034.495 2.144 1.677l2.749-.33c-.22-2.474-1.924-3.492-4.729-3.492-2.474 0-4.893.935-4.893 3.932 0 1.87.907 3.051 3.189 3.601l1.869.44c1.402.33 1.869.907 1.869 1.704 0 1.017-.99 1.43-2.86 1.43-2.776 0-3.93-1.457-4.59-3.464l-.907-2.75c-1.155-3.573-2.997-4.893-6.653-4.893C2.144 5.333 0 7.89 0 12.233c0 4.18 2.144 6.434 5.993 6.434 3.106 0 4.591-1.457 4.591-1.457z";
     out property <string> download: "M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z";
+    out property <string> chev-right: "M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z";
+    out property <string> chev-down: "M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z";
     out property <string> folder-add: "M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z";
     out property <string> sword: "M19.5 2l2.4.1.1 2.4-11.4 11.4 2.1 2.1-1.4 1.4-2.4-2.4-2.5 2.5.6.6-1.4 1.4-3.1-3.1 1.4-1.4.6.6 2.5-2.5-2.4-2.4 1.4-1.4 2.1 2.1z";
     out property <string> shield: "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z";
@@ -490,6 +519,11 @@ global Icons {
     out property <string> send: "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z";
     out property <string> bell: "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z";
     out property <string> coins: "M15 4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6s2.69-6 6-6 6 2.69 6 6-2.69 6-6 6zM3 12c0-2.61 1.67-4.83 4-5.65V4.26C3.55 5.15 1 8.27 1 12s2.55 6.85 6 7.74v-2.09c-2.33-.82-4-3.04-4-5.65z";
+    out property <string> decide: "M12 2.5 21.5 12 12 21.5 2.5 12zm0 3.3L5.8 12l6.2 6.2 6.2-6.2z";
+    out property <string> clock: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm.5-13H11v6l5.2 3.1.8-1.3-4.5-2.7z";
+    out property <string> hash: "M10 3 8.3 21h2L12 3zm6 0-1.7 18h2L18 3zM4 8h17v2H4zm-1 6h17v2H3z";
+    out property <string> fit: "M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z";
+    out property <string> minus: "M5 11h14v2H5z";
     out property <string> dice: "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM7.5 18c-.83 0-1.5-.67-1.5-1.5S6.67 15 7.5 15s1.5.67 1.5 1.5S8.33 18 7.5 18zm0-9C6.67 9 6 8.33 6 7.5S6.67 6 7.5 6 9 6.67 9 7.5 8.33 9 7.5 9zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm0-9c-.83 0-1.5-.67-1.5-1.5S15.67 6 16.5 6s1.5.67 1.5 1.5S17.33 9 16.5 9z";
     out property <string> actions: "M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3z";
     out property <string> twitch: "M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714z";
@@ -576,6 +610,35 @@ component Glyph inherits Path {
     viewbox-width: 24;
     viewbox-height: 24;
     stroke-width: 0;
+}
+
+// (an editor's tool: its icon only, its name and what it does on hover; lit while it's the tool in use)
+component ToolIcon inherits Rectangle {
+    in property <string> d;
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 34px;
+    height: 30px;
+    border-radius: 7px;
+    background: root.on ? Theme.accent.with-alpha(0.22) : (ta.has-hover && root.enabled ? Theme.elevated : transparent);
+    opacity: root.enabled ? 1 : 0.4;
+    Glyph { d: root.d; width: 18px; height: 18px; fill: root.on ? Theme.accent : (ta.has-hover && root.enabled ? Theme.text : Theme.text.mix(Theme.muted, 0.5)); }
+    TipSpot { tip: root.tip == "" ? root.label : root.label + ". " + root.tip; hover: ta.has-hover; }
+    ta := TouchArea { enabled: root.enabled; clicked => { Tips.on = false; root.clicked(); } }
+}
+
+// (a set of an editor's tools, in a tray of their own)
+component ToolGroup inherits Rectangle {
+    height: 36px;
+    width: tgl.preferred-width;
+    border-radius: 9px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    tgl := HorizontalLayout { padding: 2px; spacing: 1px; @children }
 }
 
 component IconButton inherits Rectangle {
@@ -1368,6 +1431,8 @@ component GroupedPicker inherits Rectangle {
     callback query(string);
     property <string> open-cat;
     property <string> q;
+    // (opened from outside: the flow chart's + opens it at once)
+    public function open() { pop.show(); }
     width: 260px;
     height: 34px;
     border-radius: 8px;
@@ -1799,6 +1864,9 @@ component VizRing inherits Rectangle {
 /// An action's trigger's or step's fields, each a row: its label and note, and its box, list or switch
 component FlowFieldsView inherits VerticalLayout {
     in property <[FlowField]> fields;
+    // (narrow: in the flow chart's side panel)
+    in property <bool> narrow;
+    property <length> iw: root.narrow ? 196px : 280px;
     callback changed(int, string);
     callback picked(int, int);
     spacing: 8px;
@@ -1813,7 +1881,7 @@ component FlowFieldsView inherits VerticalLayout {
         }
         if fl.kind == "text" || fl.kind == "number": Rectangle {
             clip: true;
-            width: fl.kind == "number" ? 90px : 280px;
+            width: fl.kind == "number" ? 90px : root.iw;
             height: 32px;
             y: (parent.height - self.height) / 2;
             border-radius: 8px;
@@ -1830,7 +1898,7 @@ component FlowFieldsView inherits VerticalLayout {
             alignment: end;
             Rectangle {
                 clip: true;
-                width: 228px;
+                width: root.iw - 52px;
                 height: 32px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 8px;
@@ -1846,7 +1914,7 @@ component FlowFieldsView inherits VerticalLayout {
             spacing: 6px;
             Rectangle {
                 clip: true;
-                width: 280px;
+                width: root.iw;
                 height: 32px;
                 border-radius: 8px;
                 background: Theme.bg;
@@ -1854,7 +1922,7 @@ component FlowFieldsView inherits VerticalLayout {
                 border-color: fpti.has-focus ? Theme.accent : Theme.line;
                 fpti := TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 20px - 2px) { self.sx = parent.width - 20px - 2px - p.x; } }  x: 10px + min(0px, max(parent.width - 20px - self.width, self.sx)); width: max(parent.width - 20px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: fl.value; edited => { root.changed(i, self.text); } }
             }
-            Dropdown { width: 280px; options: fl.options; current: -1;
+            Dropdown { width: root.iw; options: fl.options; current: -1;
                 placeholder: fl.kind == "program" ? (fl.options.length > 0 ? "Pick one that's open now" : "No other programs open") : fl.kind == "reward" ? "Pick a reward, or make one"
                     : fl.kind == "scene" || fl.kind == "mscene" || fl.kind == "sscene" ? "Pick a scene" : fl.kind == "mlayer" ? "Pick a layer" : fl.kind == "meffect" ? "Pick an effect" : fl.kind == "mtrack" ? "Pick an audio track" : fl.kind == "light" ? (fl.options.length > 1 ? "Pick a light" : "No lights linked yet") : "Pick a source";
                 picked(k) => { root.picked(i, k); } }
@@ -1877,6 +1945,8 @@ component FlowCard inherits Rectangle {
     in property <[FlowField]> fields;
     in property <bool> first;
     in property <bool> last;
+    // (narrow: in the flow chart's side panel, its buttons on a line of their own)
+    in property <bool> narrow;
     callback type-picked(int);
     callback changed(int, string);
     callback picked(int, int);
@@ -1903,13 +1973,21 @@ component FlowCard inherits Rectangle {
             } }
             VerticalLayout { alignment: center; GroupedPicker { entries: root.menu; label: root.label; picked(k) => { root.type-picked(k); } query(t) => { root.menu-query(t); } } }
             Rectangle { horizontal-stretch: 1; }
-            if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Copy This Step, to Paste in Any Action"; d: Icons.copy; size: 30px; clicked => { root.copy(); } } }
-            if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Move Up"; d: "M7 14l5-5 5 5z"; size: 30px; opacity: root.first ? 0.35 : 1; clicked => { if (!root.first) { root.up(); } } } }
-            if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Move Down"; d: "M7 10l5 5 5-5z"; size: 30px; opacity: root.last ? 0.35 : 1; clicked => { if (!root.last) { root.down(); } } } }
-            if !root.trigger: VerticalLayout { alignment: center; IconButton { tip: "Take This Step Out"; d: Icons.close; size: 30px; clicked => { root.remove(); } } }
+            if !root.trigger && !root.narrow: VerticalLayout { alignment: center; IconButton { tip: "Copy This Step, to Paste in Any Action"; d: Icons.copy; size: 30px; clicked => { root.copy(); } } }
+            if !root.trigger && !root.narrow: VerticalLayout { alignment: center; IconButton { tip: "Move Up"; d: "M7 14l5-5 5 5z"; size: 30px; opacity: root.first ? 0.35 : 1; clicked => { if (!root.first) { root.up(); } } } }
+            if !root.trigger && !root.narrow: VerticalLayout { alignment: center; IconButton { tip: "Move Down"; d: "M7 10l5 5 5-5z"; size: 30px; opacity: root.last ? 0.35 : 1; clicked => { if (!root.last) { root.down(); } } } }
+            if !root.trigger && !root.narrow: VerticalLayout { alignment: center; IconButton { tip: "Take This Step Out"; d: Icons.close; size: 30px; clicked => { root.remove(); } } }
+        }
+        if !root.trigger && root.narrow: HorizontalLayout {
+            alignment: start;
+            spacing: 4px;
+            IconButton { tip: "Copy This Step, to Paste in Any Action"; d: Icons.copy; size: 30px; clicked => { root.copy(); } }
+            IconButton { tip: "Move Up"; d: "M7 14l5-5 5 5z"; size: 30px; opacity: root.first ? 0.35 : 1; clicked => { if (!root.first) { root.up(); } } }
+            IconButton { tip: "Move Down"; d: "M7 10l5 5 5-5z"; size: 30px; opacity: root.last ? 0.35 : 1; clicked => { if (!root.last) { root.down(); } } }
+            IconButton { tip: "Take This Step Out (a split, a pick or a repeat: with its steps)"; d: Icons.close; size: 30px; clicked => { root.remove(); } }
         }
         if root.note != "": Text { text: root.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-        FlowFieldsView { fields: root.fields; changed(i, v) => { root.changed(i, v); } picked(i, k) => { root.picked(i, k); } }
+        FlowFieldsView { narrow: root.narrow; fields: root.fields; changed(i, v) => { root.changed(i, v); } picked(i, k) => { root.picked(i, k); } }
     }
 }
 
@@ -1920,7 +1998,9 @@ component NamedGlyph inherits Glyph {
         : root.name == "repeat" ? Icons.repeat : root.name == "key" ? Icons.key : root.name == "queue" ? Icons.queue : root.name == "actions" ? Icons.actions
         : root.name == "send" ? Icons.send : root.name == "dice" ? Icons.dice : root.name == "volume" ? Icons.volume : root.name == "bell" ? Icons.bell
         : root.name == "broadcast" ? Icons.broadcast : root.name == "copy" ? Icons.copy : root.name == "panes" ? Icons.panes : root.name == "lyrics" ? Icons.lyrics
-        : root.name == "bulb" ? Icons.bulb : Icons.add;
+        : root.name == "bulb" ? Icons.bulb : root.name == "play" ? Icons.play : root.name == "decide" ? Icons.decide : root.name == "clock" ? Icons.clock
+        : root.name == "hash" ? Icons.hash : root.name == "close" ? Icons.close : root.name == "twitch" ? Icons.twitch : root.name == "coins" ? Icons.coins
+        : root.name == "gear" ? Icons.gear : root.name == "plugin" ? Icons.plugin : root.name == "robot" ? Icons.robot : root.name == "shield" ? Icons.shield : root.name == "sword" ? Icons.sword : Icons.add;
 }
 
 /// A sentence's coloured part: what starts it (the accent) or a step (the second accent); clicked to change it
@@ -1956,6 +2036,425 @@ component GlowButton inherits Rectangle {
         gbl := Text { text: root.label; color: Theme.on-accent; font-size: 13px; font-weight: 800; vertical-alignment: center; }
     }
     gba := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
+}
+
+/// The Full Editor's flow chart: Story (top to bottom) or Canvas (left to right), moved around by dragging or
+/// scrolling; a box clicked to change it, a + to add a step there
+component FlowChart inherits Rectangle {
+    in property <[ChartBox]> boxes;
+    in property <[ChartLine]> lines;
+    in property <[ChartPlus]> pluses;
+    in property <[ChartTag]> tags;
+    in property <[ChartFrame]> frames;
+    in property <length> cw;
+    in property <length> ch;
+    in property <int> view;
+    in property <float> zoom: 1;
+    // (another action, view or zoom: the view moved to its start)
+    in property <int> fresh;
+    in property <length> sx;
+    in property <length> sy;
+    // (a + picked: the step to add, picked right there beside it)
+    in property <string> ins;
+    in property <length> ix;
+    in property <length> iy;
+    in property <[MenuEntry]> step-menu;
+    in property <int> copied;
+    callback add(int);
+    callback query(string);
+    callback paste();
+    // (a box picked: it opens out where it is, its settings in it; sel -1 what starts it, -2 none)
+    in property <int> sel: -2;
+    in property <bool> block;
+    in property <length> selx;
+    in property <length> sely;
+    in property <length> selw;
+    in property <FlowNode> trig;
+    in property <[FlowNode]> steps;
+    in property <[MenuEntry]> trigger-menu;
+    in property <bool> lists;
+    callback trig-type(int);
+    callback trig-menu-query(string);
+    callback step-type(int, int);
+    callback field(int, int, string);
+    callback copy-step(int);
+    // (moving around: dragging the empty part pans it like a map; a box dragged moves that step to the + it's let
+    // go on; the wheel zooms, at the pointer; the arrow keys pan)
+    property <bool> panning;
+    property <bool> far;
+    property <length> px0;
+    property <length> py0;
+    property <length> vx0;
+    property <length> vy0;
+    property <int> drag-at: -99;
+    property <bool> dragging;
+    property <string> drag-title;
+    property <length> dx0;
+    property <length> dy0;
+    property <length> gx;
+    property <length> gy;
+    // (a zoom at the pointer: the spot under it, unzoomed, kept under it once the chart's drawn at the new zoom)
+    property <bool> anchored;
+    property <length> amx;
+    property <length> amy;
+    property <float> aux;
+    property <float> auy;
+    pure function cx(v: length) -> length { max(min(0px, fl.width - fl.content-width), min(0px, v)) }
+    pure function cy(v: length) -> length { max(min(0px, fl.height - fl.content-height), min(0px, v)) }
+    changed zoom => {
+        if root.anchored {
+            root.anchored = false;
+            fl.viewport-x = root.cx(root.amx - cin.x - root.aux * root.zoom * 1px);
+            fl.viewport-y = root.cy(root.amy - cin.y - root.auy * root.zoom * 1px);
+        }
+    }
+    function home() {
+        fl.viewport-x = max(min(0px, fl.width - fl.content-width), min(0px, fl.width / 2 - root.sx));
+        fl.viewport-y = max(min(0px, fl.height - fl.content-height), min(0px, fl.height / 2 - 40px - root.sy));
+        if root.view == 0 { fl.viewport-y = 0px; }
+    }
+    changed fresh => { root.home(); }
+    // (a box opened out: moved into view, all of it if it fits)
+    function reveal() {
+        if root.sel < -1 { return; }
+        let left = cin.x + max(0px, root.selx - 8px);
+        let top = cin.y + max(0px, root.sely - 8px);
+        let w = max(root.selw + 16px, 400px);
+        let lo = min(0px, fl.width - fl.content-width);
+        fl.viewport-x = max(lo, min(0px, min(12px - left, max(fl.viewport-x, fl.width - 12px - left - w))));
+        fl.viewport-y = max(min(0px, fl.height - fl.content-height), min(0px, min(54px - top, max(fl.viewport-y, fl.height - 12px - top - 420px))));
+    }
+    changed sel => { root.reveal(); }
+    changed selx => { root.reveal(); }
+    // (the list folded, pinned or the window resized: the start kept in view)
+    changed width => { root.home(); }
+    callback act(string);
+    pure function tone(t: int) -> color {
+        t == 0 ? Theme.accent : t == 2 ? #f5b041 : t == 3 ? #ff6fb5 : t == 4 ? #3ec7ff : t == 5 ? #ff6b6b : Theme.muted
+    }
+    border-radius: 14px;
+    background: Theme.panel.mix(Theme.bg, 0.35);
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    fks := FocusScope {
+        width: 0px;
+        height: 0px;
+        key-pressed(e) => {
+            if e.text == Key.LeftArrow { fl.viewport-x = root.cx(fl.viewport-x + 80px); return accept; }
+            if e.text == Key.RightArrow { fl.viewport-x = root.cx(fl.viewport-x - 80px); return accept; }
+            if e.text == Key.UpArrow { fl.viewport-y = root.cy(fl.viewport-y + 80px); return accept; }
+            if e.text == Key.DownArrow { fl.viewport-y = root.cy(fl.viewport-y - 80px); return accept; }
+            return reject;
+        }
+    }
+    fl := Rectangle {
+        in-out property <length> viewport-x;
+        in-out property <length> viewport-y;
+        property <length> content-width: max(root.cw, self.width);
+        property <length> content-height: max(root.ch + 40px, self.height, root.sel >= -1 ? root.sely + 640px : 0px);
+        // (under everything, and around it: a press on nothing pans; a click on nothing picks nothing; the wheel,
+        // anywhere over the chart, zooms)
+        pan := TouchArea {
+        mouse-cursor: root.panning && root.far ? MouseCursor.grabbing : MouseCursor.default;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.panning = true;
+                root.far = false;
+                root.px0 = self.mouse-x;
+                root.py0 = self.mouse-y;
+                root.vx0 = fl.viewport-x;
+                root.vy0 = fl.viewport-y;
+                fks.focus();
+            }
+            if (e.kind == PointerEventKind.up && root.panning) {
+                if (!root.far) { root.act("sel:none"); }
+                root.panning = false;
+            }
+        }
+        moved => {
+            if (root.panning) {
+                if (abs(self.mouse-x - root.px0) > 4px || abs(self.mouse-y - root.py0) > 4px) { root.far = true; }
+                fl.viewport-x = root.cx(root.vx0 + self.mouse-x - root.px0);
+                fl.viewport-y = root.cy(root.vy0 + self.mouse-y - root.py0);
+            }
+        }
+        scroll-event(e) => {
+            if (e.delta-y == 0) { return reject; }
+            let z = max(0.4, min(2.0, e.delta-y > 0 ? root.zoom * 1.1 : root.zoom / 1.1));
+            if (z == root.zoom) { return accept; }
+            root.amx = self.mouse-x;
+            root.amy = self.mouse-y;
+            root.aux = (self.mouse-x - fl.viewport-x - cin.x) / root.zoom / 1px;
+            root.auy = (self.mouse-y - fl.viewport-y - cin.y) / root.zoom / 1px;
+            root.anchored = true;
+            root.act("zoom:set:" + z);
+            return accept;
+        }
+        fv := Rectangle {
+        x: fl.viewport-x;
+        y: fl.viewport-y;
+        width: fl.content-width;
+        height: fl.content-height;
+        cin := Rectangle {
+            x: root.view == 0 ? max(0px, (fl.width - root.cw) / 2) : 0px;
+            y: 40px;
+            width: root.cw;
+            height: root.ch;
+            for f in root.frames: Rectangle {
+                x: f.x;
+                y: f.y;
+                width: f.w;
+                height: f.h;
+                border-radius: 16px * root.zoom;
+                background: #3ec7ff0c;
+                border-width: 1px;
+                border-color: #3ec7ff44;
+            }
+            // (a straight line: a thin box; a curve: a path)
+            for l in root.lines: Rectangle {
+                x: l.straight ? l.x + 2px * root.zoom : 0px;
+                y: l.straight ? l.y + 2px * root.zoom : 0px;
+                width: l.straight ? max(2px, l.w - 4px * root.zoom) : 0px;
+                height: l.straight ? max(2px, l.h - 4px * root.zoom) : 0px;
+                visible: l.straight;
+                background: root.tone(l.tone == 0 ? 1 : l.tone).with-alpha(0.75);
+            }
+            for l in root.lines: Path {
+                visible: !l.straight;
+                x: l.x;
+                y: l.y;
+                width: l.w;
+                height: l.h;
+                viewbox-width: l.vw;
+                viewbox-height: l.vh;
+                commands: l.path;
+                stroke: root.tone(l.tone == 0 ? 1 : l.tone).with-alpha(0.75);
+                stroke-width: 2px;
+            }
+            for t in root.tags: Rectangle {
+                x: t.x - self.width / 2;
+                y: t.y - self.height / 2;
+                width: ctt.preferred-width + 18px * root.zoom;
+                height: 22px * root.zoom;
+                border-radius: self.height / 2;
+                property <color> c: t.tone == 0 ? #4cd994 : t.tone == 1 ? #ff7b7b : #ff6fb5;
+                background: self.c.with-alpha(0.12).mix(Theme.bg, 0.6);
+                border-width: 1px;
+                border-color: self.c.with-alpha(0.6);
+                ctt := Text { text: t.text; color: parent.c; font-size: 11px * root.zoom; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
+            }
+            for b in root.boxes: Rectangle {
+                x: b.x;
+                y: b.y;
+                width: b.w;
+                height: b.h;
+                property <color> c: root.tone(b.tone);
+                border-radius: 12px * root.zoom;
+                background: cba.has-hover ? Theme.elevated : Theme.panel;
+                border-width: b.sel ? 2px : 1px;
+                border-color: b.sel ? self.c : b.tone == 1 ? Theme.line : self.c.with-alpha(0.65);
+                drop-shadow-blur: b.sel || b.tone == 0 ? 14px : 0px;
+                drop-shadow-color: self.c.with-alpha(0.35);
+                HorizontalLayout {
+                    padding-left: 12px * root.zoom;
+                    padding-right: 12px * root.zoom;
+                    spacing: 10px * root.zoom;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 34px * root.zoom;
+                            height: 34px * root.zoom;
+                            border-radius: 9px * root.zoom;
+                            background: root.tone(b.tone).with-alpha(0.16);
+                            NamedGlyph { name: b.icon; width: 17px * root.zoom; height: 17px * root.zoom; fill: b.tone == 1 ? Theme.text : root.tone(b.tone); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: b.title; color: Theme.text; font-size: 13px * root.zoom; font-weight: 700; overflow: elide; }
+                        if b.sub != "": Text { text: b.sub; color: Theme.muted; font-size: 11px * root.zoom; overflow: elide; }
+                    }
+                }
+                // (a click opens it; a drag picks the step up, to let go on a +)
+                cba := TouchArea {
+                    mouse-cursor: root.dragging && root.drag-at == b.at ? MouseCursor.grabbing : MouseCursor.pointer;
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                            root.drag-at = b.at;
+                            root.dragging = false;
+                            root.drag-title = b.title;
+                            root.dx0 = self.mouse-x;
+                            root.dy0 = self.mouse-y;
+                            fks.focus();
+                        }
+                        if (e.kind == PointerEventKind.up && root.drag-at == b.at) {
+                            if (root.dragging) { root.act("drop:" + b.at + ":" + ((b.x + self.mouse-x) / 1px) + ":" + ((b.y + self.mouse-y) / 1px)); }
+                            else { root.act("sel:" + b.at); }
+                            root.dragging = false;
+                            root.drag-at = -99;
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && root.drag-at == b.at && b.at >= 0) {
+                            if (abs(self.mouse-x - root.dx0) > 6px || abs(self.mouse-y - root.dy0) > 6px) { root.dragging = true; }
+                            root.gx = b.x + self.mouse-x;
+                            root.gy = b.y + self.mouse-y;
+                        }
+                    }
+                }
+            }
+            for p in root.pluses: Rectangle {
+                // (a step being dragged: the + it'd go to, lit and bigger)
+                property <bool> near: root.dragging && abs(p.x - root.gx) < 40px * root.zoom && abs(p.y - root.gy) < 40px * root.zoom;
+                x: p.x - self.width / 2;
+                y: p.y - self.height / 2;
+                width: (self.near ? 32px : 22px) * root.zoom;
+                height: (self.near ? 32px : 22px) * root.zoom;
+                border-radius: self.width / 2;
+                background: p.on || self.near ? Theme.accent : cpa.has-hover ? Theme.accent.with-alpha(0.3) : Theme.bg;
+                border-width: 1px;
+                border-color: Theme.accent.with-alpha(0.8);
+                Glyph { d: Icons.add; width: 13px * root.zoom; height: 13px * root.zoom; fill: p.on ? Theme.on-accent : Theme.text; }
+                cpa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(p.act); } }
+            }
+            // (the box picked, opened out where it is)
+            if root.sel == -1: Rectangle {
+                x: max(0px, root.selx - 8px);
+                y: max(0px, root.sely - 8px);
+                width: max(root.selw + 16px, 400px);
+                height: ctc.preferred-height;
+                drop-shadow-blur: 26px;
+                drop-shadow-color: #000000aa;
+                border-radius: 12px;
+                TouchArea { }
+                ctc := FlowCard {
+                    narrow: true;
+                    badge: "WHEN";
+                    trigger: true;
+                    menu: root.trigger-menu;
+                    label: root.trig.label;
+                    menu-query(t) => { root.trig-menu-query(t); }
+                    note: root.trig.note;
+                    fields: root.trig.fields;
+                    type-picked(k) => { root.trig-type(k); }
+                    changed(i, v) => { root.field(-1, i, v); }
+                    picked(i, k) => { root.field(-1, i, "\u{2}" + k); }
+                }
+                IconButton { x: parent.width - 40px; y: 12px; d: Icons.close; size: 28px; tip: "Done"; clicked => { root.act("sel:none"); } }
+            }
+            if root.sel >= 0 && root.sel < root.steps.length: Rectangle {
+                x: max(0px, root.selx - 8px);
+                y: max(0px, root.sely - 8px);
+                width: max(root.selw + 16px, 400px);
+                height: csc.preferred-height;
+                drop-shadow-blur: 26px;
+                drop-shadow-color: #000000aa;
+                border-radius: 12px;
+                TouchArea { }
+                csc := FlowCard {
+                    narrow: true;
+                    badge: root.sel + 1;
+                    menu: root.step-menu;
+                    label: root.steps[root.sel].label;
+                    menu-query(t) => { root.query(t); }
+                    note: root.steps[root.sel].note;
+                    fields: root.steps[root.sel].fields;
+                    first: root.block || root.sel == 0;
+                    last: root.block || root.sel == root.steps.length - 1;
+                    type-picked(k) => { root.step-type(root.sel, k); }
+                    changed(f, v) => { root.field(root.sel, f, v); }
+                    picked(f, k) => { root.field(root.sel, f, "\u{2}" + k); }
+                    up => { root.act("move:-1"); }
+                    down => { root.act("move:1"); }
+                    remove => { root.act("del:" + root.sel); }
+                    copy => { root.copy-step(root.sel); }
+                }
+                IconButton { x: parent.width - 40px; y: 12px; d: Icons.close; size: 28px; tip: "Done"; clicked => { root.act("sel:none"); } }
+            }
+            // (beside the + picked: what to add there; to its left if there's no room on its right)
+            if root.ins != "": Rectangle {
+                property <bool> left: root.ix + 300px > max(root.cw, fl.width - parent.x);
+                x: self.left ? root.ix - self.width - 16px * root.zoom : root.ix + 16px * root.zoom;
+                y: max(0px, root.iy - 26px);
+                width: 284px;
+                height: cia.preferred-height;
+                border-radius: 12px;
+                background: Theme.menu;
+                border-width: 1px;
+                border-color: Theme.accent.with-alpha(0.7);
+                drop-shadow-blur: 22px;
+                drop-shadow-color: #00000099;
+                // (clicks on it stay on it)
+                TouchArea { }
+                cia := VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    HorizontalLayout {
+                        Text { text: "Add a Step Here"; color: Theme.text; font-size: 13px; font-weight: 800; vertical-alignment: center; horizontal-stretch: 1; }
+                        IconButton { d: Icons.close; size: 24px; tip: "Cancel"; clicked => { root.act("sel:none"); } }
+                    }
+                    cgp := GroupedPicker {
+                        entries: root.step-menu;
+                        label: "";
+                        placeholder: "+ Pick What It Does";
+                        picked(k) => { root.add(k); }
+                        query(t) => { root.query(t); }
+                        init => { self.open(); }
+                    }
+                    if root.copied > 0: HorizontalLayout { alignment: start; Pill { label: root.copied == 1 ? "Paste the Copied Step" : "Paste the " + root.copied + " Copied Steps"; d: Icons.copy; clicked => { root.paste(); } } }
+                }
+            }
+            // (the step being dragged, under the pointer)
+            if root.dragging: Rectangle {
+                x: root.gx - 110px;
+                y: root.gy - 22px;
+                width: 220px;
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.elevated.with-alpha(0.92);
+                border-width: 2px;
+                border-color: Theme.accent;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: #00000099;
+                Text { x: 12px; width: parent.width - 24px; text: root.drag-title; color: Theme.text; font-size: 13px; font-weight: 700; overflow: elide; vertical-alignment: center; }
+            }
+        }
+        }
+        }
+    }
+    // (Story or Canvas, and the zoom)
+    HorizontalLayout {
+        x: 10px;
+        y: 10px;
+        height: 30px;
+        width: self.preferred-width;
+        spacing: 6px;
+        Rectangle {
+            width: cvs.preferred-width + 4px;
+            border-radius: 8px;
+            background: Theme.elevated;
+            border-width: 1px;
+            border-color: Theme.line;
+            cvs := HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                for m[i] in ["Story", "Canvas"]: Rectangle {
+                    width: cvt.preferred-width + 20px;
+                    border-radius: 6px;
+                    background: i == root.view ? Theme.accent : cva.has-hover ? Theme.panel : transparent;
+                    cvt := Text { text: m; color: i == root.view ? Theme.on-accent : Theme.muted; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    cva := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(i == 0 ? "view:story" : "view:canvas"); } }
+                    TipSpot { tip: i == 0 ? "Reads top to bottom. A split's paths sit side by side." : "Reads left to right, like a map."; hover: cva.has-hover; }
+                }
+            }
+        }
+        Pill { label: "Random Lists"; on: root.lists; tip: "Answers that change, one picked each time the action runs"; clicked => { root.act("lists"); } }
+        IconButton { d: Icons.minus; size: 30px; tip: "Zoom Out. Or scroll over the chart."; clicked => { root.act("zoom:out"); } }
+        IconButton { d: Icons.add; size: 30px; tip: "Zoom In. Or scroll over the chart."; clicked => { root.act("zoom:in"); } }
+        IconButton { d: Icons.fit; size: 30px; tip: "Fit It All In. Drag the empty part to move around, or use the arrow keys."; clicked => { root.act("zoom:fit:" + (fl.width / 1px) + ":" + (fl.height / 1px)); } }
+    }
 }
 
 /// Settings > Chatbot > Actions, Simple: Quick Setup's switches, then your rules as sentences
@@ -2023,7 +2522,19 @@ component SimpleView inherits VerticalLayout {
             }
             if root.rules.length == 0: Text { text: "No rules of your own yet. Click Add a Rule, and the wizard walks you through making one."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             for r in root.rules: Rectangle {
-                height: 52px;
+                height: r.header ? 34px : 52px;
+                // (a category's heading: click to fold it away or open it)
+                if r.header: HorizontalLayout {
+                    padding-left: 4px;
+                    padding-top: 8px;
+                    spacing: 8px;
+                    VerticalLayout { alignment: center; Glyph { d: r.folded ? Icons.chev-right : Icons.chev-down; width: 12px; height: 12px; fill: hfa.has-hover ? Theme.text : Theme.muted; } }
+                    Text { text: r.name; color: hfa.has-hover ? Theme.text : Theme.accent; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    Text { text: r.count == 1 ? "1 rule" : r.count + " rules"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                hfa := TouchArea { enabled: r.header; mouse-cursor: r.header ? MouseCursor.pointer : MouseCursor.default; clicked => { root.act("fold:" + r.group); } }
+                if !r.header: Rectangle {
                 border-radius: 12px;
                 background: r.custom ? transparent : Theme.panel;
                 border-width: 1px;
@@ -2082,10 +2593,12 @@ component SimpleView inherits VerticalLayout {
                             padding: 6px;
                             if !r.custom: MenuRow { label: "Edit With the Wizard"; clicked => { root.act("edit:" + r.at + ":-2"); } }
                             MenuRow { label: "Open in Full Editor"; clicked => { root.act("full:" + r.at); } }
+                            MenuRow { label: "Move to Category"; clicked => { root.act("group:" + r.at); } }
                             MenuRow { label: "Duplicate"; clicked => { root.act("copy:" + r.at); } }
                             MenuRow { label: "Delete"; clicked => { root.act("delete:" + r.at); } }
                         }
                     }
+                }
                 }
             }
         }
@@ -2715,6 +3228,103 @@ component TrackRow inherits Rectangle {
 
 /// An album among a list's tracks: its cover, "Album" with where it's from, its title and artist; a
 /// click opens it, the button plays it
+component Cover inherits Rectangle {
+    in property <image> art;
+    in property <string> initial;
+    border-radius: 8px;
+    background: Theme.elevated;
+    clip: true;
+    Text { text: root.initial; color: Theme.muted; font-size: root.height * 0.35; font-weight: 800; }
+    Image { source: root.art; width: parent.width; height: parent.height; image-fit: cover; }
+}
+
+// (an artist page's Popular: a song, bigger, its number, cover, name and length; a click plays it)
+component PopRow inherits Rectangle {
+    in property <Row> item;
+    in property <int> n;
+    callback play;
+    height: 60px;
+    border-radius: 10px;
+    background: pta.has-hover ? Theme.elevated : (root.item.playing ? Theme.accent.with-alpha(0.1) : transparent);
+    pta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.play(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 14px;
+        Text { text: pta.has-hover ? "\u{25b6}" : root.n + 1; width: 20px; color: root.item.playing ? Theme.accent : Theme.muted; font-size: 14px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        VerticalLayout { alignment: center; Cover { art: root.item.art; initial: root.item.title; width: 44px; height: 44px; } }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.item.title; color: root.item.playing ? Theme.accent : Theme.text; font-size: 15px; font-weight: 700; overflow: elide; }
+            Text { text: root.item.artist; color: Theme.muted; font-size: 12px; overflow: elide; }
+        }
+        if root.item.liked: VerticalLayout { alignment: center; Glyph { d: Icons.library; width: 16px; height: 16px; fill: Theme.accent; } }
+        Text { text: root.item.dur == "0:00" ? "" : root.item.dur; width: 44px; color: Theme.muted; font-size: 13px; horizontal-alignment: right; vertical-alignment: center; }
+    }
+}
+
+// (an artist page's top: their Popular songs, and their albums and singles as covers beside them)
+component ArtistTop inherits VerticalLayout {
+    in property <[Row]> rows;
+    in property <[Tile]> albums;
+    in property <bool> narrow;
+    callback play(int);
+    callback album(int);
+    callback all-albums;
+    spacing: 10px;
+    padding-top: 4px;
+    padding-bottom: 12px;
+    HorizontalLayout {
+        spacing: 28px;
+        VerticalLayout {
+            horizontal-stretch: 3;
+            alignment: start;
+            spacing: 4px;
+            Text { text: "Popular"; color: Theme.text; font-size: 20px; font-weight: 800; font-family: Theme.head-font; }
+            Rectangle { height: 4px; }
+            for n in min(5, root.rows.length): PopRow { item: root.rows[n]; n: n; play => { root.play(n); } }
+        }
+        if root.albums.length > 0 && !root.narrow: VerticalLayout {
+            horizontal-stretch: 2;
+            alignment: start;
+            spacing: 8px;
+            HorizontalLayout {
+                Text { text: "Albums and Singles"; color: Theme.text; font-size: 20px; font-weight: 800; font-family: Theme.head-font; horizontal-stretch: 1; }
+                Text {
+                    text: "See All";
+                    color: saa.has-hover ? Theme.text : Theme.muted;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    saa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.all-albums(); } }
+                }
+            }
+            Rectangle { height: 4px; }
+            agr := Rectangle {
+                property <length> cw: max(60px, (self.width - 24px) / 3);
+                property <int> shown: min(6, root.albums.length);
+                height: ceil(self.shown / 3) * (self.cw + 52px);
+                for a[k] in root.albums: Rectangle {
+                    visible: k < agr.shown;
+                    x: mod(k, 3) * (agr.cw + 12px);
+                    y: floor(k / 3) * (agr.cw + 52px);
+                    width: agr.cw;
+                    height: agr.cw + 44px;
+                    ata := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.album(k); } }
+                    Cover { y: 0; height: agr.cw; art: a.art; initial: a.title; }
+                    if ata.has-hover: Rectangle { y: 0; height: agr.cw; border-radius: 8px; background: #ffffff14; }
+                    Text { y: agr.cw + 6px; width: parent.width; text: a.title; color: Theme.text; font-size: 13px; font-weight: 700; overflow: elide; }
+                    Text { y: agr.cw + 24px; width: parent.width; text: a.sub; color: Theme.muted; font-size: 11px; overflow: elide; }
+                }
+            }
+        }
+    }
+    Rectangle { height: 8px; }
+    Text { text: "All Songs"; color: Theme.text; font-size: 20px; font-weight: 800; font-family: Theme.head-font; }
+}
+
 component AlbumStrip inherits Rectangle {
     in property <string> title;
     in property <string> by;
@@ -2754,16 +3364,6 @@ component AlbumStrip inherits Rectangle {
         }
         VerticalLayout { alignment: center; IconButton { tip: "Play album"; d: Icons.play; filled: true; size: 34px; clicked => { root.play(); } } }
     }
-}
-
-component Cover inherits Rectangle {
-    in property <image> art;
-    in property <string> initial;
-    border-radius: 8px;
-    background: Theme.elevated;
-    clip: true;
-    Text { text: root.initial; color: Theme.muted; font-size: root.height * 0.35; font-weight: 800; }
-    Image { source: root.art; width: parent.width; height: parent.height; image-fit: cover; }
 }
 
 /// A song's artists, each one a link to their page (as the web app's fillArtists): one name as it is,
@@ -2955,6 +3555,74 @@ component TrackTile inherits Rectangle {
         }
         cm := TrackMenu { width: 100%; height: 100%; item: root.item; lists: root.lists; act(a) => { root.act(a); } }
     }
+}
+
+/// Compact List: one thin line a song, no cover (the Library's and Rediscover's)
+component CompactRow inherits Rectangle {
+    in property <Row> item;
+    in property <int> index;
+    in property <[string]> lists;
+    in property <bool> narrow;
+    callback play();
+    callback act(string);
+    height: 34px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.elevated : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 12px;
+        Text { width: 34px; text: root.item.playing ? "\u{25b6}" : root.index + 1; color: root.item.playing ? Theme.accent : Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-alignment: right; }
+        Text { horizontal-stretch: 1; text: root.item.title; color: root.item.playing ? Theme.accent : Theme.text; font-size: 13px; font-weight: 600; overflow: elide; vertical-alignment: center; horizontal-alignment: left; }
+        Text { width: root.narrow ? 34% : 24%; text: root.item.artist; color: Theme.muted; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-alignment: left; }
+        if !root.narrow: Text { width: 24%; text: root.item.album; color: Theme.muted; font-size: 13px; overflow: elide; vertical-alignment: center; horizontal-alignment: left; }
+        Rectangle { width: 16px; if root.item.liked: Glyph { d: Icons.library; width: 14px; height: 14px; fill: Theme.accent; } }
+        Text { width: 44px; text: root.item.dur == "0:00" ? "" : root.item.dur; color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-alignment: right; }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { cm.open(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+        double-clicked => { root.play(); }
+    }
+    cm := TrackMenu { width: 100%; height: 100%; item: root.item; lists: root.lists; act(a) => { root.act(a); } }
+}
+
+/// Cover Wall: covers only, edge to edge; the song's name over it when the mouse is on it
+component WallCover inherits Rectangle {
+    in property <Row> item;
+    in property <[string]> lists;
+    callback play();
+    callback act(string);
+    property <bool> hover: ta.has-hover;
+    clip: true;
+    // (no cover: its name, small, on the tile, rather than one big cut-off letter run)
+    Cover { art: root.item.art; initial: ""; width: 100%; height: 100%; border-radius: parent.border-radius; }
+    if root.item.art.width == 0 && !root.hover: VerticalLayout {
+        padding: 12px;
+        alignment: center;
+        spacing: 4px;
+        Text { text: root.item.title; color: Theme.text; font-size: 14px; font-weight: 700; wrap: word-wrap; horizontal-alignment: center; overflow: elide; max-height: 60px; }
+        Text { text: root.item.artist; color: Theme.muted; font-size: 12px; horizontal-alignment: center; overflow: elide; }
+    }
+    if root.item.playing: Rectangle { border-width: 3px; border-color: Theme.accent; }
+    if root.hover: Rectangle {
+        background: @linear-gradient(180deg, #00000022 0%, #000000cc 100%);
+        VerticalLayout {
+            padding: 10px;
+            alignment: end;
+            spacing: 2px;
+            Text { text: root.item.title; color: #ffffff; font-size: 13px; font-weight: 700; overflow: elide; }
+            Text { text: root.item.artist; color: #ffffffbb; font-size: 12px; overflow: elide; }
+        }
+        Rectangle { x: parent.width - 44px; y: 8px; width: 36px; height: 36px; border-radius: 18px; background: Theme.accent;
+            Glyph { d: Icons.play; width: 18px; height: 18px; fill: Theme.on-accent; } }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { cm.open(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+        clicked => { root.play(); }
+    }
+    cm := TrackMenu { width: 100%; height: 100%; item: root.item; lists: root.lists; act(a) => { root.act(a); } }
 }
 
 component TileView inherits Rectangle {
@@ -4655,38 +5323,44 @@ component SceneEditor inherits Rectangle {
         // (the tools: add things, how a press on the stage marks a HUD part, and the zoom. As wide as they are, cut off
         // at the editor's edge, so a small window doesn't push the column beside it off the page)
         Rectangle {
-          height: 34px;
+          height: 36px;
           clip: true;
           tbar := HorizontalLayout {
             x: 0;
             width: self.preferred-width;
-            spacing: 6px;
+            spacing: 8px;
             alignment: start;
-            VerticalLayout { alignment: center; Pill { label: "Wide"; on: !SceneLook.tall; tip: "Work on your wide scene (16:9), for a normal stream. Its address is /scene"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; root.act("scene:tall:false"); } } }
-            VerticalLayout { alignment: center; Pill { label: "Tall"; on: SceneLook.tall; tip: "Work on your tall scene (9:16), for a phone-shaped stream like TikTok or YouTube Shorts. It's a scene of its own, with its own address: /scene?tall=1"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; root.act("scene:tall:true"); } } }
-            Rectangle { width: 1px; background: Theme.line; }
-            VerticalLayout { alignment: center; Pill { label: "Undo"; opacity: SceneLook.can-undo ? 1 : 0.45; tip: "Undo your last change to the scene (Ctrl+Z)"; clicked => { root.act("scene:undo"); } } }
-            VerticalLayout { alignment: center; Pill { label: "Redo"; opacity: SceneLook.can-redo ? 1 : 0.45; tip: "Do what you undid again (Ctrl+Y)"; clicked => { root.act("scene:redo"); } } }
-            Rectangle { width: 1px; background: Theme.line; }
-            VerticalLayout { alignment: center; Pill { label: "+ Picture"; tip: "Add a picture from your PC: a PNG, JPG, GIF or WebP. A background, a frame, your logo"; clicked => { root.act("scene:addimg"); } } }
-            VerticalLayout { alignment: center; Pill { label: "+ Words"; tip: "Add a line of your own words, like a title or Be Right Back"; clicked => { root.act("scene:addtext"); } } }
-            Rectangle { width: 1px; background: Theme.line; }
-            VerticalLayout { alignment: center; Pill { label: "Pick and Move"; on: root.tool == "pick"; tip: "Click something to pick it, then drag it or its white corner"; clicked => { root.use("pick"); } } }
-            VerticalLayout { alignment: center; Pill { label: "Frame a HUD Part"; on: root.tool == "box"; tip: "Drag a box around a part of your game's HUD, like the minimap. The frame wraps around what's inside it"; clicked => { root.use("box"); } } }
-            VerticalLayout { alignment: center; Pill { label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click around a part's corners yourself, for an odd shape or one frame around several parts"; clicked => { root.use("corners"); } } }
-            if root.tool == "corners" && root.count >= 3: VerticalLayout { alignment: center; Pill { label: "Finish"; clicked => { root.finish-outline(); } } }
-            if SceneLook.sel-frame: VerticalLayout { alignment: center; Pill { label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one, right-click a corner to take it away"; clicked => {
-                root.tune = !root.tune;
-                root.tool = "pick";
-                root.drop-outline();
-                if (root.tune) { root.zoom-was = root.zoom; root.pan-was-x = canvas.x; root.pan-was-y = canvas.y; root.zoom-sel(); }
-                else { root.zoom = root.zoom-was; root.pan-x = root.pan-was-x; root.pan-y = root.pan-was-y; }
-            } } }
-            Rectangle { width: 1px; background: Theme.line; }
-            VerticalLayout { alignment: center; Pill { label: "−"; tip: "Zoom out"; clicked => { root.zoom-to(root.zoom-down(root.zoom), stage.width / 2, stage.height / 2); } } }
-            VerticalLayout { alignment: center; Text { text: round(root.zoom * 100) + "%"; color: root.zoom > 1 ? Theme.text : Theme.muted; font-size: 12px; font-weight: 700; horizontal-alignment: center; width: 40px; } }
-            VerticalLayout { alignment: center; Pill { label: "+"; tip: "Zoom in. You can also hold Ctrl and scroll over the scene"; clicked => { root.zoom-to(root.zoom-up(root.zoom), stage.width / 2, stage.height / 2); } } }
-            if root.zoom > 1: VerticalLayout { alignment: center; Pill { label: "Fit"; tip: "Show the whole scene again"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; } } }
+            ToolGroup {
+                ToolIcon { d: Icons.shape-wide; label: "Wide Scene"; on: !SceneLook.tall; tip: "Work on your wide scene (16:9), for a normal stream. Its address is /scene"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; root.act("scene:tall:false"); } }
+                ToolIcon { d: Icons.shape-tall; label: "Tall Scene"; on: SceneLook.tall; tip: "Work on your tall scene (9:16), for a phone-shaped stream like TikTok or YouTube Shorts. It's a scene of its own, with its own address: /scene?tall=1"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; root.act("scene:tall:true"); } }
+            }
+            ToolGroup {
+                ToolIcon { d: Icons.undo; label: "Undo"; enabled: SceneLook.can-undo; tip: "Undo your last change to the scene (Ctrl+Z)"; clicked => { root.act("scene:undo"); } }
+                ToolIcon { d: Icons.redo; label: "Redo"; enabled: SceneLook.can-redo; tip: "Do what you undid again (Ctrl+Y)"; clicked => { root.act("scene:redo"); } }
+            }
+            ToolGroup {
+                ToolIcon { d: Icons.picture; label: "Add a Picture"; tip: "A PNG, JPG, GIF or WebP from your PC: a background, a frame, your logo"; clicked => { root.act("scene:addimg"); } }
+                ToolIcon { d: Icons.words; label: "Add Words"; tip: "A line of your own words, like a title or Be Right Back"; clicked => { root.act("scene:addtext"); } }
+            }
+            ToolGroup {
+                ToolIcon { d: Icons.pointer; label: "Pick and Move"; on: root.tool == "pick"; tip: "Click something to pick it, then drag it or its white corner"; clicked => { root.use("pick"); } }
+                ToolIcon { d: Icons.frame-box; label: "Frame a HUD Part"; on: root.tool == "box"; tip: "Drag a box around a part of your game's HUD, like the minimap. The frame wraps around what's inside it"; clicked => { root.use("box"); } }
+                ToolIcon { d: Icons.corners; label: "Click Its Corners"; on: root.tool == "corners"; tip: "Click around a part's corners yourself, for an odd shape or one frame around several parts"; clicked => { root.use("corners"); } }
+                if root.tool == "corners" && root.count >= 3: ToolIcon { d: Icons.check; label: "Finish the Frame"; tip: "Close the corners you clicked into a frame"; clicked => { root.finish-outline(); } }
+                if SceneLook.sel-frame: ToolIcon { d: Icons.tune; label: "Fine-Tune"; on: root.tune; tip: "Move the picked frame's corners yourself: drag a corner, click a small dot on an edge to add one, right-click a corner to take it away"; clicked => {
+                    root.tune = !root.tune;
+                    root.tool = "pick";
+                    root.drop-outline();
+                    if (root.tune) { root.zoom-was = root.zoom; root.pan-was-x = canvas.x; root.pan-was-y = canvas.y; root.zoom-sel(); }
+                    else { root.zoom = root.zoom-was; root.pan-x = root.pan-was-x; root.pan-y = root.pan-was-y; }
+                } }
+            }
+            ToolGroup {
+                ToolIcon { d: Icons.minus; label: "Zoom Out"; clicked => { root.zoom-to(root.zoom-down(root.zoom), stage.width / 2, stage.height / 2); } }
+                VerticalLayout { alignment: center; Text { text: round(root.zoom * 100) + "%"; color: root.zoom > 1 ? Theme.text : Theme.muted; font-size: 12px; font-weight: 700; horizontal-alignment: center; width: 42px; } }
+                ToolIcon { d: Icons.add; label: "Zoom In"; tip: "You can also hold Ctrl and scroll over the scene"; clicked => { root.zoom-to(root.zoom-up(root.zoom), stage.width / 2, stage.height / 2); } }
+                ToolIcon { d: Icons.fit; label: "Show It All"; enabled: root.zoom > 1; tip: "Show the whole scene again"; clicked => { root.zoom = 1; root.pan-x = 0px; root.pan-y = 0px; } }
+            }
           }
         }
         // (what can be done now)
@@ -5368,6 +6042,22 @@ component CamEditor inherits Rectangle {
     }
     VerticalLayout {
         spacing: 8px;
+        // (the tools: the camera's shape, and the real overlay in a window)
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            height: 36px;
+            ToolGroup {
+                ToolIcon { d: Icons.shape-wide; label: "Widescreen Camera"; on: CamLook.ratio-id == "wide"; tip: "Your camera is 16:9 on stream"; clicked => { root.act("cam:ratio:wide"); } }
+                ToolIcon { d: Icons.shape-classic; label: "Classic 4:3 Camera"; on: CamLook.ratio-id == "classic"; clicked => { root.act("cam:ratio:classic"); } }
+                ToolIcon { d: Icons.shape-square; label: "Square Camera"; on: CamLook.ratio-id == "square"; clicked => { root.act("cam:ratio:square"); } }
+                ToolIcon { d: Icons.shape-tall; label: "Tall Camera"; on: CamLook.ratio-id == "tall"; tip: "For a phone-shaped stream"; clicked => { root.act("cam:ratio:tall"); } }
+            }
+            ToolGroup {
+                ToolIcon { d: Icons.pointer; label: "Pick Nothing"; enabled: CamLook.sel != ""; tip: "Let go of the part you picked"; clicked => { root.act("cam:sel:"); } }
+                ToolIcon { d: Icons.play; label: "See It Moving"; tip: "The real overlay in a window of its own, moving as it will on stream"; clicked => { root.act("realprev:cam"); } }
+            }
+        }
         Text {
             text: root.dragging ? "Let go where you'd like it. The label at the pointer says where it'll go."
                 : CamLook.sel != "" ? "Drag it to another side of your camera to move it there. Its size and more are on the right."
@@ -6972,6 +7662,41 @@ component BotFieldRow inherits VerticalLayout {
     callback act(string);
     spacing: 4px;
     if root.f.kind == "head": VerticalLayout { padding-top: 6px; ArtHead { text: root.f.label; } }
+    // (a page's banner: its icon, its name, how it's set up now, and its switch; still colours only, nothing moving)
+    if root.f.kind == "hero": hbx := Rectangle {
+        property <color> c: root.f.n == 1 ? #ffc857 : root.f.n == 2 ? #ff6b8b : root.f.n == 3 ? #a78bff : Theme.accent;
+        height: max(96px, hrl.preferred-height);
+        border-radius: 16px;
+        background: @linear-gradient(115deg, self.c.with-alpha(0.30) 0%, self.c.with-alpha(0.08) 45%, Theme.panel 100%);
+        border-width: 1px;
+        border-color: self.c.with-alpha(0.45);
+        clip: true;
+        // (two rings on the right, for the look)
+        Rectangle { x: parent.width - 150px; y: -60px; width: 190px; height: 190px; border-radius: 95px; border-width: 18px; border-color: parent.c.with-alpha(0.08); }
+        Rectangle { x: parent.width - 70px; y: 30px; width: 110px; height: 110px; border-radius: 55px; border-width: 10px; border-color: parent.c.with-alpha(0.10); }
+        hrl := HorizontalLayout {
+            padding: 18px;
+            spacing: 16px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 16px;
+                    background: hbx.c.with-alpha(0.2);
+                    NamedGlyph { name: root.f.extra; width: 28px; height: 28px; fill: hbx.c; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                horizontal-stretch: 1;
+                Text { text: root.f.label; color: Theme.text; font-size: 20px; font-weight: 800; font-family: Theme.head-font; }
+                Text { text: root.f.note; color: Theme.text.mix(Theme.muted, 0.35); font-size: 13px; wrap: word-wrap; }
+            }
+            if root.f.key != "": VerticalLayout { alignment: center; CenterToggle { checked: root.f.value == "true"; toggled => { root.set(root.f.key, self.checked ? "true" : "false"); } } }
+        }
+    }
     if root.f.kind == "tabs": SheetTabs { names: root.f.opts; ids: root.f.opt-ids; value: root.f.value; picked(i) => { root.set(root.f.key, i); } }
     if root.f.kind == "note": Text { text: root.f.label; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
     // (a QR code for a phone to scan: dark on white whatever the theme, as scanners want it)
@@ -7085,7 +7810,44 @@ component BotFieldRow inherits VerticalLayout {
     }
     // (textenter: kept only as Enter is pressed (a font's name, not each letter of it on its way), with Use beside it)
     // (in a box as tall as its words wrap to, so a narrow window doesn't cut them off)
-    if root.f.kind == "text" || root.f.kind == "password" || root.f.kind == "number" || root.f.kind == "textenter": Rectangle { height: txl.preferred-height; txl := VerticalLayout {
+    // (a number, or a short text (a name, commands): its words on the left, a short box on the right, as a switch's row)
+    if root.f.kind == "number" || root.f.kind == "short": HorizontalLayout {
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
+            if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        }
+        VerticalLayout { alignment: center; Rectangle {
+            clip: true;
+            width: root.f.kind == "short" ? 240px : 110px;
+            height: 36px;
+            border-radius: 9px;
+            background: Theme.bg;
+            border-width: 1px;
+            border-color: ninp.has-focus ? Theme.accent : Theme.line;
+            if root.f.changed || ninp.touched: Pulse { r: 9px; }
+            ninp := TextInput {
+                in-out property <bool> touched;
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                vertical-alignment: center;
+                horizontal-alignment: root.f.kind == "short" ? left : right;
+                color: Theme.text;
+                font-size: root.f.kind == "short" ? 13px : 14px;
+                font-weight: root.f.kind == "short" ? 400 : 700;
+                single-line: true;
+                input-type: root.f.kind == "short" ? InputType.text : InputType.decimal;
+                text: root.f.value;
+                edited => { self.touched = true; root.set(root.f.key, self.text); }
+            }
+            if ninp.text == "" && root.f.extra != "": Text { x: 12px; width: parent.width - 24px; horizontal-alignment: root.f.kind == "short" ? left : right; text: root.f.extra; color: Theme.muted.with-alpha(0.6); font-size: 14px; vertical-alignment: center; }
+        } }
+    }
+    if root.f.kind == "text" || root.f.kind == "password" || root.f.kind == "textenter": Rectangle { height: txl.preferred-height; txl := VerticalLayout {
         spacing: 4px;
         Text { text: root.f.label; color: Theme.text; font-weight: 700; font-size: 13px; }
         if root.f.note != "": Text { text: root.f.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
@@ -7863,11 +8625,13 @@ component BotPage inherits Rectangle {
     in property <string> stats;
     in property <[BotTile]> tiles;
     in property <[BotFeat]> feats;
+    in property <[BotNext]> next-up;
     in property <[BotStep]> steps;
     in property <[BotField]> step-fields;
     in property <[BotLine]> log;
     in property <[BotLine]> tried;
-    in-out property <bool> try-real;
+    // (the test chat always runs for real: its steps really run, replies only shown here)
+    in-out property <bool> try-real: true;
     in property <[string]> examples;
     in property <string> sheet;
     in property <string> sheet-title;
@@ -8055,17 +8819,7 @@ component BotPage inherits Rectangle {
                                 spacing: 6px;
                                 VerticalLayout { alignment: center; Glyph { d: Icons.flask; width: 16px; height: 16px; fill: Theme.accent; } }
                                 Text { text: "Test chat"; color: Theme.text; font-size: 13px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
-                                // (Run for Real: its steps really run; replies still only here)
-                                Rectangle {
-                                    width: pv.preferred-width + 16px;
-                                    height: 20px;
-                                    y: (parent.height - self.height) / 2;
-                                    border-radius: 10px;
-                                    background: root.try-real ? Theme.accent : pva.has-hover ? Theme.elevated.mix(Theme.text, 0.9) : Theme.elevated;
-                                    pv := Text { x: 8px; text: root.try-real ? "Running for real" : "Run for real"; color: root.try-real ? Theme.on-accent : Theme.muted; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-                                    pva := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.try-real = !root.try-real; } }
-                                    TipSpot { tip: "On: your actions' steps really run (scenes, sounds, alerts, the title...). Replies stay here, and bans, time-outs and points are only described."; hover: pva.has-hover; }
-                                }
+                                Text { text: "Runs for real, replies only here"; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
                             }
                             Rectangle {
                                 vertical-stretch: 1;
@@ -8116,6 +8870,41 @@ component BotPage inherits Rectangle {
                                 }
                                 IconButton { d: Icons.send; size: 32px; tint: Theme.accent; tip: "Test it (only you see it)"; clicked => { if (tin.text != "") { root.try-it((root.try-real ? "\u{1}" : "") + tin.text); tin.text = ""; } } }
                             }
+                        }
+                    }
+                }
+                // (what's worth trying next: from OmniPulse's own settings and counts, a click opens it, the × hides it)
+                if root.next-up.length > 0: Text { text: "What's Next"; color: Theme.muted; font-size: 12px; font-weight: 700; }
+                if root.next-up.length > 0: HorizontalLayout {
+                    spacing: 8px;
+                    for n[ni] in root.next-up: Rectangle {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        min-width: 0px;
+                        height: max(76px, nxl.preferred-height);
+                        border-radius: 14px;
+                        background: @linear-gradient(120deg, BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.32 : 0.2) 0%, Theme.panel 70%);
+                        border-width: 1px;
+                        border-color: BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.7 : 0.35);
+                        nxa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(n.act); } }
+                        nxl := HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+                            VerticalLayout { alignment: center; Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: 10px;
+                                background: BotLook.tile(ni + 5).with-alpha(0.22);
+                                NamedGlyph { name: n.icon; width: 18px; height: 18px; fill: BotLook.tile(ni + 5); }
+                            } }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+                                horizontal-stretch: 1;
+                                Text { text: n.title; color: Theme.text; font-size: 13px; font-weight: 700; wrap: word-wrap; }
+                                Text { text: n.note; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                            }
+                            VerticalLayout { alignment: start; IconButton { d: Icons.close; size: 24px; tip: "Don't Show This Again"; clicked => { root.act("whatsnext:hide:" + n.id); } } }
                         }
                     }
                 }
@@ -8489,8 +9278,8 @@ component BotPage inherits Rectangle {
                     alignment: start;
                     for f in root.sheet-fields: VerticalLayout {
                         // (a heading and a note as they are; the preview's on the right; everything else in a card of its own)
-                        if f.kind == "head" || f.kind == "note" || f.kind == "tabs": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
-                        if f.kind != "head" && f.kind != "note" && f.kind != "tabs" && f.kind != "suiteprev" && f.kind != "gameprev": Rectangle {
+                        if f.kind == "head" || f.kind == "note" || f.kind == "tabs" || f.kind == "hero": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
+                        if f.kind != "head" && f.kind != "note" && f.kind != "tabs" && f.kind != "hero" && f.kind != "suiteprev" && f.kind != "gameprev": Rectangle {
                             background: Theme.panel;
                             border-radius: 12px;
                             border-width: 1px;
@@ -8592,8 +9381,8 @@ component BotPage inherits Rectangle {
                     // (a setting inside an opened switch: set in under it)
                     padding-left: f.sub ? 28px : 0px;
                     // (a heading, a note and a preview as they are; everything else in a card of its own)
-                    if f.kind == "head" || f.kind == "note" || f.kind == "tabs" || f.kind == "suiteprev": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
-                    if f.kind != "head" && f.kind != "note" && f.kind != "tabs" && f.kind != "suiteprev": Rectangle {
+                    if f.kind == "head" || f.kind == "note" || f.kind == "tabs" || f.kind == "suiteprev" || f.kind == "hero": BotFieldRow { f: f; set(k, v) => { root.set(k, v); } act(a) => { root.act(a); } }
+                    if f.kind != "head" && f.kind != "note" && f.kind != "tabs" && f.kind != "suiteprev" && f.kind != "hero": Rectangle {
                         background: f.sub ? Theme.panel.mix(Theme.bg, 0.6) : Theme.panel;
                         border-radius: 12px;
                         border-width: 1px;
@@ -8848,6 +9637,9 @@ export component AppWindow inherits Window {
     in property <[Shelf]> shelves;
     // the Library's Albums chip
     in property <[Tile]> album-tiles;
+    // (an artist page's albums and singles, for the covers beside their Popular)
+    in property <[Tile]> artist-albums;
+    callback artist-album(int);
     callback album-tile(int);
     in-out property <string> search-text;
     in property <bool> can-back;
@@ -8857,7 +9649,9 @@ export component AppWindow inherits Window {
     // the sidebar collapsed to its icons by hand (its button, as Twitch's), kept; or by a narrow window
     in-out property <bool> side-collapsed;
     callback side-collapse(bool);
-    property <bool> slim-side: root.narrow || root.side-collapsed;
+    // (an action open in the Full Editor folds it too, so the list of actions beside the chart has the room)
+    property <bool> flow-editing: root.flow-open && !root.simple-view && !root.flow-req && !root.flow-new-open && root.flow-sel >= 0;
+    property <bool> slim-side: root.narrow || root.side-collapsed || root.flow-editing;
     in property <[Item]> artists;
     in-out property <bool> fav-only;
     in property <bool> shuffle-on;
@@ -8995,6 +9789,12 @@ export component AppWindow inherits Window {
     /// (the self-test: the track list scrolled this far)
     in property <length> list-y;
     in property <image> page-art;
+    // (an artist's page: their photo, tiny and stretched across the header, a soft wash of its colours)
+    in property <image> artist-wash;
+    in property <bool> artist-wash-on;
+    // (the wash is their own header picture: shown as it is, only darkened at the foot for the words)
+    in property <bool> artist-banner;
+    callback artist-head-size(float, float);
     in property <bool> page-art-on;
     // an album's page (from Search, the Albums grid or an artist's): its cover large, who by, what's on it, and
     // Like Album (every song on it liked, or the likes taken off; its Play and Shuffle are the page's own, below)
@@ -9078,6 +9878,7 @@ export component AppWindow inherits Window {
     in property <string> bot-stats;
     in property <[BotTile]> bot-tiles;
     in property <[BotFeat]> bot-feats;
+    in property <[BotNext]> bot-next;
     in property <[BotStep]> bot-steps;
     in property <[BotField]> bot-step-fields;
     in property <[BotLine]> bot-log;
@@ -9135,6 +9936,32 @@ export component AppWindow inherits Window {
     callback flow-list(int, string, string);
     in property <FlowNode> flow-trigger;
     in property <[FlowNode]> flow-steps;
+    // (the Full Editor's flow chart: see FlowChart; chart-sel the box picked (-1 what starts it, -2 none),
+    // chart-ins the + picked (what it adds), chart-block: the picked step opens a block)
+    in property <[ChartBox]> chart-boxes;
+    in property <[ChartLine]> chart-lines;
+    in property <[ChartPlus]> chart-pluses;
+    in property <[ChartTag]> chart-tags;
+    in property <[ChartFrame]> chart-frames;
+    in property <length> chart-w;
+    in property <length> chart-h;
+    in property <int> chart-view;
+    in property <float> chart-zoom: 1;
+    in property <int> chart-sel: -2;
+    in property <string> chart-ins;
+    in property <bool> chart-block;
+    // (the actions list kept open while one's edited)
+    in-out property <bool> flow-list-pin;
+    in property <int> chart-fresh;
+    in property <length> chart-sx;
+    in property <length> chart-ix;
+    in property <length> chart-selx;
+    in property <length> chart-sely;
+    in property <length> chart-selw;
+    in-out property <bool> flow-lists-open;
+    in property <length> chart-iy;
+    in property <length> chart-sy;
+    callback flow-chart(string);
     in property <[string]> flow-trigger-types;
     in property <[string]> flow-step-types;
     /// (the triggers' and steps' menus, in categories; and a search over one of them)
@@ -9277,10 +10104,16 @@ export component AppWindow inherits Window {
     callback play-row(int);
     /// the track list's rows in view (first, how many), for loading their covers
     callback rows-in-view(int, int);
+    // Shelves: an artist's shelf's songs in sight (their covers fetched)
+    callback shelf-in-view(int, int);
+    in property <[LibShelf]> lib-shelves;
     // Library's and Rediscover's view: "list" (rows) or "tiles" (covers in a grid)
     in-out property <string> track-view: "list";
     callback track-view-set(string);
     property <bool> track-tiles: (root.page == "library" || root.page == "rediscover") && root.track-view == "tiles";
+    // (the Library's and Rediscover's other views: Compact, Cover Wall, Shelves; By Date Liked is the list with headings)
+    property <string> track-mode: (root.page == "library" || root.page == "rediscover") ? root.track-view : "list";
+    property <bool> track-other: root.track-mode == "compact" || root.track-mode == "wall" || root.track-mode == "shelves";
     callback tile(int, int);
     callback lucky();
     callback search(string);
@@ -9462,6 +10295,9 @@ export component AppWindow inherits Window {
     in-out property <bool> updates-ahead: true;
     in-out property <bool> whats-new-on: true;
     callback update-act();
+    // (a big update: Stay on 0.6 beside Update; staying, Move to it)
+    in property <string> update-stay-label: "";
+    callback update-stay-act();
     callback backup-make();
     callback backup-restore();
     callback plat-toggle(string);
@@ -9916,10 +10752,23 @@ export component AppWindow inherits Window {
             padding-right: 8px;
             spacing: 8px;
             // ---------- sidebar ----------
-            Rectangle {
+            // (folded: the mouse over it opens it out over the page, every part of it clickable, and it folds again
+            // only once the mouse leaves it)
+            sbar := Rectangle {
                 width: root.slim-side ? 68px : 230px;
+                property <bool> peek: root.slim-side && spa.has-hover;
+                property <bool> slim: root.slim-side && !self.peek;
+                z: self.peek ? 50 : 0;
+                Rectangle {
+                x: 0;
+                y: 0;
+                width: sbar.peek ? 230px : parent.width;
+                height: parent.height;
                 background: Theme.panel;
                 border-radius: Theme.panel-radius;
+                drop-shadow-blur: sbar.peek ? 24px : 0px;
+                drop-shadow-color: #00000088;
+                spa := TouchArea {
                 VerticalLayout {
                     padding: 10px;
                     spacing: 2px;
@@ -9944,7 +10793,7 @@ export component AppWindow inherits Window {
                             allow-move: true;
                             data: Dnd.payload("n:" + id);
                             Rectangle {
-                                NavItem { right-click(x, y) => { cm3.open(x, y); } label: root.nav-label(id); d: root.nav-icon(id); spin: id == "navFavourites"; compact: root.slim-side; active: root.nav-active(id); clicked => { root.nav(root.nav-page(id)); } }
+                                NavItem { right-click(x, y) => { cm3.open(x, y); } label: root.nav-label(id); d: root.nav-icon(id); spin: id == "navFavourites"; compact: sbar.slim; active: root.nav-active(id); clicked => { root.nav(root.nav-page(id)); } }
                                 // (on top: it only takes right-clicks, the rest goes through to what's under it)
                                 cm3 := CtxMenu {
                                     width: 100%; height: 100%;
@@ -9961,7 +10810,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     Rectangle { height: 10px; }
-                    if !root.slim-side: HorizontalLayout {
+                    if !sbar.slim: HorizontalLayout {
                         padding-left: 12px;
                         Text { text: "Playlists"; color: Theme.muted; font-size: 12px; font-weight: 700; font-family: Theme.head-font; vertical-alignment: center; horizontal-stretch: 1; }
                         Rectangle { width: 26px; height: 26px;
@@ -9980,7 +10829,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.slim-side: Rectangle { height: 1px; background: Theme.line; }
+                    if sbar.slim: Rectangle { height: 1px; background: Theme.line; }
                     ListView {
                         vertical-stretch: 1;
                         // (the last one with room below it, clear of the track tab)
@@ -9992,13 +10841,13 @@ export component AppWindow inherits Window {
                             border-width: sdz.has-drag ? 1px : 0px;
                             border-color: Theme.accent;
                             HorizontalLayout {
-                                padding-left: root.slim-side ? 0px : 12px;
+                                padding-left: sbar.slim ? 0px : 12px;
                                 spacing: 10px;
-                                alignment: root.slim-side ? center : start;
+                                alignment: sbar.slim ? center : start;
                                 VerticalLayout { alignment: center; PlatIcon { plat: s.plat; width: 14px; height: 14px; } }
-                                if !root.slim-side: Text { text: s.title; color: root.side-on == i ? Theme.text : Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                                if !sbar.slim: Text { text: s.title; color: root.side-on == i ? Theme.text : Theme.muted; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                                 // (pinned: a pin, at its end)
-                                if s.pinned && !root.slim-side: VerticalLayout { alignment: center; padding-right: 10px; Glyph { d: Icons.pin; width: 12px; height: 12px; fill: Theme.muted; } }
+                                if s.pinned && !sbar.slim: VerticalLayout { alignment: center; padding-right: 10px; Glyph { d: Icons.pin; width: 12px; height: 12px; fill: Theme.muted; } }
                             }
                             sdz := DropArea {
                               can-drop(e) => { return Dnd.accepts("side:" + i, e.data) ? DragAction.copy : DragAction.none; }
@@ -10124,6 +10973,8 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+                }
+            }
             // ---------- the page ----------
             Rectangle {
                 horizontal-stretch: 1;
@@ -10235,7 +11086,50 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.page-kind != "now" && root.page-kind != "mod" && !root.album-head: HorizontalLayout {
+                    // (an artist's page: a header of their own, their photo big, their name bigger, over a wash of the
+                    // photo's colours (or the theme's, with no photo))
+                    if root.page == "artist" && root.page-kind != "now" && root.page-kind != "mod" && !root.album-head: Rectangle {
+                        height: 208px;
+                        // (rounded as the app's cards are: the picture comes cut to this size with its corners rounded
+                        // already, as the renderer can't round a picture itself; asked for again when the size changes)
+                        border-radius: Theme.card-radius;
+                        init => { root.artist-head-size(self.width / 1px, self.height / 1px); }
+                        changed width => { root.artist-head-size(self.width / 1px, self.height / 1px); }
+                        // (all of it one picture, made in the app: its own header picture or the photo's colours or the
+                        // theme's, darkened at the foot for the words, corners rounded. No gradient drawn here: the
+                        // software renderer draws those square-cornered)
+                        if root.artist-wash-on: Image { source: root.artist-wash; width: parent.width; height: parent.height; image-fit: fill; }
+                        HorizontalLayout {
+                            padding: 26px;
+                            spacing: 26px;
+                            if root.page-art-on: VerticalLayout { alignment: end; Rectangle {
+                                width: 152px;
+                                height: 152px;
+                                border-radius: 76px;
+                                clip: true;
+                                background: Theme.elevated;
+                                Image { source: root.page-art; width: parent.width; height: parent.height; image-fit: cover; }
+                                Rectangle { border-radius: 76px; border-width: 3px; border-color: #ffffff40; }
+                            } }
+                            VerticalLayout {
+                                alignment: end;
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                Text { text: "ARTIST"; color: Theme.text.with-alpha(0.75); font-size: 12px; font-weight: 800; letter-spacing: 1.5px; }
+                                Text { text: root.page-title; color: Theme.text; font-size: 60px; font-family: Theme.head-font; font-weight: 800; overflow: elide; }
+                                if root.artist-on.length > 0: HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 16px;
+                                    for o in root.artist-on: HorizontalLayout {
+                                        spacing: 6px;
+                                        VerticalLayout { alignment: center; PlatIcon { plat: o.plat; width: 15px; height: 15px; } }
+                                        Text { text: o.text; color: Theme.text.with-alpha(0.8); font-size: 13px; vertical-alignment: center; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.page != "artist" && root.page-kind != "now" && root.page-kind != "mod" && !root.album-head: HorizontalLayout {
                         spacing: 14px;
                         // (an artist's picture, as the web app's)
                         if root.page == "artist" && root.page-art-on: VerticalLayout { alignment: center; Rectangle {
@@ -10281,7 +11175,7 @@ export component AppWindow inherits Window {
                         Pill { label: "Leave"; clicked => { root.blend-act("leave"); } }
                     }
                     // an artist's page: where they are, with how many follow them there
-                    if root.page == "artist" && root.artist-on.length > 0: HorizontalLayout {
+                    if false && root.artist-on.length > 0: HorizontalLayout {
                         alignment: start;
                         spacing: 16px;
                         for o in root.artist-on: HorizontalLayout {
@@ -10300,7 +11194,7 @@ export component AppWindow inherits Window {
                             wrap: word-wrap;
                             overflow: elide;
                             horizontal-stretch: 1;
-                            max-height: root.bio-open ? 400px : 54px;
+                            max-height: root.bio-open ? 400px : root.page == "artist" ? 36px : 54px;
                             bta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.bio-open = !root.bio-open; } }
                         }
                         if root.artist-bio-url != "": Pill { label: "Wikipedia"; tip: "Read more on Wikipedia"; y: 0; clicked => { root.open-web(root.artist-bio-url); } }
@@ -10379,8 +11273,8 @@ export component AppWindow inherits Window {
                                     x: 4px;
                                     y: 3px;
                                     spacing: 4px;
-                                    for k[i] in ["list", "tiles"]: Chip {
-                                        label: i == 0 ? "List" : "Tiles";
+                                    for k[i] in ["list", "compact", "tiles", "wall", "shelves", "dated"]: Chip {
+                                        label: ["List", "Compact", "Tiles", "Cover Wall", "Shelves", "By Date Liked"][i];
                                         on: root.track-view == k;
                                         clicked => { root.track-view = k; root.track-view-set(k); }
                                     }
@@ -10435,7 +11329,7 @@ export component AppWindow inherits Window {
                         Rectangle { width: rp6.width; rp6 := Pill { label: "Favourites Only"; d: Icons.star; on: root.fav-only; y: 7px; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } } }
                     }
                     // the list's column heads
-                    if root.page-kind == "tracks" && !root.track-tiles: VerticalLayout {
+                    if root.page-kind == "tracks" && !root.track-tiles && !root.track-other && !(root.page == "artist" && root.chip-on == 0 && root.search-text == "" && !root.fav-only && root.rows.length >= 3): VerticalLayout {
                         HorizontalLayout {
                             height: 30px;
                             padding-left: 8px;
@@ -10491,7 +11385,81 @@ export component AppWindow inherits Window {
                         a-clicked => { if (root.page == "library") { root.nav("settings"); root.set-cat = "Integrations"; } else { root.nav("library"); } }
                         b-clicked => { root.nav("settings"); root.set-cat = "Library"; }
                     }
-                    if root.page-kind == "tracks" && !root.track-tiles: track-list := ListView {
+                    // Compact List
+                    if root.page-kind == "tracks" && root.track-mode == "compact": ListView {
+                        vertical-stretch: 1;
+                        property <int> first: max(0, floor(-self.viewport-y / 34px));
+                        changed first => { root.rows-in-view(self.first, 40); }
+                        init => { root.rows-in-view(0, 40); }
+                        for r[i] in root.rows: VerticalLayout {
+                            CompactRow { item: r; index: i; narrow: root.narrow || root.queue-open; lists: root.own-lists; play => { root.play-row(i); keys.focus(); } act(a) => { root.row-action(i, a); } }
+                            if i == root.rows.length - 1: Rectangle { height: 76px; }
+                        }
+                    }
+                    // Cover Wall
+                    if root.page-kind == "tracks" && root.track-mode == "wall": wgrid := ScrollView {
+                        vertical-stretch: 1;
+                        property <int> cols: max(2, floor(self.visible-width / 150px));
+                        property <length> cell: self.visible-width / self.cols;
+                        property <int> first: max(0, floor(-self.viewport-y / self.cell)) * self.cols;
+                        property <int> count: (ceil(self.visible-height / self.cell) + 1) * self.cols;
+                        changed first => { root.rows-in-view(self.first, self.count); }
+                        changed count => { root.rows-in-view(self.first, self.count); }
+                        init => { root.rows-in-view(self.first, self.count); }
+                        content-width: self.visible-width;
+                        viewport-height: ceil(root.rows.length / self.cols) * self.cell + 76px;
+                        for r[i] in root.rows: Rectangle {
+                            x: mod(i, wgrid.cols) * wgrid.cell;
+                            y: floor(i / wgrid.cols) * wgrid.cell;
+                            width: wgrid.cell;
+                            height: wgrid.cell;
+                            if i >= wgrid.first - wgrid.cols && i < wgrid.first + wgrid.count + wgrid.cols: WallCover {
+                                item: r;
+                                lists: root.own-lists;
+                                play => { root.play-row(i); keys.focus(); }
+                                act(a) => { root.row-action(i, a); }
+                            }
+                        }
+                    }
+                    // Shelves: a row a artist, scrolled sideways
+                    if root.page-kind == "tracks" && root.track-mode == "shelves": ListView {
+                        vertical-stretch: 1;
+                        for g[gi] in root.lib-shelves: VerticalLayout {
+                            padding-bottom: gi == root.lib-shelves.length - 1 ? 76px : 10px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 10px;
+                                Text { text: g.title; color: Theme.text; font-family: Theme.head-font; font-size: 18px; font-weight: 800; vertical-alignment: center; overflow: elide; }
+                                Text { text: g.count == 1 ? "1 song" : g.count + " songs"; color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; }
+                                if !g.more: Chip { label: "Go to Artist"; clicked => { root.row-action(g.first, "artist:0"); } }
+                            }
+                            shf := Flickable {
+                                height: 226px;
+                                viewport-width: g.count * 162px;
+                                property <int> from: max(0, floor(-self.viewport-x / 162px));
+                                property <int> many: ceil(self.width / 162px) + 1;
+                                init => { root.shelf-in-view(g.first + self.from, min(self.many, g.count - self.from)); }
+                                changed from => { root.shelf-in-view(g.first + self.from, min(self.many, g.count - self.from)); }
+                                for k in g.count: Rectangle {
+                                    x: k * 162px;
+                                    width: 150px;
+                                    height: 226px;
+                                    if k >= shf.from - 1 && k < shf.from + shf.many + 1: VerticalLayout {
+                                        alignment: start;
+                                        spacing: 6px;
+                                        Rectangle {
+                                            height: 150px;
+                                            WallCover { item: root.rows[g.first + k]; lists: root.own-lists; border-radius: 9px; play => { root.play-row(g.first + k); keys.focus(); } act(a) => { root.row-action(g.first + k, a); } }
+                                        }
+                                        Text { text: root.rows[g.first + k].title; color: root.rows[g.first + k].playing ? Theme.accent : Theme.text; font-size: 13px; font-weight: 700; overflow: elide; }
+                                        Text { text: g.more ? root.rows[g.first + k].artist : root.rows[g.first + k].album; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.page-kind == "tracks" && !root.track-tiles && !root.track-other: track-list := ListView {
                         vertical-stretch: 1;
                         property <int> first: max(0, floor(-self.content-y / Theme.row-h));
                         property <int> count: ceil(self.visible-height / Theme.row-h) + 1;
@@ -10503,7 +11471,18 @@ export component AppWindow inherits Window {
                         init => { root.rows-in-view(self.first, self.count); }
                         // (the last one with room below it, so it scrolls clear of the track tab)
                         for r[i] in root.rows: VerticalLayout {
+                            // (an artist's page: their Popular and their albums first, then all their songs)
+                            if i == 0 && root.page == "artist" && root.chip-on == 0 && root.search-text == "" && !root.fav-only && root.rows.length >= 3: ArtistTop {
+                                rows: root.rows;
+                                albums: root.artist-albums;
+                                narrow: root.narrow || root.queue-open;
+                                play(n) => { root.play-row(n); keys.focus(); }
+                                album(k) => { root.artist-album(k); }
+                                all-albums => { root.chip(2); }
+                            }
                             // (an album among the tracks, as the web app's: one before every sixth)
+                            // (By Date Liked: This Week, This Month... over their first song)
+                            if r.head != "": Text { height: 44px; vertical-alignment: bottom; text: r.head; color: Theme.text; font-family: Theme.head-font; font-size: 18px; font-weight: 800; }
                             if r.alb != "": AlbumStrip { title: r.alb; by: r.alb-by; plat: r.alb-plat; art: r.alb-art; open => { root.row-action(i, "album"); } play => { root.row-action(i, "albumplay"); } }
                             TrackRow { item: r; index: i; compact: root.narrow || root.queue-open; lists: root.own-lists; removable: root.own-page; show-genres: root.page == "search" && Theme.row-h >= 60px; genre(g) => { root.genre-search(g); } play => { root.play-row(i); keys.focus(); } act(a) => { root.row-action(i, a); } pick(m) => { root.row-pick(i, m); keys.focus(); } }
                             if i == root.rows.length - 1: Rectangle { height: 76px; }
@@ -11015,7 +11994,7 @@ export component AppWindow inherits Window {
                                             HiTitle { text: "Updates"; }
                                             Text { text: root.update-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                         }
-                                        VerticalLayout { alignment: center; Pill { label: root.update-label; on: root.update-label != "Check" && root.update-label != "..."; clicked => { root.update-act(); } } }
+                                        VerticalLayout { alignment: center; spacing: 6px; Pill { label: root.update-label; on: root.update-label != "Check" && root.update-label != "..."; clicked => { root.update-act(); } } if root.update-stay-label != "": Pill { label: root.update-stay-label; clicked => { root.update-stay-act(); } } }
                                     }
                                 }
                                 Card {
@@ -12200,6 +13179,7 @@ export component AppWindow inherits Window {
                             stats: root.bot-stats;
                             tiles: root.bot-tiles;
                             feats: root.bot-feats;
+                            next-up: root.bot-next;
                             steps: root.bot-steps;
                             step-fields: root.bot-step-fields;
                             log: root.bot-log;
@@ -12625,9 +13605,48 @@ export component AppWindow inherits Window {
                             vertical-stretch: 1;
                             spacing: 18px;
                             // the actions
-                            VerticalLayout {
+                            // (an action open: the list folded to a strip; the mouse over the strip slides it out over
+                            // the chart, and it folds again once the mouse leaves; the pin keeps it open)
+                            flcol := Rectangle {
+                                property <bool> editing: !root.flow-req && !root.flow-new-open && root.flow-sel >= 0;
+                                // (never folded: the app's own sidebar folds instead while an action's open)
+                                property <bool> folded: false;
+                                property <bool> peek: false;
+                                width: self.folded ? 34px : 270px;
+                                z: 5;
+                                Rectangle {
+                                    visible: flcol.folded;
+                                    border-radius: 12px;
+                                    background: flrail.has-hover ? Theme.elevated : Theme.panel;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    VerticalLayout {
+                                        padding-top: 12px;
+                                        alignment: start;
+                                        spacing: 10px;
+                                        HorizontalLayout { alignment: center; Glyph { d: Icons.chev-right; width: 16px; height: 16px; fill: Theme.muted; } }
+                                        HorizontalLayout { alignment: center; Glyph { d: Icons.actions; width: 16px; height: 16px; fill: Theme.accent; } }
+                                    }
+                                    flrail := TouchArea { enabled: flcol.folded; mouse-cursor: MouseCursor.pointer; clicked => { root.flow-list-pin = true; } }
+                                }
+                                Rectangle {
+                                    width: flcol.folded ? 298px : 270px;
+                                    height: parent.height;
+                                    visible: !flcol.folded || flcol.peek;
+                                    border-radius: 14px;
+                                    background: flcol.folded ? Theme.panel : transparent;
+                                    border-width: flcol.folded ? 1px : 0px;
+                                    border-color: Theme.line;
+                                    drop-shadow-blur: flcol.folded ? 24px : 0px;
+                                    drop-shadow-color: #00000088;
+                                    flpane := TouchArea {
+                                VerticalLayout {
+                                x: flcol.folded ? 14px : 0px;
+                                y: flcol.folded ? 14px : 0px;
                                 width: 270px;
+                                height: parent.height - (flcol.folded ? 28px : 0px);
                                 spacing: 8px;
+                                // (while an action's open: keep the list open, or let it fold)
                                 // (New Action: its page of starting points, on the right)
                                 Rectangle {
                                     height: 40px;
@@ -12826,6 +13845,9 @@ export component AppWindow inherits Window {
                                 }
                                 }
                             }
+                                    }
+                                }
+                            }
                             // the one picked: its flow
                             // (Song Requests picked: their settings)
                             // (New Action, or nothing picked: the starting points, by what they do)
@@ -12920,8 +13942,8 @@ export component AppWindow inherits Window {
                                     Text { text: "Song Requests"; color: Theme.text; font-size: 18px; font-weight: 700; }
                                     Text { text: "Built into the chatbot. Changes here are kept as you make them."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                                     for f in root.flow-req-fields: VerticalLayout {
-                                        if f.kind == "head" || f.kind == "note": BotFieldRow { f: f; set(k, v) => { root.flow-req-set(k, v); } act(a) => { root.flow-req-act(a); } }
-                                        if f.kind != "head" && f.kind != "note": Rectangle {
+                                        if f.kind == "head" || f.kind == "note" || f.kind == "hero": BotFieldRow { f: f; set(k, v) => { root.flow-req-set(k, v); } act(a) => { root.flow-req-act(a); } }
+                                        if f.kind != "head" && f.kind != "note" && f.kind != "hero": Rectangle {
                                             background: Theme.panel;
                                             border-radius: 12px;
                                             border-width: 1px;
@@ -12932,12 +13954,10 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            if !root.flow-req && !root.flow-new-open && root.flow-sel >= 0: ScrollView {
+                            if !root.flow-req && !root.flow-new-open && root.flow-sel >= 0: VerticalLayout {
                                 horizontal-stretch: 1;
-                                horizontal-scrollbar-policy: always-off;
                                 VerticalLayout {
-                                    alignment: start;
-                                    padding-right: 14px;
+                                    vertical-stretch: 1;
                                     // its name, on or off, run it now, delete it
                                     HorizontalLayout {
                                         spacing: 10px;
@@ -13000,122 +14020,115 @@ export component AppWindow inherits Window {
                                         VerticalLayout { alignment: center; Pill { label: "Copy"; tip: "Another action like this one"; clicked => { root.flow-act("copy"); } } }
                                         VerticalLayout { alignment: center; Pill { label: "Delete"; clicked => { root.flow-act("delete"); } } }
                                     }
-                                    // (its random lists: a line of one picked for %name% in any step)
-                                    Rectangle {
-                                        border-radius: 12px;
-                                        background: Theme.panel;
-                                        border-width: 1px;
-                                        border-color: Theme.line;
-                                        VerticalLayout {
-                                            padding: 14px;
-                                            spacing: 10px;
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                VerticalLayout { alignment: center; Rectangle {
-                                                    width: flbt.preferred-width + 18px;
-                                                    height: 24px;
-                                                    border-radius: 12px;
-                                                    background: Theme.elevated;
-                                                    flbt := Text { text: "RANDOM LISTS"; color: Theme.text; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
-                                                } }
-                                                VerticalLayout { alignment: center; horizontal-stretch: 1; Text { text: root.flow-lists.length == 0 ? "Answers that change. Make a list, then type its name between % signs in any step, like %kink%. Each time the action runs, one line of the list goes there." : "Type a list's name between % signs in any step. One line of it goes there each time."; color: Theme.muted; font-size: 12px; wrap: word-wrap; } }
-                                                VerticalLayout { alignment: center; Pill { label: "+ Add a List"; tip: "A list of answers, one picked each time"; clicked => { root.flow-list(-1, "add", ""); } } }
-                                            }
-                                            for l[li] in root.flow-lists: Rectangle {
-                                                border-radius: 10px;
-                                                background: Theme.elevated;
+                                    // (the flow chart, and the picked box's settings beside it)
+                                    HorizontalLayout {
+                                        vertical-stretch: 1;
+                                        spacing: 12px;
+                                        FlowChart {
+                                            horizontal-stretch: 1;
+                                            min-width: 300px;
+                                            boxes: root.chart-boxes;
+                                            lines: root.chart-lines;
+                                            pluses: root.chart-pluses;
+                                            tags: root.chart-tags;
+                                            frames: root.chart-frames;
+                                            cw: root.chart-w;
+                                            ch: root.chart-h;
+                                            view: root.chart-view;
+                                            zoom: root.chart-zoom;
+                                            fresh: root.chart-fresh;
+                                            sx: root.chart-sx;
+                                            sy: root.chart-sy;
+                                            ins: root.chart-ins;
+                                            ix: root.chart-ix;
+                                            iy: root.chart-iy;
+                                            step-menu: root.flow-step-menu;
+                                            copied: root.flow-steps-copied;
+                                            add(k) => { root.flow-step-add(k); }
+                                            query(t) => { root.flow-menu-query(false, t); }
+                                            paste => { root.flow-step-paste(); }
+                                            sel: root.chart-sel;
+                                            block: root.chart-block;
+                                            selx: root.chart-selx;
+                                            sely: root.chart-sely;
+                                            selw: root.chart-selw;
+                                            trig: root.flow-trigger;
+                                            steps: root.flow-steps;
+                                            trigger-menu: root.flow-trigger-menu;
+                                            lists: root.flow-lists-open;
+                                            trig-type(k) => { root.flow-trigger-type(k); }
+                                            trig-menu-query(t) => { root.flow-menu-query(true, t); }
+                                            step-type(i, k) => { root.flow-step-type(i, k); }
+                                            field(n, i, v) => { root.flow-field(n, i, v); }
+                                            copy-step(i) => { root.flow-step-copy(i); }
+                                            act(a) => { if a == "lists" { root.flow-lists-open = !root.flow-lists-open; } else { root.flow-chart(a); } }
+                                        }
+                                        if root.flow-lists-open: Rectangle {
+                                            width: 360px;
+                                            border-radius: 14px;
+                                            background: Theme.panel;
+                                            border-width: 1px;
+                                            border-color: Theme.line;
+                                            ScrollView {
+                                                horizontal-scrollbar-policy: always-off;
                                                 VerticalLayout {
-                                                    padding: 10px;
-                                                    spacing: 8px;
-                                                    HorizontalLayout {
-                                                        spacing: 8px;
-                                                        Rectangle {
-                                                            width: 200px;
-                                                            height: 34px;
-                                                            border-radius: 8px;
-                                                            background: Theme.panel;
-                                                            border-width: 1px;
-                                                            border-color: flnm.has-focus ? Theme.accent : Theme.line;
-                                                            clip: true;
-                                                            if flnm.text == "": Text { x: 10px; height: parent.height; vertical-alignment: center; text: "List Name"; color: Theme.muted; font-size: 13px; }
-                                                            flnm := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: l.name; edited => { root.flow-list(li, "name", self.text); } }
+                                                    alignment: start;
+                                                    padding: 14px;
+                                                    spacing: 12px;
+                                                    // (nothing picked: how it works, and its random lists)
+                                                    VerticalLayout {
+                                                        spacing: 10px;
+                                                        HorizontalLayout {
+                                                            spacing: 8px;
+                                                            Text { text: "Random Lists"; color: Theme.text; font-size: 15px; font-weight: 800; vertical-alignment: center; horizontal-stretch: 1; }
+                                                            Pill { label: "+ Add a List"; tip: "A list of answers, one picked each time"; clicked => { root.flow-list(-1, "add", ""); } }
+                                                            IconButton { d: Icons.close; size: 30px; tip: "Close"; clicked => { root.flow-lists-open = false; } }
                                                         }
-                                                        VerticalLayout { alignment: center; Text { text: l.name == "" ? "Give it a name first." : "Use it as %" + l.name + "%"; color: l.name == "" ? Theme.muted : Theme.accent; font-size: 12px; font-weight: 700; } }
-                                                        Rectangle { horizontal-stretch: 1; }
-                                                        VerticalLayout { alignment: center; Pill { label: "New Each Time"; on: !l.same; tip: "A line picked at random every time the action runs"; clicked => { root.flow-list(li, "same", "no"); } } }
-                                                        VerticalLayout { alignment: center; Pill { label: "Same for Each Viewer"; on: l.same; tip: "Each viewer always gets the same line from this list (until you change the list). Different viewers get different lines."; clicked => { root.flow-list(li, "same", "yes"); } } }
-                                                        VerticalLayout { alignment: center; IconButton { tip: "Take This List Out"; d: Icons.close; size: 30px; clicked => { root.flow-list(li, "del", ""); } } }
-                                                    }
-                                                    Rectangle {
-                                                        height: 110px;
-                                                        border-radius: 8px;
-                                                        background: Theme.panel;
-                                                        border-width: 1px;
-                                                        border-color: flit.has-focus ? Theme.accent : Theme.line;
-                                                        if flit.text == "": Text { x: 10px; y: 8px; text: "One answer on each line"; color: Theme.muted; font-size: 13px; }
-                                                        flit := TextInput { x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px; color: Theme.text; font-size: 13px; single-line: false; wrap: word-wrap; text: l.items; edited => { root.flow-list(li, "items", self.text); } }
+                                                        Text { text: root.flow-lists.length == 0 ? "Answers that change. Make a list, then type its name between % signs in any step, like %kink%. Each time the action runs, one line of the list goes there." : "Type a list's name between % signs in any step. One line of it goes there each time."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                                        for l[li] in root.flow-lists: Rectangle {
+                                                            border-radius: 10px;
+                                                            background: Theme.elevated;
+                                                            VerticalLayout {
+                                                                padding: 10px;
+                                                                spacing: 8px;
+                                                                HorizontalLayout {
+                                                                    spacing: 8px;
+                                                                    Rectangle {
+                                                                        horizontal-stretch: 1;
+                                                                        height: 34px;
+                                                                        border-radius: 8px;
+                                                                        background: Theme.panel;
+                                                                        border-width: 1px;
+                                                                        border-color: flnm.has-focus ? Theme.accent : Theme.line;
+                                                                        clip: true;
+                                                                        if flnm.text == "": Text { x: 10px; height: parent.height; vertical-alignment: center; text: "List Name"; color: Theme.muted; font-size: 13px; }
+                                                                        flnm := TextInput { x: 10px; width: parent.width - 20px; height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: l.name; edited => { root.flow-list(li, "name", self.text); } }
+                                                                    }
+                                                                    VerticalLayout { alignment: center; IconButton { tip: "Take This List Out"; d: Icons.close; size: 30px; clicked => { root.flow-list(li, "del", ""); } } }
+                                                                }
+                                                                Text { text: l.name == "" ? "Give it a name first." : "Use it as %" + l.name + "%"; color: l.name == "" ? Theme.muted : Theme.accent; font-size: 12px; font-weight: 700; }
+                                                                HorizontalLayout {
+                                                                    alignment: start;
+                                                                    spacing: 6px;
+                                                                    Pill { label: "New Each Time"; on: !l.same; tip: "A line picked at random every time the action runs"; clicked => { root.flow-list(li, "same", "no"); } }
+                                                                    Pill { label: "Same for Each Viewer"; on: l.same; tip: "Each viewer always gets the same line from this list (until you change the list). Different viewers get different lines."; clicked => { root.flow-list(li, "same", "yes"); } }
+                                                                }
+                                                                Rectangle {
+                                                                    height: 110px;
+                                                                    border-radius: 8px;
+                                                                    background: Theme.panel;
+                                                                    border-width: 1px;
+                                                                    border-color: flit.has-focus ? Theme.accent : Theme.line;
+                                                                    if flit.text == "": Text { x: 10px; y: 8px; text: "One answer on each line"; color: Theme.muted; font-size: 13px; }
+                                                                    flit := TextInput { x: 10px; y: 8px; width: parent.width - 20px; height: parent.height - 16px; color: Theme.text; font-size: 13px; single-line: false; wrap: word-wrap; text: l.items; edited => { root.flow-list(li, "items", self.text); } }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                    FlowLink { }
-                                    FlowCard {
-                                        badge: "WHEN";
-                                        trigger: true;
-                                        menu: root.flow-trigger-menu;
-                                        label: root.flow-trigger.label;
-                                        menu-query(t) => { root.flow-menu-query(true, t); }
-                                        note: root.flow-trigger.note;
-                                        fields: root.flow-trigger.fields;
-                                        type-picked(k) => { root.flow-trigger-type(k); }
-                                        changed(i, v) => { root.flow-field(-1, i, v); }
-                                        picked(i, k) => { root.flow-field(-1, i, "\u{2}" + k); }
-                                    }
-                                    for st[i] in root.flow-steps: VerticalLayout {
-                                        FlowLink { x: st.depth * 28px; }
-                                        // (inside an If, a Repeat or a Pick: in under it)
-                                        HorizontalLayout {
-                                        Rectangle { width: st.depth * 28px; }
-                                        FlowCard {
-                                            horizontal-stretch: 1;
-                                            badge: i + 1;
-                                            menu: root.flow-step-menu;
-                                            label: st.label;
-                                            menu-query(t) => { root.flow-menu-query(false, t); }
-                                            note: st.note;
-                                            fields: st.fields;
-                                            first: i == 0;
-                                            last: i == root.flow-steps.length - 1;
-                                            type-picked(k) => { root.flow-step-type(i, k); }
-                                            changed(f, v) => { root.flow-field(i, f, v); }
-                                            picked(f, k) => { root.flow-field(i, f, "\u{2}" + k); }
-                                            up => { root.flow-step-move(i, -1); }
-                                            down => { root.flow-step-move(i, 1); }
-                                            remove => { root.flow-step-move(i, 0); }
-                                            copy => { root.flow-step-copy(i); }
-                                        }
-                                        }
-                                    }
-                                    FlowLink { }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        spacing: 10px;
-                                        GroupedPicker { entries: root.flow-step-menu; label: ""; placeholder: "+ Add a Step"; picked(k) => { root.flow-step-add(k); } query(t) => { root.flow-menu-query(false, t); } }
-                                        if root.flow-steps-copied > 0: VerticalLayout { alignment: center; Pill { label: root.flow-steps-copied == 1 ? "Paste the Copied Step" : "Paste the " + root.flow-steps-copied + " Copied Steps"; d: Icons.copy; clicked => { root.flow-step-paste(); } } }
-                                    }
-                                    FlowLink { }
-                                    HorizontalLayout {
-                                        alignment: start;
-                                        Rectangle {
-                                            width: 92px;
-                                            height: 30px;
-                                            border-radius: 15px;
-                                            background: Theme.elevated;
-                                            Text { text: "DONE"; color: Theme.muted; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
-                                        }
-                                    }
-                                    Rectangle { height: 76px; }
                                 }
                             }
                         }
@@ -13511,7 +14524,10 @@ export component AppWindow inherits Window {
                     property <string> now: root.status;
                     changed now => { if (self.now != "") { self.said = self.now; } }
                     init => { self.said = root.status; }
-                    property <length> full: root.status-actions.length > 0 ? 52px : 31px;
+                    // (with buttons: as much room under them as over them, down to the line it meets the controls at;
+                    // before, 8 px over and 2 under, they looked cut off)
+                    property <bool> acts: root.status-actions.length > 0;
+                    property <length> full: self.acts ? 8px + 38px + 8px + 1px : 31px;
                     height: root.status != "" ? self.full : 0px;
                     animate height { duration: Theme.motion ? 200ms : 0ms; easing: ease-in-out; }
                     clip: true;
@@ -13523,8 +14539,8 @@ export component AppWindow inherits Window {
                         padding-top: 8px;
                         opacity: root.status != "" ? 1 : 0;
                         animate opacity { duration: Theme.motion ? 160ms : 0ms; }
-                        HorizontalLayout {
-                            height: sbox.full - 9px;
+                        srow := HorizontalLayout {
+                            height: sbox.acts ? 38px : sbox.full - 9px;
                             spacing: 10px;
                             property <bool> bad: root.status-bad;
                             Rectangle { y: (parent.height - self.height) / 2; width: 8px; height: 8px; border-radius: 4px; background: parent.bad ? #ff8a80 : Theme.accent; }
@@ -13534,8 +14550,9 @@ export component AppWindow inherits Window {
                                 Text { x: 0; width: parent.width; height: parent.height; text: sbox.said; color: root.status-bad ? #ff8a80 : Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
                                 TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.status-dismiss(); } }
                             }
-                            for a[i] in root.status-actions: VerticalLayout { alignment: center; Pill { label: a; on: i == 0; clicked => { root.status-act(i); } } }
+                            for a[i] in root.status-actions: VerticalLayout { alignment: center; horizontal-stretch: 0; Pill { label: a; on: i == 0; clicked => { root.status-act(i); } } }
                         }
+                        Rectangle { height: sbox.acts ? 8px : 0px; }
                         Rectangle { height: 1px; background: Theme.line; }
                     }
                 }

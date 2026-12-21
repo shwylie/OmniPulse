@@ -158,12 +158,23 @@ async fn sp_likes_library(kept: &[Track]) -> Option<Vec<Track>> {
         Ok(v) => v,
         Err(e) => { core::diag::note(&format!("likes: Spotify's library failed: {e}: the Web API instead")); return None; }
     };
+    // (when each was liked, kept for the Library's By Date Liked)
+    if let (Some(ids), Some(added)) = (v["ids"].as_array(), v["added"].as_array()) {
+        if let Ok(mut m) = SP_ADDED.lock() {
+            for (id, at) in ids.iter().zip(added) {
+                if let (Some(id), Some(at)) = (id.as_str(), at.as_u64()) { if at > 0 { m.insert(format!("sp:{id}"), if at > 100_000_000_000 { at / 1000 } else { at }); } }
+            }
+        }
+    }
     let mut have: std::collections::HashMap<String, Track> = kept.iter().map(|t| (t.key.clone(), t.clone())).collect();
     for x in v["tracks"].as_array().cloned().unwrap_or_default() {
         if let Some(t) = Track::spotify(&x) { have.insert(t.key.clone(), t); }
     }
     Some(v["ids"].as_array().cloned().unwrap_or_default().iter().filter_map(|id| id.as_str()).filter_map(|id| have.remove(&format!("sp:{id}"))).collect())
 }
+
+/// When each Spotify like was made (seconds), as Spotify's own library gave it
+pub static SP_ADDED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::LazyLock::new(Default::default);
 
 pub async fn spotify_likes(_max: usize) -> Vec<Track> {
     if !core::spotify::spotify_signed_in() {
@@ -652,6 +663,8 @@ pub struct Profiles {
     /// (its id, fans)
     pub dz: Option<(u64, u64)>,
     pub img: String,
+    /// their wide header picture, where SoundCloud has one ("" for none)
+    pub banner: String,
 }
 
 pub async fn profiles(name: &str, sc: Option<u64>, sp: Option<String>, yt_on: bool, dz_on: bool) -> Profiles {
@@ -659,7 +672,9 @@ pub async fn profiles(name: &str, sc: Option<u64>, sp: Option<String>, yt_on: bo
     let sc_f = async {
         let id = match sc { Some(id) => Some(id), None => find_artist_on("soundcloud", name).await.and_then(|x| x.parse().ok()) }?;
         let v = core::soundcloud::api_get(format!("/users/{id}")).await.ok()?;
-        Some((id, v["followers_count"].as_u64().unwrap_or(0), v["avatar_url"].as_str().unwrap_or("").replace("-large", "-t500x500")))
+        // (their header picture: SoundCloud's "visuals", when they've set one)
+        let banner = v["visuals"]["visuals"].as_array().and_then(|a| a.first()).and_then(|x| x["visual_url"].as_str()).unwrap_or("").to_string();
+        Some((id, v["followers_count"].as_u64().unwrap_or(0), v["avatar_url"].as_str().unwrap_or("").replace("-large", "-t500x500"), banner))
     };
     let sp_f = async {
         if !core::spotify::spotify_signed_in() { return None; }
@@ -684,11 +699,28 @@ pub async fn profiles(name: &str, sc: Option<u64>, sp: Option<String>, yt_on: bo
     let imgs = [sp.as_ref().map(|x| x.2.clone()), dz.as_ref().map(|x| x.2.clone()), yt.as_ref().map(|x| x.2.clone()), sc.as_ref().map(|x| x.2.clone())];
     let imgs: Vec<String> = imgs.into_iter().flatten().filter(|u| !u.is_empty()).collect();
     let img = imgs.iter().find(|u| real_image(u)).or(imgs.first()).cloned().unwrap_or_default();
-    Profiles { sc: sc.map(|x| (x.0, x.1)), sp: sp.map(|x| (x.0, x.1)), yt: yt.map(|x| (x.0, x.1)), dz: dz.map(|x| (x.0, x.1)), img }
+    let banner = sc.as_ref().map(|x| x.3.clone()).unwrap_or_default();
+    Profiles { sc: sc.map(|x| (x.0, x.1)), sp: sp.map(|x| (x.0, x.1)), yt: yt.map(|x| (x.0, x.1)), dz: dz.map(|x| (x.0, x.1)), img, banner }
 }
 
 /// An artist's albums and singles, from every platform they're on (each once, by its title), as the web
 /// app's artistAlbums
+/// What an artist likes on SoundCloud (their public likes; empty when they keep them hidden)
+pub async fn artist_likes(id: u64) -> Vec<Track> {
+    let Ok(v) = core::soundcloud::api_get(sc_path(format!("/users/{id}/likes/tracks?limit=50&access=playable&linked_partitioning=true"))).await else { return Vec::new() };
+    items(&v).iter().filter_map(Track::soundcloud).collect()
+}
+
+/// An artist's own playlists on SoundCloud: not their albums, EPs or singles (the Albums chip has those)
+pub async fn artist_playlists(id: u64) -> Vec<Found> {
+    let Ok(v) = core::soundcloud::api_get(sc_path(format!("/users/{id}/playlists?limit=50&linked_partitioning=true"))).await else { return Vec::new() };
+    items(&v).iter().filter(|x| !matches!(x["set_type"].as_str(), Some("album" | "ep" | "single" | "compilation"))).filter_map(|x| Some(Found::List {
+        plat: "soundcloud", id: x["id"].as_u64()?.to_string(), title: x["title"].as_str().unwrap_or("").to_string(),
+        by: format!("Playlist \u{b7} {} tracks", x["track_count"].as_u64().unwrap_or(0)),
+        img: x["artwork_url"].as_str().or(x["user"]["avatar_url"].as_str()).unwrap_or("").replace("-large", "-t300x300"),
+    })).collect()
+}
+
 pub async fn artist_albums(name: &str, p: &Profiles, files: &[Track]) -> Vec<Found> {
     let sc = async {
         let Some((id, _)) = p.sc else { return Vec::new() };

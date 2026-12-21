@@ -5,63 +5,163 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OmniPulse Music</title>
 <style>
-  /* OmniPulse's Music Dock, for OBS (Docks > Custom Browser Docks): what's playing, and the few buttons you
-     need while you're live. Nothing else: the app has the rest */
-  :root { --bg: #1b1d24; --panel: #23262f; --line: #2e323d; --text: #e6e8ee; --dim: #8b91a1; --accent: #7aa2ff; }
+  /* OmniPulse's Music Dock, for OBS (Docks > Custom Browser Docks): what's playing, the buttons you need while
+     you're live, and what's up next. Wide or tall, by the dock's shape or as you pick; the other docks' look */
+  :root { --bg: #1b1d24; --panel: #23262f; --line: #2e323d; --text: #e6e8ee; --dim: #8b91a1; --accent: #7aa2ff; --accent2: #c08bff; --r: 10px; --fs: 13px; }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px / 1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
-  body { display: flex; flex-direction: column; gap: 10px; padding: 10px; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: var(--fs) / 1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  body.sq { --r: 3px; }
+  .wrap { height: 100%; display: grid; gap: 12px; padding: 10px; }
+  .tall .wrap { grid-template-rows: auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+  .wide .wrap { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .noq .wrap { grid-template-columns: 1fr; grid-template-rows: 1fr; }
+  .now { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; position: relative; }
   .song { display: flex; gap: 10px; align-items: center; min-width: 0; }
-  .art { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: var(--panel); flex: none; }
-  .art.none { display: none; }
+  .art { width: 64px; height: 64px; border-radius: var(--r); object-fit: cover; background: var(--panel); flex: none; box-shadow: 0 6px 20px #0006; }
+  .wide .song { padding-right: 28px; }
+  .tall .song { flex-direction: column; align-items: stretch; text-align: center; }
+  .tall .art { width: min(100%, 220px, 30vh); height: auto; aspect-ratio: 1; align-self: center; }
+  .art.none { visibility: hidden; }
   .names { min-width: 0; flex: 1; }
-  .title { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title { font-weight: 700; font-size: 1.1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .artist { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .by { display: inline-block; margin-top: 3px; font-size: 0.82em; padding: 1px 8px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+  .by:empty { display: none; }
   .bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
-  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width 1s linear; }
-  .times { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; margin-top: -6px; font-variant-numeric: tabular-nums; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 1s linear; }
+  .times { display: flex; justify-content: space-between; color: var(--dim); font-size: 0.82em; margin-top: -6px; font-variant-numeric: tabular-nums; }
   .keys { display: flex; justify-content: center; align-items: center; gap: 6px; }
-  .keys button { border: 0; background: var(--panel); color: var(--text); width: 40px; height: 40px; border-radius: 50%; cursor: pointer; display: grid; place-items: center; }
-  .keys button:hover { background: var(--line); }
-  .keys button.big { width: 48px; height: 48px; background: var(--accent); color: #111; }
-  .keys button.big:hover { filter: brightness(1.1); }
+  .keys button, .tool { border: 0; background: var(--panel); color: var(--text); width: 38px; height: 38px; border-radius: 50%; cursor: pointer; display: grid; place-items: center; }
+  .keys button:hover, .tool:hover { background: var(--line); }
+  .keys button.big { width: 48px; height: 48px; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #111; }
   .keys button.on { color: var(--accent); }
   .keys button:disabled { opacity: 0.35; cursor: default; }
-  .keys svg { width: 18px; height: 18px; fill: currentColor; }
+  svg { width: 18px; height: 18px; fill: currentColor; }
   .keys .big svg { width: 22px; height: 22px; }
   .vol { display: flex; align-items: center; gap: 8px; color: var(--dim); }
-  .vol svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
-  .vol input { flex: 1; accent-color: var(--accent); }
+  .vol svg { width: 16px; height: 16px; flex: none; }
+  .vol input { flex: 1; accent-color: var(--accent); min-width: 0; }
   .vol span { width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
-  .said { color: var(--dim); font-size: 12px; text-align: center; min-height: 1.2em; }
+  .said { color: var(--dim); font-size: 0.9em; text-align: center; min-height: 1.2em; }
   .idle .keys, .idle .bar, .idle .times { opacity: 0.5; }
+  .q { display: flex; flex-direction: column; min-height: 0; background: color-mix(in srgb, var(--panel) 60%, transparent); border: 1px solid var(--line); border-radius: calc(var(--r) + 2px); }
+  .noq .q { display: none; }
+  .qh { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-weight: 700; }
+  .qh small { color: var(--dim); font-weight: 400; margin-left: auto; }
+  .ql { overflow-y: auto; padding: 4px; flex: 1; scrollbar-width: thin; }
+  .qi { display: grid; grid-template-columns: 34px 1fr auto; gap: 8px; align-items: center; padding: 5px 6px; border-radius: var(--r); }
+  .qi:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+  .qi img, .qi .ph { width: 34px; height: 34px; border-radius: calc(var(--r) - 3px); object-fit: cover; background: var(--panel); }
+  .qi .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qi .a { color: var(--dim); font-size: 0.85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qi .a b { color: var(--accent); font-weight: 600; }
+  .qi .acts { display: flex; gap: 2px; opacity: 0; transition: opacity 0.15s; }
+  .qi:hover .acts { opacity: 1; }
+  .qi .acts button { border: 0; background: transparent; color: var(--dim); width: 26px; height: 26px; border-radius: 7px; cursor: pointer; display: grid; place-items: center; }
+  .qi .acts button:hover { background: var(--line); color: var(--text); }
+  .qi .acts svg { width: 15px; height: 15px; }
+  .empty { color: var(--dim); padding: 14px; text-align: center; font-size: 0.9em; }
+  .gear { position: absolute; top: 0; right: 0; width: 28px; height: 28px; background: transparent; color: var(--dim); }
+  .gear svg { width: 16px; height: 16px; }
+  .menu { position: fixed; top: 38px; right: 10px; z-index: 5; width: 220px; background: var(--panel); border: 1px solid var(--line); border-radius: calc(var(--r) + 2px); padding: 10px; display: none; box-shadow: 0 10px 30px #0008; }
+  .menu.open { display: block; }
+  .menu label { display: block; color: var(--dim); font-size: 0.82em; margin: 8px 0 4px; }
+  .seg { display: flex; background: var(--bg); border-radius: 16px; padding: 2px; }
+  .seg button { flex: 1; border: 0; background: transparent; color: var(--dim); padding: 5px 0; border-radius: 14px; cursor: pointer; font: inherit; font-size: 0.9em; }
+  .seg button.on { background: var(--accent); color: #111; font-weight: 600; }
+  .chk { display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; }
+  .chk input { accent-color: var(--accent); }
+  body.light .keys button.big, body.light .seg button.on { color: #fff; }
 </style>
 </head>
-<body class="idle">
-  <div class="song">
-    <img class="art none" id="art" alt="">
-    <div class="names"><div class="title" id="title">Nothing playing</div><div class="artist" id="artist">Play something in OmniPulse.</div></div>
+<body class="idle tall">
+<div class="wrap">
+  <div class="now">
+    <button class="tool gear" id="gear" title="Dock settings" aria-label="Dock settings"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.7 7.7 0 0 0-1.7-1L15 3h-4l-.4 2.7a7.7 7.7 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.7 7.7 0 0 0 1.7 1L11 21h4l.4-2.7a7.7 7.7 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></button>
+    <div class="song">
+      <img class="art none" id="art" alt="">
+      <div class="names"><div class="title" id="title">Nothing playing</div><div class="artist" id="artist">Play something in OmniPulse.</div><span class="by" id="by"></span></div>
+    </div>
+    <div class="bar"><i id="fill"></i></div>
+    <div class="times"><span id="at">0:00</span><span id="len">0:00</span></div>
+    <div class="keys">
+      <button id="like" title="Like" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2 0 3.5 1.1 4.3 2.4.8-1.3 2.3-2.4 4.3-2.4 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg></button>
+      <button id="prev" title="Previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button id="play" class="big" title="Play or pause" aria-label="Play or pause"><svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l13-8z"/></svg></button>
+      <button id="next" title="Next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <button id="shuffle" title="Shuffle what's next" aria-label="Shuffle what's next"><svg viewBox="0 0 24 24"><path d="M14 4h6v6l-2.2-2.2-4.3 4.3-1.4-1.4 4.3-4.3zM4 5.4 5.4 4 20 18.6 18.6 20zM14 20v-2h2.6l-3.1-3.1 1.4-1.4 3.1 3.1V14h2v6z"/></svg></button>
+    </div>
+    <div class="vol">
+      <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a5 5 0 0 1 0 7l-1.4-1.4a3 3 0 0 0 0-4.2z"/></svg>
+      <input type="range" id="vol" min="0" max="100" value="80" aria-label="Volume">
+      <span id="volN">80</span>
+    </div>
+    <div class="said" id="said"></div>
   </div>
-  <div class="bar"><i id="fill"></i></div>
-  <div class="times"><span id="at">0:00</span><span id="len">0:00</span></div>
-  <div class="keys">
-    <button id="like" title="Like" aria-label="Like"><svg viewBox="0 0 24 24"><path d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 3 4.5 6.7 4.5c2 0 3.5 1.1 4.3 2.4.8-1.3 2.3-2.4 4.3-2.4 3.7 0 5.8 3.9 4.3 7.3C19.5 16.4 12 21 12 21z"/></svg></button>
-    <button id="prev" title="Previous" aria-label="Previous"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
-    <button id="play" class="big" title="Play or pause" aria-label="Play or pause"><svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4v16l13-8z"/></svg></button>
-    <button id="next" title="Next" aria-label="Next"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
-    <button id="shuffle" title="Shuffle what's next" aria-label="Shuffle what's next"><svg viewBox="0 0 24 24"><path d="M14 4h6v6l-2.2-2.2-4.3 4.3-1.4-1.4 4.3-4.3zM4 5.4 5.4 4 20 18.6 18.6 20zM14 20v-2h2.6l-3.1-3.1 1.4-1.4 3.1 3.1V14h2v6z"/></svg></button>
+  <div class="q">
+    <div class="qh">Up Next<small id="qn"></small></div>
+    <div class="ql" id="ql"><div class="empty">Nothing's queued.</div></div>
   </div>
-  <div class="vol">
-    <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8.5a5 5 0 0 1 0 7l-1.4-1.4a3 3 0 0 0 0-4.2z"/></svg>
-    <input type="range" id="vol" min="0" max="100" value="80" aria-label="Volume">
-    <span id="volN">80</span>
-  </div>
-  <div class="said" id="said"></div>
+</div>
+<div class="menu" id="menu">
+  <label>Layout</label>
+  <div class="seg" id="mLayout"><button data-v="auto">Auto</button><button data-v="wide">Wide</button><button data-v="tall">Tall</button></div>
+  <label class="chk"><input type="checkbox" id="mQueue"> Show Up Next</label>
+  <label class="chk"><input type="checkbox" id="mFollow"> Match the Other Docks</label>
+</div>
 <script>
   const $ = (id) => document.getElementById(id);
   const PLAY = '<path d="M7 4v16l13-8z"/>', PAUSE = '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
+  const UP = '<svg viewBox="0 0 24 24"><path d="M12 4 5 11l1.4 1.4L11 7.8V20h2V7.8l4.6 4.6L19 11z"/></svg>';
+  const X = '<svg viewBox="0 0 24 24"><path d="M18.3 5.7 16.9 4.3 12 9.2 7.1 4.3 5.7 5.7 10.6 12l-4.9 4.9 1.4 1.4 4.9-4.9 4.9 4.9 1.4-1.4-4.9-4.9z"/></svg>';
   const time = (ms) => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-  let dragging = false, sayTimer = null;
+  let dragging = false, sayTimer = null, lastQ = "";
+
+  // (its settings: kept by OmniPulse, as the other docks' are; its look the other docks', or its own)
+  const PV = /[?&]preview=1/.test(location.search);
+  const PAGE = "music";
+  const opt = { layout: "auto", queue: true, size: "13", follow: true, look: "app", style: "plain", accent: "app", font: "app", corners: "app", density: "normal" };
+  const CLASSIC = { bg: "#1b1d24", panel: "#23262f", line: "#2e323d", text: "#e6e8ee", muted: "#8b91a1", accent: "#7aa2ff", accent2: "#c08bff", light: false, rounded: true, font: "" };
+  const PALS = { sunset: ["#ff8a5c", "#ff5c8a"], ocean: ["#3ec7ff", "#5c7cff"], candy: ["#ff8fd8", "#a78bff"], mint: ["#5ef2b8", "#3ec7ff"], fire: ["#ffb03a", "#ff5c3a"], gold: ["#ffd76e", "#ffa53a"], mono: ["#f2f2f2", "#a8a8a8"] };
+  let appTheme = null, fontOn = "", setN = -1;
+  function applyLook() {
+    const t = opt.look === "classic" || !appTheme ? CLASSIC : appTheme, r = document.documentElement.style;
+    r.setProperty("--bg", t.bg); r.setProperty("--panel", t.panel); r.setProperty("--line", t.line); r.setProperty("--text", t.text); r.setProperty("--dim", t.muted);
+    const pal = PALS[opt.accent];
+    r.setProperty("--accent", pal ? pal[0] : t.accent); r.setProperty("--accent2", pal ? pal[1] : t.accent2 || t.accent);
+    r.setProperty("--fs", (Number(opt.size) || 13) + "px");
+    document.body.classList.toggle("light", !!t.light);
+    document.body.classList.toggle("sq", opt.corners === "square" || (opt.corners !== "rounded" && !t.rounded));
+    const f = opt.font === "theme" ? t.font || "" : "";
+    if (f && f !== fontOn) { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(f).replace(/%20/g, "+") + ":wght@400;600;700&display=swap"; document.head.append(l); }
+    fontOn = f;
+    document.body.style.fontFamily = f ? '"' + f + '", "Segoe UI", system-ui, sans-serif' : "";
+  }
+  // (wide or tall: as picked, or by the dock's shape)
+  function applyLayout() {
+    const wide = opt.layout === "wide" || (opt.layout === "auto" && innerWidth >= 480 && innerWidth > innerHeight * 1.2);
+    document.body.classList.toggle("wide", wide);
+    document.body.classList.toggle("tall", !wide);
+    document.body.classList.toggle("noq", !opt.queue);
+    [...$("mLayout").children].forEach((b) => b.classList.toggle("on", b.dataset.v === opt.layout));
+    $("mQueue").checked = !!opt.queue; $("mFollow").checked = opt.follow !== false;
+  }
+  function render() { applyLook(); applyLayout(); }
+  function sendSettings() {
+    if (PV) return;
+    fetch("/dock/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ do: "settings", page: PAGE, opt }) }).catch(() => {});
+  }
+  function setOpt(k, v) { opt[k] = v; render(); sendSettings(); }
+  async function pullSettings() {
+    try {
+      const j = await (await fetch("/dock/settings.json?page=" + PAGE + (PV ? "&preview=1" : ""), { cache: "no-store" })).json();
+      if (JSON.stringify(j.theme || null) !== JSON.stringify(appTheme)) { appTheme = j.theme || null; applyLook(); }
+      if (j.n === setN) return;
+      setN = j.n;
+      if (j.opt && typeof j.opt === "object") { Object.keys(opt).forEach((k) => { if (k in j.opt) opt[k] = j.opt[k]; }); render(); } else sendSettings();
+    } catch (e) {}
+  }
+
   function say(t) { $("said").textContent = t || ""; clearTimeout(sayTimer); if (t) sayTimer = setTimeout(() => { $("said").textContent = ""; }, 4000); }
   async function send(what, value) {
     try {
@@ -71,6 +171,30 @@
       setTimeout(look, 250);
     } catch (e) { say("OmniPulse isn't open."); }
   }
+  function drawQueue(list, left) {
+    const sig = JSON.stringify(list.map((q) => [q.i, q.key, q.by]));
+    $("qn").textContent = left ? left + (left === 1 ? " song" : " songs") : "";
+    if (sig === lastQ) return;
+    lastQ = sig;
+    const ql = $("ql");
+    ql.textContent = "";
+    if (!list.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = "Nothing's queued. Songs and requests show up here."; ql.append(e); return; }
+    for (const q of list) {
+      const row = document.createElement("div"); row.className = "qi";
+      const img = document.createElement(q.art ? "img" : "div"); if (q.art) { img.src = q.art; img.alt = ""; img.loading = "lazy"; } else img.className = "ph";
+      const mid = document.createElement("div"); mid.style.minWidth = "0";
+      const t = document.createElement("div"); t.className = "t"; t.textContent = q.title || "";
+      const a = document.createElement("div"); a.className = "a"; a.textContent = q.artist || "";
+      if (q.by) { a.append(" · "); const b = document.createElement("b"); b.textContent = q.by; a.append(b); }
+      mid.append(t, a);
+      const acts = document.createElement("div"); acts.className = "acts";
+      const up = document.createElement("button"); up.innerHTML = UP; up.title = "Play next"; up.onclick = () => { send("qnext", { i: q.i, key: q.key }); say("\u201c" + q.title + "\u201d plays next."); };
+      const rm = document.createElement("button"); rm.innerHTML = X; rm.title = "Take it out of the queue"; rm.onclick = () => { send("qremove", { i: q.i, key: q.key }); say("Took out \u201c" + q.title + "\u201d."); };
+      acts.append(up, rm);
+      row.append(img, mid, acts);
+      ql.append(row);
+    }
+  }
   async function look() {
     let v;
     try { v = await (await fetch("/dock/music.json", { cache: "no-store" })).json(); } catch (e) { document.body.classList.add("idle"); $("title").textContent = "OmniPulse isn't open"; $("artist").textContent = ""; return; }
@@ -78,6 +202,7 @@
     document.body.classList.toggle("idle", !has);
     $("title").textContent = has ? v.title : "Nothing playing";
     $("artist").textContent = has ? (v.artist || "") : "Play something in OmniPulse.";
+    $("by").textContent = has && v.by ? "Requested by " + v.by : "";
     if (v.artwork) { if ($("art").getAttribute("src") !== v.artwork) $("art").src = v.artwork; $("art").classList.remove("none"); } else $("art").classList.add("none");
     $("playIcon").innerHTML = v.playing ? PAUSE : PLAY;
     $("play").title = v.playing ? "Pause" : "Play";
@@ -85,6 +210,7 @@
     $("at").textContent = time(v.position_ms); $("len").textContent = time(v.duration_ms);
     $("like").classList.toggle("on", !!v.liked); $("like").disabled = !v.can_like; $("like").title = v.liked ? "Liked: click to take it off" : "Like";
     if (!dragging && typeof v.volume === "number") { $("vol").value = Math.round(v.volume); $("volN").textContent = Math.round(v.volume); }
+    drawQueue(v.queue || [], v.queue_left || 0);
   }
   $("play").onclick = () => send("toggle");
   $("next").onclick = () => send("next");
@@ -93,6 +219,15 @@
   $("shuffle").onclick = () => { send("shuffle"); say("Shuffled what's next."); };
   $("vol").oninput = () => { dragging = true; $("volN").textContent = $("vol").value; send("volume", Number($("vol").value)); };
   $("vol").onchange = () => { dragging = false; };
+  $("gear").onclick = (e) => { e.stopPropagation(); $("menu").classList.toggle("open"); };
+  document.addEventListener("click", (e) => { if (!$("menu").contains(e.target)) $("menu").classList.remove("open"); });
+  [...$("mLayout").children].forEach((b) => { b.onclick = () => setOpt("layout", b.dataset.v); });
+  $("mQueue").onchange = (e) => setOpt("queue", e.target.checked);
+  $("mFollow").onchange = (e) => setOpt("follow", e.target.checked);
+  addEventListener("resize", applyLayout);
+  render();
+  pullSettings();
+  setInterval(pullSettings, 2000);
   look();
   setInterval(look, 1000);
 </script>

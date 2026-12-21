@@ -11,6 +11,10 @@
 //    those with Beta Updates on. --also-github puts a stable one on GitHub as well: versions up to 0.3.21
 //    only look there, so the first stable on R2 (0.3.22) goes to both, to move them over.
 //
+// --big "one change|another": a big update. The app never gets it ready by itself; it says what changes and
+// offers Update or Stay on <its line>. Those who stay get their line's own updates: --stay 0.6 publishes to
+// that line's list (R2 stay-0.6/latest.json) instead of the stable one, and not to GitHub.
+//
 // Needs wrangler signed in (it is, for the relay) for stable, and the GitHub CLI (gh auth login) for beta.
 
 import { execFileSync } from "node:child_process";
@@ -25,8 +29,13 @@ const MAKENSIS = join(process.env.LOCALAPPDATA || "", "tauri", "NSIS", "makensis
 const publish = process.argv.includes("--publish");
 const ci = process.argv.indexOf("--channel");
 const channel = ci > 0 ? process.argv[ci + 1] : "stable";
+const flag = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+const big = flag("--big");
+const stay = flag("--stay");
+if (stay !== undefined && !/^\d+\.\d+$/.test(stay)) { console.error("--stay is a line, like 0.6."); process.exit(1); }
 if (channel !== "stable" && channel !== "beta") { console.error("--channel is stable or beta."); process.exit(1); }
-const [version, notes = ""] = process.argv.slice(2).filter((a, i, all) => !a.startsWith("--") && all[i - 1] !== "--channel");
+const [version, notes = ""] = process.argv.slice(2).filter((a, i, all) => !a.startsWith("--") && !["--channel", "--big", "--stay"].includes(all[i - 1]));
+if (stay !== undefined && !version.startsWith(stay + ".")) { console.error("A --stay " + stay + " release is a " + stay + ".x version."); process.exit(1); }
 if (!/^\d+\.\d+\.\d+$/.test(version || "")) { console.error("Usage: node scripts/release-native.mjs <version, like 0.3.1> [notes] [--publish]"); process.exit(1); }
 if (!existsSync(KEY)) { console.error("The updater's signing key isn't at " + KEY + "."); process.exit(1); }
 if (!existsSync(MAKENSIS)) { console.error("NSIS isn't at " + MAKENSIS + " (a Tauri build puts it there)."); process.exit(1); }
@@ -63,7 +72,8 @@ if (!publish) {
   process.exit(0);
 }
 const tag = "v" + version;
-const latestFor = (url) => JSON.stringify({ version, notes, channel, pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: sig, url } } }, null, 2);
+const bigOf = big === undefined ? {} : { big: true, changes: big.split("|").map((c) => c.trim()).filter(Boolean) };
+const latestFor = (url) => JSON.stringify({ version, notes, channel, ...bigOf, pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: sig, url } } }, null, 2);
 
 // Cloudflare: stable releases, the installer and then its list
 if (channel === "stable") {
@@ -71,13 +81,13 @@ if (channel === "stable") {
   r2(`download/${version}/${name}`, exe, "application/octet-stream");
   const cfLatest = join(tmpdir(), "latest-cf.json");
   writeFileSync(cfLatest, latestFor(`${RELAY}/updates/download/${version}/${name}`));
-  r2("stable/latest.json", cfLatest, "application/json");
+  r2(stay !== undefined ? `stay-${stay}/latest.json` : "stable/latest.json", cfLatest, "application/json");
   console.log("On Cloudflare.");
 }
 
 // GitHub: every release, with its notes (a stable one on Cloudflare too)
 // (every release on GitHub too, as the user asked on 2026-10-25: stable on both, --no-github to skip it)
-if (channel === "beta" || !process.argv.includes("--no-github")) {
+if (stay === undefined && (channel === "beta" || !process.argv.includes("--no-github"))) {
   const latest = join(tmpdir(), "latest.json");
   writeFileSync(latest, latestFor(`https://github.com/${REPO}/releases/download/${tag}/${name}`));
   run("gh", ["release", "create", tag, exe, latest, "--repo", REPO, "--title", "OmniPulse " + version, "--notes", notes || "OmniPulse " + version]);
