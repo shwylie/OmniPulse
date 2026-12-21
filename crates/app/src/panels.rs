@@ -62,7 +62,7 @@ pub fn title(name: &str) -> String {
         "requests" => "Song Requests",
         "replies" => "Chat Replies",
         "limits" => "Limit Requests",
-        "smart" => "Seamless Mix (WIP)",
+        "smart" => "Seamless Mix (Beta)",
         "youtube" => "YouTube Music",
         "discord" => "Discord Status",
         "together" => "Listen Along & Jams",
@@ -393,6 +393,9 @@ pub fn palette_pick(vals: &mut Map<String, Value>, f: &Value, at: usize, from: (
 fn color(key: &str, label: &str, note: &str) -> Value { json!({ "key": key, "label": label, "note": note, "type": "color" }) }
 /// A switch with its own settings beside it (`press`: what Configure does)
 
+/// Your OmniPulse playlists (id, name), for Song Requests' playlist: kept by the app as its page is drawn
+pub static OWN_PLAYLISTS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
 fn sel_owned(key: &str, label: &str, note: &str, opts: Vec<(Value, String)>) -> Value {
     let o: Vec<(Value, &str)> = opts.iter().map(|(v, l)| (v.clone(), l.as_str())).collect();
     sel(key, label, note, &o)
@@ -576,6 +579,13 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                     note("Which Songs"),
                     tog("reqRadioEdit", "Prefer Radio Edits", "Plays a long song's radio edit, if there is one."),
                     tog("reqNoAi", "Keep Out AI Music", "Requests never play AI-made music: artists on Soul Over AI's list of confirmed AI artists (souloverai.com, CC BY 4.0, updated daily), and anything whose title or artist says it's AI, like Suno, Udio or an \"AI cover\". Only whole artist names count, so a few may slip through."),
+                    note("Requests Playlist"),
+                    {
+                        let own = OWN_PLAYLISTS.lock().map(|l| l.clone()).unwrap_or_default();
+                        let mut opts: Vec<(Value, String)> = vec![(json!(""), "None".to_string())];
+                        opts.extend(own.iter().map(|(id, name)| (json!(id), name.clone())));
+                        sel_owned("reqPlaylist", "Add Requests to a Playlist", if own.is_empty() { "Make a playlist in OmniPulse first. Then every request can go into it too, marked with who asked for it." } else { "Every request also goes into this playlist, as well as the queue. Each song shows who asked for it." }, opts)
+                    },
                     note("Limits"),
                     tog("reqLimits", "Limit Requests", "The most songs waiting, and the most per viewer. When this is off, chat can request as many songs as it likes."),
                     stepper("reqMax", "Most Waiting", "How many requests can wait at once.", counts(1, 50)),
@@ -604,7 +614,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             let chat = rq.starts_with('!');
             let mut f = vec![
                 note("Your Bot"),
-                sel("reqBot", "Chat Bot", "The bot that answers !sr in your chat. Or turn on the OmniPulse Stream Suite in Plugins, and its chatbot does this for you.", &opts),
+                sel("reqBot", "Chat Bot", "The bot that answers !sr in your chat. Or turn on the Stream Suite in Settings > Streaming, and its chatbot does this for you.", &opts),
                 note(steps),
                 info(if chat { "Song Request (!sr)" } else { "Request Address (!sr)" }, &fill(rq, &hide(&key)), &fill(rq, &key), "Adds the song a viewer asks for to the queue."),
                 info(if chat { "Now Playing (!song)" } else { "Now Playing Address (!song)" }, &fill(now, &hide(&key)), &fill(now, &key), "Says what's playing."),
@@ -1116,6 +1126,7 @@ fn tab_breaks(name: &str) -> &'static [(&'static str, &'static str)] {
         "widget" => &[("Layout", "In Your Streaming Software"), ("Theme", "Theme"), ("What It Shows", "What It Shows")],
         "alerts" => &[("Your Alerts", "^"), ("Design", "How They Look"), ("Motion and Sound", "How They Come In"), ("Where They Come From", "Where They Come From")],
         "dockviewers" => &[("Who It Lists", "Who It Lists"), ("Look", "Look")],
+        "requests" => &[("Your Bot", "Your Bot"), ("Which Songs", "Which Songs"), ("Playlist", "Requests Playlist"), ("Limits", "Limits"), ("Connection", "Connection")],
         // (one alert's own page: the alert itself above the tabs)
         n if n.starts_with("alert:") => &[("Words", "Words"), ("Picture", "Picture"), ("Sound", "Sound"), ("Collage", "Collage")],
         _ => &[],

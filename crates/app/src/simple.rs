@@ -152,12 +152,29 @@ pub fn start_words(t: &Value) -> (String, bool) {
     (words, false)
 }
 
-/// A step, in words
+/// A step, in words: all of what it does, with its own names and numbers ("turn the Destiny group off",
+/// not "turn a group on or off"): a vaguer line saves no room and says less
 pub fn step_words(st: &Value) -> String {
-    let s = |k: &str| st[k].as_str().unwrap_or("").trim().to_string();
-    match st["type"].as_str().unwrap_or("") {
-        "say" => format!("send \u{201c}{}\u{201d}", cut(&friendly(&s("text")), 34)),
-        "announce" => format!("announce \u{201c}{}\u{201d}", cut(&friendly(&s("text")), 30)),
+    let ty = st["type"].as_str().unwrap_or("");
+    let s = |k: &str| st[k].as_str().map(|x| x.trim().to_string()).or_else(|| st[k].as_f64().map(num)).unwrap_or_default();
+    // (a pick's choice, in its own words, small)
+    let o = |k: &str| -> String {
+        let v = s(k);
+        flows::kind_of(flows::STEPS, ty).and_then(|kd| kd.fields.iter().find(|f| f.key == k)).and_then(|f| f.options.iter().find(|x| x.0 == v)).map(|x| x.1.to_lowercase()).unwrap_or(v)
+    };
+    // (a name, or what to say when there's none)
+    let nm = |k: &str, none: &str| if s(k).is_empty() { none.to_string() } else { cut(&friendly(&s(k)), 26) };
+    let q = |k: &str, n: usize| format!("\u{201c}{}\u{201d}", cut(&friendly(&s(k)), n));
+    let who = |k: &str| match s(k).as_str() { "" | "%user%" => "them".to_string(), "%input0%" => "who they named".to_string(), x => cut(&friendly(x), 22) };
+    let secs = |k: &str| { let n = s(k); if n == "1" { "1 second".to_string() } else { format!("{n} seconds") } };
+    let show = |k: &str| match s(k).as_str() { "hide" => "hide", "toggle" => "show or hide", _ => "show" };
+    let mute = |k: &str| match s(k).as_str() { "unmute" => "unmute", "toggle" => "mute or unmute", _ => "mute" };
+    let start = |k: &str| match s(k).as_str() { "stop" => "stop", "toggle" => "start or stop", _ => "start" };
+    let onoff = |k: &str| match s(k).as_str() { "off" => "off", "toggle" => "on or off", _ => "on" };
+    let pts = |k: &str| if s(k).is_empty() { "points".to_string() } else { s(k) };
+    match ty {
+        "say" => format!("send {}", q("text", 40)),
+        "announce" => format!("announce {}", q("text", 36)),
         "random" => {
             let n = s("lines").lines().filter(|l| !l.trim().is_empty()).count();
             if n > 1 { format!("send one of {n} messages") } else { "send a random message".into() }
@@ -165,22 +182,168 @@ pub fn step_words(st: &Value) -> String {
         "sound" => {
             let f = s("file");
             let name = std::path::Path::new(&f).file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-            if name.is_empty() { "play a sound".into() } else { format!("play {}", cut(&name, 22)) }
+            if name.is_empty() { "play a sound".into() } else { format!("play {}", cut(&name, 26)) }
         }
-        "alert" => "show an alert".into(),
-        "shoutout" => if s("who").is_empty() || s("who") == "%user%" { "shout them out".into() } else if s("who") == "%input0%" { "shout out who they named".into() } else { format!("shout out {}", s("who")) },
-        "clip" => "make a clip".into(),
-        "obsscene" => if s("scene").is_empty() { "change the scene".into() } else { format!("switch to {}", cut(&s("scene"), 20)) },
-        "obssource" => format!("{} {}", if s("show") == "hide" { "hide" } else { "show" }, if s("source").is_empty() { "a source".to_string() } else { cut(&s("source"), 20) }),
-        "speak" => "read it out loud".into(),
-        "lights" => "set the lights".into(),
+        "ifblock" | "if" => {
+            let test = o("test");
+            let tail = if s("test") == "empty" || s("test") == "notempty" { String::new() } else { format!(" {}", nm("right", "nothing")) };
+            format!("{} {} {test}{tail}", if ty == "if" { "only go on if" } else { "if" }, nm("left", "it"))
+        }
+        "else" => "otherwise".into(),
+        "endif" => "end the if".into(),
+        "repeat" => format!("repeat {} times", s("times")),
+        "endrepeat" => "end the repeat".into(),
+        "eachline" => format!("for each line in {}", nm("file", "a file")),
+        "endeachline" => "end each line".into(),
+        "randomblock" => "pick one at random".into(),
+        "endrandom" => "end the pick".into(),
+        "stop" => "stop here".into(),
+        "math" => format!("work out {} into {}", nm("expr", "a sum"), nm("into", "a variable")),
+        "randomnum" => format!("pick a number from {} to {}", s("min"), s("max")),
+        "text" => format!("change {} ({})", nm("value", "the text"), o("do")),
+        "userinfo" => format!("look up {}", who("who")),
+        "speak" => if s("text").is_empty() { "read it out loud".into() } else { format!("say {} out loud", q("text", 30)) },
+        "overlay" => format!("show {} on stream {} for {}", if s("text").is_empty() { "a picture".to_string() } else { q("text", 26) }, o("place"), secs("seconds")),
+        "wait" => format!("wait {}", secs("seconds")),
+        "setvar" => format!("set {} to {}", nm("name", "a variable"), nm("value", "nothing")),
+        "addvar" => format!("add {} to {}", s("amount"), nm("name", "a variable")),
+        "request" => format!("request {}", nm("query", "a song")),
+        "wrongsong" => "take back their last request".into(),
+        "nowplaying" => "say what's playing".into(),
+        "skip" => "skip the song".into(),
+        "playpause" => "play or pause the music".into(),
+        "alert" => if s("alert").is_empty() { "show an alert".into() } else { format!("show the {} alert", o("alert")) },
+        "timeout" => format!("time them out for {}", secs("seconds")),
+        "shoutout" => if who("who") == "them" { "shout them out".into() } else { format!("shout out {}", who("who")) },
         "delete" => "delete the message".into(),
-        "timeout" => "time them out".into(),
-        "ban" => "ban them".into(),
-        "wait" => format!("wait {} seconds", st["seconds"].as_f64().map(|x| x.to_string()).unwrap_or_else(|| s("seconds"))),
+        "marker" => if s("text").is_empty() { "add a stream marker".into() } else { format!("add the stream marker {}", q("text", 26)) },
+        "randomclip" => format!("pick a random clip of {}", who("who")),
+        "clip" => "make a clip".into(),
+        "title" => format!("set the stream title to {}", q("text", 30)),
+        "game" => format!("set the category to {}", nm("text", "what they named")),
+        "poll" => format!("start the poll {} for {}", q("title", 26), secs("seconds")),
+        "pollend" => "end the poll".into(),
+        "predict" => format!("start the prediction {} for {}", q("title", 26), secs("seconds")),
+        "predictend" => match s("what").as_str() { "lock" => "lock the prediction".into(), "cancel" => "cancel the prediction".into(), _ => format!("settle the prediction: {} wins", nm("winner", "the outcome")) },
+        "reward" => {
+            let r = format!("the {} reward", nm("title", "a"));
+            match s("what").as_str() {
+                "disable" => format!("switch {r} off"), "pause" => format!("pause {r}"), "unpause" => format!("unpause {r}"),
+                "cost" => format!("make {r} cost {}", s("cost")), "create" => format!("make {r}"), _ => format!("switch {r} on"),
+            }
+        }
+        "ad" => format!("run a {}-second ad", s("seconds")),
+        "chatgames" => match s("what").as_str() { "stop" => "stop the Chat Games break".into(), "toggle" => "start or stop a Chat Games break".into(), _ => "start a Chat Games break".into() },
+        "raid" => if s("what") == "cancel" { "cancel the raid".into() } else { format!("raid {}", who("who")) },
+        "chatmode" => format!("turn {} {}", o("mode"), if st["on"].as_bool() == Some(false) { "off" } else { "on" }),
+        "ban" => format!("{} {}", if s("what") == "unban" { "unban" } else { "ban" }, who("who")),
+        "role" => { let w = who("who"); match s("what").as_str() {
+            "unvip" => format!("take VIP from {w}"), "mod" => format!("make {w} a moderator"), "unmod" => format!("take moderator from {w}"), _ => format!("make {w} a VIP"),
+        } }
+        "discord" => format!("send {} to Discord", q("text", 30)),
+        "obsmedia" => format!("{} {}", o("what"), nm("source", "the media")),
+        "obsbrowser" => format!("point {} at {}", nm("source", "a browser source"), nm("url", "an address")),
+        "obsreplay" | "slobsreplay" => "save the replay".into(),
+        "obsshot" => format!("take a screenshot of {}", nm("source", "the stream")),
+        "obsraw" => format!("send OBS {}", nm("request", "a request")),
+        "obsscene" | "slobsscene" => if s("scene").is_empty() { "change the scene".into() } else { format!("switch to {}", cut(&s("scene"), 26)) },
+        "meldscene" => if s("scene").is_empty() { "change the Meld scene".into() } else { format!("switch Meld to {}", cut(&s("scene"), 26)) },
+        "obssource" | "slobssource" => {
+            let t = format!("{} {}", show("show"), nm("source", "a source"));
+            if s("for").is_empty() || s("for") == "0" { t } else { format!("{t} for {}", secs("for")) }
+        }
+        "obstext" => format!("set {} to {}", nm("source", "a text source"), q("text", 26)),
+        "obsmute" | "slobsmute" => format!("{} {}", mute("what"), nm("source", "a source")),
+        "meldmute" => format!("{} {}", mute("what"), nm("track", "a track")),
+        "obsfilter" => format!("turn the {} filter on {} {}", nm("filter", "a"), nm("source", "a source"), onoff("what")),
+        "obsrecord" | "slobsrecord" | "meldrecord" => format!("{} recording", start("what")),
+        "obsstream" | "slobsstream" | "meldstream" => format!("{} streaming", start("what")),
+        "aitum" => format!("{}: {}", o("app").replace("aitum", "Aitum"), o("what")),
+        "aitumsource" => format!("{} {} in Aitum Vertical", show("show"), nm("source", "a source")),
+        "meldlayer" => format!("{} the {} layer", show("what"), nm("layer", "a")),
+        "meldeffect" => format!("turn the {} effect {}", nm("effect", "an"), onoff("what")),
+        "meldclip" => format!("record a {}-second Meld clip", s("seconds")),
+        "meldshot" => "take a Meld screenshot".into(),
+        "meldwidget" => format!("send Meld widgets {}", o("event")),
+        "wlchannel" | "wlmix" => {
+            let c = if ty == "wlmix" { nm("mix", "a mix") } else { nm("channel", "a channel") };
+            if s("what") == "volume" { format!("set {c} to {}%", s("value")) } else { format!("{} {c}", mute("what")) }
+        }
+        "wleffect" => format!("turn {} on {} {}", nm("effect", "an effect"), nm("channel", "a channel"), onoff("what")),
+        "wlinput" => { let i = nm("input", "the microphone"); match s("what").as_str() {
+            "gain" => format!("set {i}'s gain to {}", s("value")), "balance" => format!("set the mic / PC balance to {}", s("value")),
+            "gainlock" => format!("lock {i}'s gain"), "gainunlock" => format!("unlock {i}'s gain"), _ => format!("{} {i}", mute("what")),
+        } }
+        "wloutput" => { let i = nm("output", "an output"); match s("what").as_str() {
+            "main" => format!("listen through {i}"), "volume" => format!("set {i}'s volume to {}", s("value")), _ => format!("{} {i}", mute("what")),
+        } }
+        "wlmonitor" => if s("what") == "toggle" { "switch the mix you hear".into() } else { format!("hear {}", nm("mix", "a mix")) },
+        "wladdapp" => format!("add the app you're in to {}", nm("channel", "a channel")),
+        "wlsound" => format!("play {} from the soundboard", nm("sound", "a sound")),
+        "wlinfo" => format!("read {}", nm("channel", "a channel")),
+        "wlraw" => format!("send Wave Link {}", nm("method", "a request")),
+        "midiout" => format!("send MIDI {} {}", o("kind"), s("number")),
+        "queue" => format!("{} ({} queue)", o("what"), nm("queue", "a")),
+        "queuestate" => format!("check the {} queue", nm("queue", "a")),
+        "vtshotkey" => format!("press {} in VTube Studio", nm("hotkey", "a hotkey")),
+        "vtsexpression" => format!("turn the {} expression {}", nm("expression", "an"), onoff("what")),
+        "vtsmodel" => format!("load the {} model", nm("model", "a")),
+        "vtsraw" => format!("send VTube Studio {}", nm("request", "a request")),
+        "quoteadd" => if s("text").is_empty() { "add the quote they typed".into() } else { format!("add the quote {}", q("text", 30)) },
+        "quote" => if s("number").is_empty() { "read a random quote".into() } else { format!("read quote {}", nm("number", "")) },
+        "points" => {
+            let n = s("amount");
+            match n.strip_prefix('-') { Some(m) => format!("take {m} {} from {}", pts("currency"), who("who")), None => format!("give {} {n} {}", who("who"), pts("currency")) }
+        }
+        "pointsgive" => format!("move {} {} from {} to {}", nm("amount", "some"), pts("currency"), who("from"), who("to")),
+        "pointscheck" => format!("check {}'s {}", who("who"), pts("currency")).replace("them's", "their"),
+        "gamble" => format!("gamble {} points ({}% to win)", nm("bet", "their"), s("chance")),
+        "slots" => format!("spin the slots for {} points", nm("bet", "their")),
+        "duel" => format!("start a duel with {} for {} points", who("who"), nm("bet", "their")),
+        "heist" => format!("start or join a heist for {} points", nm("bet", "their")),
+        "trivia" => format!("ask a trivia question for {} points", s("prize")),
+        "strike" => format!("give {} a strike", who("who")),
+        "readfile" => format!("read {} into {}", nm("file", "a file"), nm("into", "a variable")),
+        "writefile" => if s("how") == "append" { format!("add a line to {}", nm("file", "a file")) } else { format!("write over {}", nm("file", "a file")) },
+        "credits" => "roll the credits".into(),
+        "permit" => format!("let {} post one link for {}", who("who"), secs("seconds")),
+        "vqueue" => match s("do").as_str() {
+            "leave" => "take them out of the viewer queue".into(),
+            "next" => { let n = s("count"); if n.is_empty() || n == "1" { "take the next one from the viewer queue".into() } else { format!("take the next {n} from the viewer queue") } }
+            "remove" => format!("take {} out of the viewer queue", who("who")),
+            "list" => "read out the viewer queue".into(),
+            "clear" => "empty the viewer queue".into(),
+            "open" => "open the viewer queue".into(),
+            "close" => "close the viewer queue".into(),
+            _ => "add them to the viewer queue".into(),
+        },
+        "giveenter" => "enter them in the giveaway".into(),
+        "givepick" => "pick a giveaway winner".into(),
+        "fetch" => format!("fetch {}", nm("url", "a web address")),
+        "lights" => match s("what").as_str() {
+            "on" => "turn the lights on".into(), "off" => "turn the lights off".into(),
+            "flash" | "pulse" | "strobe" => format!("{} the lights", s("what")),
+            _ => if s("colour").is_empty() { "set the lights".into() } else { format!("set the lights to {}", s("colour")) },
+        },
+        "run" => format!("run the {} action", nm("action", "another")),
+        "spin" => "spin the wheel".into(),
+        "hypeadd" => format!("add {} hype", s("amount")),
+        "tune" => "start Name That Tune".into(),
+        "emoterain" => "make it rain emotes".into(),
+        "groupstate" => {
+            let g = if s("group").is_empty() { "a group".to_string() } else { format!("the {} group", cut(&s("group"), 26)) };
+            match s("what").as_str() { "off" => format!("turn {g} off"), "toggle" => format!("switch {g} on or off"), _ => format!("turn {g} on") }
+        }
+        "keys" => format!("press {}", nm("keys", "keys")),
+        "open" => format!("open {}", nm("target", "a file or web address")),
+        "note" => format!("note: {}", q("text", 30)),
+        "status" => format!("show {} in OmniPulse", q("text", 30)),
         x => lower_first(label_of(flows::STEPS, x).strip_prefix("OBS: ").unwrap_or(&label_of(flows::STEPS, x))),
     }
 }
+
+/// A number as it's written: no ".0" on a whole one
+fn num(x: f64) -> String { if x.fract() == 0.0 { format!("{}", x as i64) } else { x.to_string() } }
 
 /// An action as a sentence: "When <start>, <step>, <step> and <step>"
 pub fn sentence(a: &Value) -> Vec<Part> {
@@ -371,6 +534,9 @@ mod tests {
     fn rules_read_as_sentences() {
         let a = json!({ "name": "Raid", "trigger": { "type": "event", "event": "raid" }, "steps": [
             { "type": "sound", "file": "C:\\Sounds\\Airhorn.mp3" }, { "type": "shoutout", "who": "%user%" } ] });
+        assert_eq!(step_words(&json!({ "type": "groupstate", "group": "Destiny", "what": "off" })), "turn the Destiny group off");
+        assert_eq!(step_words(&json!({ "type": "obsfilter", "source": "Cam", "filter": "Blur", "what": "on" })), "turn the Blur filter on Cam on");
+        assert_eq!(step_words(&json!({ "type": "wait", "seconds": 5 })), "wait 5 seconds");
         assert_eq!(sentence_text(&a), "When someone raids, play Airhorn and shout them out");
         let c = json!({ "trigger": { "type": "command", "command": "!discord", "who": "mods" }, "steps": [{ "type": "say", "text": "Join us" }] });
         assert_eq!(sentence_text(&c), "When a mod types !discord, send \u{201c}Join us\u{201d}");

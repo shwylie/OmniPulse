@@ -442,6 +442,7 @@ fn tab_breaks(id: &str, lines: &[Field]) -> Vec<(&'static str, &'static str)> {
         "games" => vec![("On Stream", "Chat Games on Stream"), ("Screens", "Full Screen"), ("The Games", "The Games"), ("Rounds and Prizes", "Rounds and Prizes"), ("Points Games", "Games on Points")],
         "hype" => vec![("Settings", "In Your Streaming Software"), ("Special Trains and Chat", "Special Trains"), ("Look and Motion", "Look, for every widget")],
         "lights" => vec![("Philips Hue", "Philips Hue"), ("Govee", "Govee"), ("Nanoleaf", "Nanoleaf"), ("Elgato", "Elgato"), ("Smart Life", "Smart Life"), ("Home Assistant", "Home Assistant"), ("Try Them", "Try Them")],
+        "requests" => vec![("Commands", "Commands"), ("Playlist", "Requests Playlist"), ("Which Songs", "Which Songs")],
         "panels" => vec![("Your Panels", "1. Your panels"), ("How They Look", "2. How they look"), ("Templates", "3. Templates")],
         "emoterain" => vec![("What Rains", "In Your Streaming Software"), ("How It Rains", "How it rains"), ("Bursts", "What pours a burst")],
         _ if lines.iter().any(|x| x.kind == "head" && x.label.starts_with("Look, for every widget")) => {
@@ -1598,16 +1599,16 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("number", "srCooldown", "Wait between requests", "Seconds before the same viewer can request again. 0 for no wait.", &n(cur, "srCooldown"), "0"),
             ];
             if on(cur, "pointsOn", false) { v.push(f("number", "srCost", "Points per request", "Taken when the song is added. 0 for free.", &n(cur, "srCost"), "0")); }
+            // (a playlist of yours that every request also goes into, marked with who asked for it)
+            v.push(f("head", "", "Requests Playlist", "", "", ""));
+            let pls = s(cur, "_playlists");
+            let now = s(cur, "pref_reqPlaylist");
+            v.push(f("chips", "pref_reqPlaylist", "Add Requests to a Playlist", if pls.is_empty() { "Make a playlist in OmniPulse first. Then every request can go into it too, marked with who asked for it." } else { "Every request also goes into this playlist, as well as the queue. Each song shows who asked for it." }, if now.is_empty() { "" } else { &now }, &format!("=None{}{}", if pls.is_empty() { "" } else { "|" }, pls)));
             // (which songs, and how many: here with the rest, not a page away. They're the app's own settings
             // (pref_...), kept as you change them)
             v.push(f("head", "", "Which Songs", "", "", ""));
             v.push(f("toggle", "pref_reqRadioEdit", "Prefer Radio Edits", "Plays a long song's radio edit, if there is one.", if on(cur, "pref_reqRadioEdit", false) { "true" } else { "false" }, ""));
             v.push(f("toggle", "pref_reqNoAi", "Keep Out AI Music", "Requests never play AI-made music: artists on Soul Over AI's list of confirmed AI artists, and anything whose title or artist says it's AI, like Suno, Udio or an \"AI cover\".", if on(cur, "pref_reqNoAi", false) { "true" } else { "false" }, ""));
-            // (a playlist of yours that every request also goes into, marked with who asked for it)
-            v.push(f("head", "", "Save Requests", "", "", ""));
-            let pls = s(cur, "_playlists");
-            let now = s(cur, "pref_reqPlaylist");
-            v.push(f("chips", "pref_reqPlaylist", "Add Requests to a Playlist", if pls.is_empty() { "Make a playlist in OmniPulse first. Then every request can go into it too, marked with who asked for it." } else { "Every request also goes into this playlist, as well as the queue. Each song shows who asked for it." }, if now.is_empty() { "" } else { &now }, &format!("=None{}{}", if pls.is_empty() { "" } else { "|" }, pls)));
             v.push(f("head", "", "Limits", "", "", ""));
             v.push(f("toggle", "pref_reqLimits", "Limit Requests", "The most songs waiting, and the most per viewer. When this is off, chat can request as many songs as it likes.", if on(cur, "pref_reqLimits", true) { "true" } else { "false" }, ""));
             if on(cur, "pref_reqLimits", true) {

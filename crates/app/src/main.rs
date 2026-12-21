@@ -634,6 +634,7 @@ fn open_page(shared: &Shared, page: &str) {
 
 fn open_page_now(shared: &Shared, page: &str) {
     let ui = shared.borrow().ui.upgrade().unwrap();
+    if page == "remix" { return remix_now(shared); }
     ui.set_side_on(-1);
     // (small covers, unless Library's or Rediscover's tiles want big ones)
     TILE_ART.with(|b| b.set(false));
@@ -2324,9 +2325,41 @@ fn mix_refresh(shared: &Shared) {
             if shared.borrow().token != token { return; }
             if list.is_empty() { ui.set_status("Nothing new came back for this one: try again in a moment.".into()); return; }
             ui.set_status("".into());
-            show_tracks(&shared, "mix", &title, m.desc.clone(), list, false);
+            show_mix(&shared, &m, &title, m.desc.clone(), list);
         }));
     });
+}
+
+/// A mix's songs shown: Remix My Library's on its own page, each one saying which of your songs it's a
+/// remix or cover of; any other mix's as a list
+fn show_mix(shared: &Shared, m: &discover::Mix, title: &str, sub: String, mut list: Vec<Track>) {
+    let discover::How::Remix(pool, _) = &m.how else { return show_tracks(shared, "mix", title, sub, list, false) };
+    for t in list.iter_mut() {
+        if !t.album.trim().is_empty() && !t.album.starts_with("Remix of") && !t.album.starts_with("Cover of") { continue; }
+        if let Some(o) = pool.iter().find(|o| discover::remix_of(o, t)) {
+            let cover = t.title.to_lowercase().contains("cover");
+            t.album = format!("{} {} by {}", if cover { "Cover of" } else { "Remix of" }, o.title, o.artist);
+        }
+    }
+    let n = list.len();
+    let sub = if n == 0 { sub } else { format!("{n} remixes and covers of songs you've liked. A new batch each time you open it.") };
+    show_tracks(shared, "remix", title, sub, list, false);
+    // (the wall behind it: the first 36 covers, fetched as though on screen)
+    SHELF_VIEWS.with(|v| { let mut v = v.borrow_mut(); v.retain(|x| x.0 != 0); v.push((0, 36)); });
+    rows_art(shared);
+}
+
+/// The Library's REMIX button: Remix My Library's page (Back goes to the Library)
+fn open_remix(shared: &Shared) { go(shared, Place::Page("remix".into())); }
+
+/// Remix My Library, a new batch, on its page
+fn remix_now(shared: &Shared) {
+    let (lib, prefs) = { let a = shared.borrow(); (a.library.clone(), a.web.prefs.clone()) };
+    let plat = if omnipulse_core::soundcloud::signed_in() { "soundcloud" } else { "youtube" };
+    match discover::remix_mix(&lib, &prefs, plat) {
+        Some(m) => open_mix(shared, m),
+        None => if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("Like a few more songs first: Remix needs at least 5 to work from.".into()); },
+    }
 }
 
 // ---------- Blends (crate::blend): one mix from your taste and your friends' ----------
@@ -2637,7 +2670,7 @@ fn open_mix(shared: &Shared, m: discover::Mix) {
                     let Some(shared) = s.borrow().clone() else { return };
                     if shared.borrow().token != token { return; }
                     ui.set_status("".into());
-                    show_tracks(&shared, "mix", &title, sub, list, false);
+                    show_mix(&shared, &m, &title, sub, list);
                 }));
             });
         }
@@ -2746,7 +2779,8 @@ thread_local! {
 fn tp_versions(shared: &Shared, t: &Track) {
     TP_VERSIONS.with(|v| v.borrow_mut().clear());
     // (a Spotify song too, while Seamless Mix plays it from YouTube Music: its version picked here is the one it mixes)
-    let via_mix = matches!(t.src, track::Src::Spotify(_)) && smart_on(&shared.borrow().web.prefs);
+    // (Seamless Mix never plays a song from somewhere else: no version of its own to pick for it)
+    let via_mix = false;
     let shown = t.go_plus || matches!(t.src, track::Src::Catalog(_)) || via_mix;
     if let Some(ui) = shared.borrow().ui.upgrade() {
         ui.set_tp_versions(ModelRc::default()); ui.set_tp_version_on(-1);
@@ -2913,8 +2947,59 @@ fn tp_open(shared: &Shared, t: &Track) {
         ui.set_tp_open(true);
     }
     tp_bar(shared);
+    tp_wave(shared, t);
     tp_versions(shared, t);
     tp_cover_open(shared, t);
+}
+
+thread_local! {
+    /// Track preferences' waveforms drawn so far this run (by track), so one opened again is there at once
+    static TP_WAVES: RefCell<HashMap<String, Vec<f32>>> = RefCell::new(HashMap::new());
+}
+
+/// Track preferences' waveform: the song's own outline (400 heights, 0 to 1), from what it plays from (its
+/// file, its SoundCloud stream, its YouTube Music version, a plugin's); a song that plays in Spotify's own
+/// player has none to draw, so its plain bar stays
+fn tp_wave(shared: &Shared, t: &Track) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let to = |v: Vec<f32>| ModelRc::from(Rc::new(VecModel::from(v)));
+    ui.set_tp_wave(ModelRc::default());
+    if let Some(v) = TP_WAVES.with(|w| w.borrow().get(&t.key).cloned()) { ui.set_tp_wave(to(v)); ui.set_tp_wave_note("".into()); return; }
+    let play = playfrom::as_played(t);
+    let (kind, id) = match &play.src {
+        track::Src::YouTube(id) => ("youtube", id.clone()),
+        track::Src::Local(p) => ("local", p.clone()),
+        track::Src::Plugin(..) => ("plugin", play.key.clone()),
+        track::Src::SoundCloud(id) if !play.go_plus && omnipulse_core::soundcloud::signed_in() => ("soundcloud", id.to_string()),
+        _ => { ui.set_tp_wave_note("There's no waveform for this song: its sound only plays in its own app. Drag the ends of the bar, or type the times.".into()); return; }
+    };
+    ui.set_tp_wave_note("Drawing its waveform...".into());
+    let key = t.key.clone();
+    let weak = ui.as_weak();
+    shared.borrow().rt.spawn(async move {
+        let got = omnipulse_core::loudness::mono_start(kind, &id, 1200.0).await;
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            // (still this song's dialog)
+            if TP_TRACK.with(|x| x.borrow().as_ref().map(|t| t.key.clone())) != Some(key.clone()) { return; }
+            match got {
+                Ok((mono, _)) if !mono.is_empty() => {
+                    let v = wave_outline(&mono, 400);
+                    TP_WAVES.with(|w| w.borrow_mut().insert(key, v.clone()));
+                    ui.set_tp_wave(to(v));
+                    ui.set_tp_wave_note("".into());
+                }
+                _ => ui.set_tp_wave_note("Its waveform couldn't be drawn. Drag the ends of the bar, or type the times.".into()),
+            }
+        });
+    });
+}
+
+/// A sound's outline: n heights, 0 to 1, each its stretch's loudness (RMS) against the loudest's
+fn wave_outline(mono: &[f32], n: usize) -> Vec<f32> {
+    let per = (mono.len() / n.max(1)).max(1);
+    let rms: Vec<f32> = mono.chunks(per).take(n).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    let top = rms.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
+    rms.iter().map(|x| (x / top).clamp(0.03, 1.0)).collect()
 }
 
 /// The track's length, for Track preferences' bar: as playing, else as listed
@@ -4425,7 +4510,9 @@ fn start_load(shared: &Shared, t: Track, token: u64, engine: Arc<Engine>, rt: to
     let (pf_prefs, locals) = { let a = shared.borrow(); (a.web.prefs.clone(), a.library.iter().filter(|t| t.plat() == "local").cloned().collect::<Vec<_>>()) };
     rt.spawn(async move {
         // (Play From: a source above its own that has the song: that plays, the song as it is kept)
-        let needs_other = plays_elsewhere(&t, mix_on_now);
+        // (Seamless Mix never changes where a song plays from)
+        let _ = mix_on_now;
+        let needs_other = plays_elsewhere(&t, false);
         // (a link you gave for it (Play From a Link): that plays it, ahead of the rest)
         let linked = match song_link_of(&pf_prefs, &t.key) { Some(l) if mixed.is_none() => link_track(&l).await.ok(), _ => None };
         let played_as = if linked.is_some() { linked } else if mixed.is_none() { playfrom::find(&t, &pf_prefs, &locals, needs_other).await } else { playfrom::played_as(&t.key) };
@@ -4438,7 +4525,7 @@ fn start_load(shared: &Shared, t: Track, token: u64, engine: Arc<Engine>, rt: to
         // (and a Spotify song with a free account signed in, or none for playback: from YouTube Music too)
         // (with Seamless Mix on, a Spotify song plays from YouTube Music too, its Spotify details kept,
         // so it mixes in and out like any other; Spotify's own playback if there's no version of it)
-        let sp_free = matches!(t.src, track::Src::Spotify(_)) && (!sp_plays_here() || mix_on_now);
+        let sp_free = matches!(t.src, track::Src::Spotify(_)) && !sp_plays_here();
         let mb = (matches!(t.src, track::Src::Catalog(_)) || listen_needs_version(&t) || sp_free) && played_as.is_none();
         let fresh = mixed.is_none();
         let (src, version) = if let Some((_, v)) = mixed {
@@ -4965,7 +5052,7 @@ fn loud_ahead(shared: &Shared, t: Track) {
     if (sound::loud_step(&shared.borrow().web.prefs) == "off" && !smart_on(&shared.borrow().web.prefs)) || t.is_mix() { return; }
     let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
     let (pf_prefs, locals) = { let a = shared.borrow(); (a.web.prefs.clone(), a.library.iter().filter(|t| t.plat() == "local").cloned().collect::<Vec<_>>()) };
-    let needs_other = plays_elsewhere(&t, smart_on(&shared.borrow().web.prefs));
+    let needs_other = plays_elsewhere(&t, false);
     rt.spawn(async move {
         // (Play From decided here, ahead: what plays for it is what's measured)
         let t = playfrom::find(&t, &pf_prefs, &locals, needs_other).await.unwrap_or(t);
@@ -5751,7 +5838,8 @@ thread_local! {
 fn needs_youtube(prefs: &serde_json::Value, t: &Track) -> bool {
     // (Play From has found it elsewhere: it plays from there)
     if let Some(alt) = playfrom::played_as(&t.key) { return matches!(alt.src, track::Src::YouTube(_)); }
-    let sp_yt = matches!(t.src, track::Src::Spotify(_)) && (!sp_plays_here() || smart_on(prefs));
+    let _ = prefs;
+    let sp_yt = matches!(t.src, track::Src::Spotify(_)) && !sp_plays_here();
     matches!(t.src, track::Src::YouTube(_)) || t.go_plus || matches!(t.src, track::Src::Catalog(_)) || listen_needs_version(t) || sp_yt
 }
 
@@ -5842,7 +5930,8 @@ fn preload_next(shared: &Shared) {
     let yt_id = |t: &Track| if let track::Src::YouTube(id) = &t.src { Some(id.clone()) } else { None };
     // (a Spotify song from YouTube Music: with a free account, or Seamless Mix on)
     let mix_on = smart_on(&shared.borrow().web.prefs);
-    let sp_yt = matches!(next.src, track::Src::Spotify(_)) && (!sp_plays_here() || mix_on);
+    let _ = mix_on;
+    let sp_yt = matches!(next.src, track::Src::Spotify(_)) && !sp_plays_here();
     let via_yt_itself = next.go_plus || matches!(next.src, track::Src::Catalog(_)) || listen_needs_version(&next) || sp_yt;
     // (Play From: a source above its own may have it; decided ahead, below, before YouTube's asked anything)
     let (pf_prefs, locals) = { let a = shared.borrow(); (a.web.prefs.clone(), a.library.iter().filter(|t| t.plat() == "local").cloned().collect::<Vec<_>>()) };
@@ -6520,7 +6609,8 @@ fn flows_item_paint(shared: &Shared) {
 
 /// The wizard open: on which action (its place in the list), at which step, and the action as it was before
 /// (None: a new one, taken out again if it's cancelled)
-struct Wiz { at: usize, step: i32, orig: Option<serde_json::Value> }
+/// (focus: the part being changed on its own, at step 5: -1 what starts it, 0 and up its steps)
+struct Wiz { at: usize, step: i32, orig: Option<serde_json::Value>, focus: i32 }
 
 thread_local! {
     static WIZ: RefCell<Option<Wiz>> = const { RefCell::new(None) };
@@ -6574,7 +6664,7 @@ fn simple_paint(shared: &Shared) {
 /// flows_paint, so what's being typed is left alone)
 fn wiz_paint(shared: &Shared) {
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
-    let Some((at, step, new)) = WIZ.with(|w| w.borrow().as_ref().map(|w| (w.at, w.step, w.orig.is_none()))) else { ui.set_wiz_open(false); return };
+    let Some((at, step, new, focus)) = WIZ.with(|w| w.borrow().as_ref().map(|w| (w.at, w.step, w.orig.is_none(), w.focus))) else { ui.set_wiz_open(false); return };
     let Some(a) = FLOW.with(|f| f.borrow().0.get(at).cloned()) else { ui.set_wiz_open(false); return };
     let start = simple::start_of(&a["trigger"]);
     let tiles = |v: Vec<WizTile>| ModelRc::from(Rc::new(VecModel::from(v)));
@@ -6588,13 +6678,14 @@ fn wiz_paint(shared: &Shared) {
     ui.set_wiz_lines(ModelRc::from(Rc::new(VecModel::from(simple::preview(&a).into_iter().map(|l| WizLine { who: l.who.into(), text: l.text.into() }).collect::<Vec<_>>()))));
     ui.set_wiz_parts(simple_parts(simple::sentence(&a)));
     ui.set_wiz_step(step);
+    ui.set_wiz_focus(focus);
     ui.set_wiz_new(new);
     ui.set_wiz_open(true);
 }
 
 /// The wizard opened on an action, at a step
 fn wiz_begin(shared: &Shared, at: usize, orig: Option<serde_json::Value>, step: i32) {
-    WIZ.with(|w| *w.borrow_mut() = Some(Wiz { at, step, orig }));
+    WIZ.with(|w| *w.borrow_mut() = Some(Wiz { at, step, orig, focus: -1 }));
     FLOW.with(|f| f.borrow_mut().1 = at as i32);
     flows_paint(shared);
 }
@@ -6662,7 +6753,13 @@ fn simple_act(shared: &Shared, act: &str) {
             let Some(i) = at(rest).filter(|i| *i < len) else { return };
             let node: i32 = rest.split(':').nth(1).and_then(|n| n.parse().ok()).unwrap_or(-1);
             let orig = FLOW.with(|f| f.borrow().0[i].clone());
-            wiz_begin(shared, i, Some(orig), if node >= 0 { 3 } else { 1 });
+            // (a part of its sentence clicked: that part on its own, lit in the sentence; the menu's Edit With
+            // the Wizard (-2): the whole rule, a step at a time)
+            if node >= -1 {
+                wiz_begin(shared, i, Some(orig), 5);
+                WIZ.with(|w| if let Some(w) = w.borrow_mut().as_mut() { w.focus = node; });
+                wiz_paint(shared);
+            } else { wiz_begin(shared, i, Some(orig), 1); }
         }
         "full" => {
             let Some(i) = at(rest).filter(|i| *i < len) else { return };
@@ -6775,6 +6872,13 @@ fn wiz_act(shared: &Shared, act: &str) {
             flows_paint(shared);
         }
         "picked-start" | "picked-do" => wiz_paint(shared),
+        // (another part of the sentence clicked, at step 5)
+        "focus" => {
+            let n: i32 = rest.parse().unwrap_or(-1);
+            if n >= steps_now().len() as i32 { return; }
+            WIZ.with(|w| if let Some(w) = w.borrow_mut().as_mut() { w.focus = n; w.step = 5; });
+            wiz_paint(shared);
+        }
         "next" => go(shared, step + 1),
         "back" => go(shared, step - 1),
         "go" => go(shared, rest.parse().unwrap_or(step)),
@@ -8187,6 +8291,8 @@ fn smart_pair(a: &App, dur: u64) -> Option<(SmartSong, SmartSong)> {
     if a.repeat == "one" { return None; }
     let i = a.queue.qi?;
     let (cur, next) = (a.queue.items.get(i)?.t.clone(), a.queue.items.get(i + 1)?.t.clone());
+    // (both sides allowed, or no mix: Fade Between Tracks as set)
+    if !mix_allowed(&cur) || !mix_allowed(&next) { return None; }
     let stated = |t: &Track| smart::stated_bpm(&t.title).or_else(|| DESCS.with(|m| m.borrow().get(&t.key).and_then(|d| smart::stated_bpm(d))));
     // (measured whole, of what it plays from: never a Spotify song measured from its YouTube Music
     // version while Spotify's own playback plays it)
@@ -8213,8 +8319,15 @@ fn smart_pair(a: &App, dur: u64) -> Option<(SmartSong, SmartSong)> {
 /// It plays from what was measured of it (a Spotify song plays from its YouTube Music version only
 /// when Spotify can't play it here)
 fn smart_same_source(t: &Track) -> bool {
-    // (with Smart Transitions on, it plays from its YouTube Music version when there is one: start())
-    !matches!(t.src, track::Src::Spotify(_)) || !sp_plays_here() || SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().map(|a| smart_on(&a.web.prefs))).unwrap_or(false))
+    mix_allowed(t)
+}
+
+/// Whether Seamless Mix may mix a song: one OmniPulse's own player plays. A song Spotify's own player plays can't
+/// be (it plays one song at a time), and Seamless Mix never plays it from somewhere else to get around that: it
+/// plays as normal, and the change into it and out of it is Fade Between Tracks as set. A mix needs both songs
+/// allowed
+fn mix_allowed(t: &Track) -> bool {
+    !(matches!(t.src, track::Src::Spotify(_)) && sp_plays_here())
 }
 
 /// Both songs sing over their parts of a transition (ms in each), by their timed lyrics (fetched as a
@@ -9173,7 +9286,7 @@ fn remote_action(shared: &Shared, id: u64, action: &str) {
                     let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(match r { Ok(v) => v.as_str().map(String::from).unwrap_or_else(|| "Done.".into()), Err(e) => e }.into()));
                 });
             }
-            None => note = Some("The chatbot isn't on. Turn it on in Settings > Plugins."),
+            None => note = Some("The Stream Suite isn't on. Turn it on in Settings > Streaming."),
         },
         // (Bumper Rally's: its page, wherever it's open, does them)
         "rally-start" => omnipulse_core::widget::rally_poke("go"),
@@ -9195,7 +9308,7 @@ fn remote_action(shared: &Shared, id: u64, action: &str) {
                     let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(match r { Ok(v) => v.as_str().map(String::from).unwrap_or_else(|| "Done.".into()), Err(e) => e }.into()));
                 });
             }
-            None => note = Some("The chatbot isn't on. Turn it on in Settings > Plugins."),
+            None => note = Some("The Stream Suite isn't on. Turn it on in Settings > Streaming."),
         },
         _ => note = Some("That button isn't in the native app yet."),
     }
@@ -9353,7 +9466,7 @@ const SET_ROWS: [(&str, &str, &str, &str, bool); 31] = [
     ("Library", "Autoplay", "Plays similar tracks when the queue runs out.", "autoplay", true),
     ("Library", "Hidden & Not Recommended", "Right-click a track to stop it, its album or its artist from being recommended. When this is off, nothing is left out, but your lists are kept.", "hideOn", true),
     ("Library", "Avoid Recent Plays", "Skips songs you've heard lately in what the app picks for you. What you choose yourself still plays.", "avoidRecent", true),
-    ("Sound", "Seamless Mix (WIP)", "Still being built. Songs change over like DJ software does it: on the beat and on a phrase, with tempo and key matched. Use the gear to adjust it. When it's off, songs change over as Fade Between Tracks is set.", "smartOn", false),
+    ("Sound", "Seamless Mix (Beta)", "Songs change over like DJ software does it: on the beat and on a phrase, with tempo and key matched. It only mixes two songs when both can be mixed. Songs from Spotify's own player can't, so they play as normal, and the change into or out of them is Fade Between Tracks as set. Use the gear to adjust it.", "smartOn", false),
     ("Library", "Skip non-music parts", "When music plays from YouTube, skips the parts of music videos that aren't music, like a skit before the song or an interview after it, as marked on SponsorBlock.", "sbOn", true),
     ("Library", "Favourites Page", "Your starred tracks on a page of their own, in the sidebar. The stars stay either way.", "favPage", true),
     ("Library", "Sets & Podcasts Page", "A page for anything over 15 minutes, in the sidebar. Right-click it there to hide it.", "setsOn", true),
@@ -9411,14 +9524,18 @@ fn paint_settings(a: &App) {
         if sec != "Plugins" {
             for p in omnipulse_core::plugins::list() {
                 let m = &p.manifest;
-                if m.section != sec || !plugin_on(&a.web.prefs, &m.id) { continue; }
+                let core = CORE_PLUGINS.contains(&m.id.as_str());
+                if m.section != sec || (!core && !plugin_on(&a.web.prefs, &m.id)) { continue; }
                 let note = format!("{}{}", if m.description.is_empty() { String::new() } else { format!("{} ", m.description) }, plugin_state(&a.web.prefs, m));
-                list.push(SetRow { cost: Default::default(), head: Default::default(), label: place_label(m).into(), note: note.into(), on: plugin_runs(&a.web.prefs, &m.id), key: format!("plugRun_{}", m.id).into(), sub: false, more: !streamer, button: Default::default() });
+                // (the Stream Suite and Mod View: always here, their switch here; one switched off in Plugins before
+                // is switched on again by it)
+                let key = if plugin_on(&a.web.prefs, &m.id) { format!("plugRun_{}", m.id) } else { format!("plugOn_{}", m.id) };
+                list.push(SetRow { cost: Default::default(), head: Default::default(), label: place_label(m).into(), note: note.into(), on: plugin_runs(&a.web.prefs, &m.id), key: key.into(), sub: false, more: !streamer && plugin_runs(&a.web.prefs, &m.id), button: Default::default() });
             }
         }
         // the plugins installed (the web app adds and removes them; each one switches on and off here)
         if sec == "Plugins" && !streamer {
-            for p in omnipulse_core::plugins::list() {
+            for p in omnipulse_core::plugins::list().into_iter().filter(|p| !CORE_PLUGINS.contains(&p.manifest.id.as_str())) {
                 let m = &p.manifest;
                 let state = plugin_state(&a.web.prefs, m);
                 let home = if m.section.is_empty() { String::new() } else { format!("You'll find its settings in Settings > {}. Turning it off here removes it from there too. ", m.section) };
@@ -11149,7 +11266,7 @@ fn settings_index(a: &App) -> Vec<SetFound> {
             }
         }
     }
-    for pl in omnipulse_core::plugins::list() {
+    for pl in omnipulse_core::plugins::list().into_iter().filter(|p| !CORE_PLUGINS.contains(&p.manifest.id.as_str())) {
         out.push(SetFound { path: path("Plugins"), label: pl.manifest.name.clone(), note: pl.manifest.description.clone(), cat: "Plugins".into(), panel: String::new(), key: format!("plugOn_{}", pl.manifest.id), toggle: true });
     }
     out
@@ -11480,6 +11597,10 @@ fn alert_edit_look(shared: &Shared, ui: &AppWindow, k: &str, vals: &serde_json::
 }
 
 fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde_json::Value>) {
+    if name == "requests" {
+        let own: Vec<(String, String)> = shared.borrow().playlists.iter().filter(|p| xpl::is_own(&p.id)).map(|p| (p.id.clone(), p.title.clone())).collect();
+        if let Ok(mut l) = panels::OWN_PLAYLISTS.lock() { *l = own; }
+    }
     // (a dock's page: its preview given the settings as they are now. They're left with it when the page is
     // closed: only a preview asks for them, and the next page opened gives its own)
     if let Some(page) = docksets::page_of(name).filter(|_| docksets::live_preview(name)) {
@@ -13540,6 +13661,10 @@ fn pf_save(shared: &Shared) {
 
 /// A plugin: on unless switched off (the web app's prefs.plugOn_<id>). The Plugins page's switch: its master
 /// switch, off leaving no trace of it anywhere else
+/// The Stream Suite and Mod View: part of OmniPulse, not plugins to you. Left out of Plugins; each switched on
+/// and off where it lives (Settings > Streaming)
+const CORE_PLUGINS: [&str; 2] = ["chatbot", MOD];
+
 fn plugin_on(prefs: &serde_json::Value, id: &str) -> bool {
     prefs[format!("plugOn_{id}")].as_bool() != Some(false)
 }
@@ -13671,9 +13796,14 @@ fn set_toggle(shared: &Shared, key: &str) {
             let mut a = shared.borrow_mut();
             let on = !plugin_on(&a.web.prefs, id);
             if let Some(o) = a.web.prefs.as_object_mut() { o.insert(key.into(), serde_json::json!(on)); }
+            // (the Stream Suite or Mod View, switched on where it lives: running too)
+            if on && CORE_PLUGINS.contains(&id) { if let Some(o) = a.web.prefs.as_object_mut() { o.insert(format!("plugRun_{id}"), serde_json::json!(true)); } }
             on
         };
-        if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { webstate::save_pref(key, serde_json::json!(on)); }
+        if std::env::var_os("OMNIPULSE_SELFTEST").is_none() {
+            webstate::save_pref(key, serde_json::json!(on));
+            if on && CORE_PLUGINS.contains(&id) { webstate::save_pref(&format!("plugRun_{id}"), serde_json::json!(true)); }
+        }
         plugins_start(shared);
         // (the title bar's button for it: gone or back)
         paint_plats(&shared.borrow());
@@ -13707,7 +13837,7 @@ fn set_toggle(shared: &Shared, key: &str) {
             if key == "smartOn" {
                 SMART_PAIR.with(|p| *p.borrow_mut() = None);
                 if on { PRELOADED.with(|p| p.borrow_mut().clear()); preload_next(shared); }
-                if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(if on { "Seamless Mix is on. It's WIP: some transitions may not sound right yet." } else { "Seamless Mix is off." }.into()); }
+                if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(if on { "Seamless Mix is on. It's in beta: some transitions may not sound right yet." } else { "Seamless Mix is off." }.into()); }
             }
             // the servers stop, and start again with what's set now
             match key {
@@ -19505,9 +19635,11 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_mod_pop(move || { mod_window(&s); go_back(&s); });
     // a page fetched again (Discover, Rediscover, Sets & Podcasts, Artists)
     let s = shared.clone();
+    ui.on_open_remix(move || open_remix(&s));
+    let s = shared.clone();
     ui.on_refresh(move || {
         let page = s.borrow().page.clone();
-        if page == "mix" { return mix_refresh(&s); }
+        if page == "mix" || page == "remix" { return mix_refresh(&s); }
         if page == "artists" { s.borrow_mut().artists = None; }
         if page == "discover" { return open_discover_fresh(&s); }
         if page == "rediscover" { REDISCOVER_REFRESH.with(|r| r.set(true)); }
@@ -20148,7 +20280,6 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     let s = shared.clone();
-    let s = shared.clone();
     ui.on_shelf_in_view(move |first, count| {
         SHELF_VIEWS.with(|v| {
             let mut v = v.borrow_mut();
@@ -20733,6 +20864,12 @@ fn main() -> Result<(), slint::PlatformError> {
             // (the Music Dock's data read from outside while it's open: nothing played)
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("musicdock") { vec![(5, "widgeton"), (6, "size:900:700"), (24, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("simplecat") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "sayacts"), (12, "simple:fold:alerts"), (14, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("stepwords") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:add"), (12, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("chartsel") { vec![(6, "size:1500:950"), (7, "flowsdemo"), (9, "chartdemo"), (11, "chart:sel:2"), (13, "chart:sel:9"), (15, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("tpwave") { vec![(6, "size:1500:950"), (8, "tpwave"), (11, "size:1500:951"), (12, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("remix") { vec![(6, "size:1500:950"), (8, "fakeremix"), (12, "size:1500:951"), (13, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("reqtabs") { vec![(6, "size:1500:950"), (8, "settings"), (9, "cat_Plugins"), (10, "cat_Streaming"), (12, "openpanel:requests"), (14, "botset:sheetTab=2"), (16, "bot:sheet:requests"), (18, "botset:sheetTab=1"), (20, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("stepedit") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:edit:7:1"), (11, "wiz:cancel"), (12, "simple:edit:7:-1"), (13, "wiz:focus:1"), (14, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("simplewiz") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:add"), (12, "wiz:start:command"), (13, "wiz:next"), (14, "wiz:do:say"), (15, "wiz:do:sound"), (17, "wiz:next"), (19, "wiz:word:0:1"), (21, "wiz:next"), (23, "wiz:save"), (25, "simple:delete:3"), (27, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertpage") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (11, "ppress:alEdit:follow"), (13, "click:933,513"), (14, "keys:Pals"), (16, "click:933,587"), (17, "keys:Yo {user}"), (21, "click:456,429"), (23, "sidesfirst"), (24, "scroll:400"), (26, "sideopen"), (27, "mifake"), (29, "scroll:1200"), (31, "sidesfirst"), (33, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alerttype") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (12, "click:725,284"), (13, "keys:Hello"), (15, "sideopen"), (40, "end")] }
@@ -21184,6 +21321,27 @@ fn main() -> Result<(), slint::PlatformError> {
                 "suitedone" => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { bot_keep(&sh, "setupDone", serde_json::json!(true)); bot_paint(&sh); } }
                 // (a line typed in the test chat, run for real; and what it answered, written to bottried.txt)
                 // (a made-up library, for the Library's views: 8 artists, liked over the last two years and before)
+                // (Track preferences on a sound file of the app's own, its start and end moved in)
+                "tpwave" => {
+                    if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
+                        let p = std::env::current_dir().unwrap_or_default().join("crates/app/smart-renders/ride-cap/after/01.wav").to_string_lossy().to_string();
+                        let t = Track { src: track::Src::Local(p.clone()), key: format!("local:{p}"), title: "Ride Cap".into(), artist: "Test".into(), ms: 30_000, ..Default::default() };
+                        tp_open(&sh, &t);
+                        ui.set_tp_start("0:04".into());
+                        ui.set_tp_end("0:21".into());
+                        tp_bar(&sh);
+                    }
+                }
+                // (Remix My Library's page, with made-up remixes of made-up songs: nothing fetched)
+                "fakeremix" => {
+                    if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
+                        let pool: Vec<Track> = (0..8).map(|k| Track { src: track::Src::YouTube(format!("o{k}")), key: format!("youtube:o{k}"), title: format!("Original Song {}", k + 1), artist: "Pendulum".into(), ms: 200_000, ..Default::default() }).collect();
+                        let list: Vec<Track> = (0..20).map(|k| Track { src: track::Src::YouTube(format!("r{k}")), key: format!("youtube:r{k}"), title: format!("Original Song {} ({} Remix)", k % 8 + 1, ["Noisia", "Wilkinson", "Netsky", "Sub Focus"][k % 4]), artist: ["Noisia", "Wilkinson", "Netsky", "Sub Focus"][k % 4].into(), ms: 240_000, ..Default::default() }).collect();
+                        let m = discover::Mix { title: "Remix My Library".into(), sub: String::new(), art: String::new(), plat: "youtube", desc: String::new(), how: discover::How::Remix(pool, Vec::new()) };
+                        go(&sh, Place::Page("library".into()));
+                        show_mix(&sh, &m, "Remix My Library", String::new(), list);
+                    }
+                }
                 "fakelib" => {
                     if let Some(sh) = SHARED.with(|x| x.borrow().clone()) {
                         let artists = ["Pendulum", "Noisia", "deadmau5", "Daft Punk", "Chase & Status", "Rob Swire", "Netsky", "Sub Focus", "Wilkinson", "Calibre"];
@@ -21775,6 +21933,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         serde_json::json!({ "name": "Discord", "group": "Socials", "on": true, "trigger": tr("command", serde_json::json!({ "command": "!discord" })), "steps": [st("say", serde_json::json!({ "text": "Join us at discord.gg/omnipulse" }))] }),
                         serde_json::json!({ "name": "Raid", "group": "Alerts", "on": true, "trigger": tr("event", serde_json::json!({ "event": "raid" })), "steps": [st("sound", serde_json::json!({ "file": "C:\\Sounds\\Airhorn.mp3" })), st("shoutout", serde_json::json!({ "who": "%user%" }))] }),
                         serde_json::json!({ "name": "Clip", "on": false, "trigger": tr("command", serde_json::json!({ "command": "!clip", "who": "mods" })), "steps": [st("clip", serde_json::json!({})), st("say", serde_json::json!({ "text": "Clipped: %clip%" }))] }),
+                        // (steps that read in full: "turn the Destiny group off")
+                        serde_json::json!({ "name": "Destiny Night", "group": "Games", "on": true, "trigger": tr("command", serde_json::json!({ "command": "!destiny" })), "steps": [st("groupstate", serde_json::json!({ "group": "Destiny", "what": "off" })), st("obsfilter", serde_json::json!({ "source": "Camera", "filter": "Blur", "what": "on" })), st("wait", serde_json::json!({ "seconds": 5 })), st("obsscene", serde_json::json!({ "scene": "Gameplay" }))] }),
                         serde_json::json!({ "name": "Hype Train Lights", "group": "Alerts", "on": true, "trigger": tr("event", serde_json::json!({ "event": "hypetrain" })), "steps": [st("ifblock", serde_json::json!({})), st("lights", serde_json::json!({})), st("endif", serde_json::json!({}))] }),
                     ];
                     FLOW.with(|f| *f.borrow_mut() = (list, 0));

@@ -936,17 +936,18 @@ pub async fn build(input: Input) -> Vec<Shelf> {
     shelves
 }
 
-/// The Remix My Library tile, if your library has songs enough for it (5 or more)
-fn remix_tile(input: &Input, plat: &'static str) -> Option<Item> {
-    let (pool, genres) = remix_pool(&input.library, &input.prefs);
-    (pool.len() >= 5).then(|| Item::Mix(Mix {
+/// Remix My Library (its own page, from the Library's REMIX button), if your library has songs enough for it
+/// (5 or more)
+pub fn remix_mix(library: &[Track], prefs: &Value, plat: &'static str) -> Option<Mix> {
+    let (pool, genres) = remix_pool(library, prefs);
+    (pool.len() >= 5).then(|| Mix {
         title: "Remix My Library".into(),
         sub: "Remixes and covers".into(),
         art: pool[0].art.clone(),
         plat,
         desc: "Remixes and covers of songs from your library, in the genres you like where it can. A new selection each time you open it.".into(),
         how: How::Remix(pool, genres),
-    }))
+    })
 }
 
 async fn build_any(input: Input) -> Vec<Shelf> {
@@ -973,10 +974,8 @@ async fn build_any(input: Input) -> Vec<Shelf> {
             how: How::Crew(crew, false, ""),
         })
     }).collect();
-    let mut mixes: Vec<Item> = sp_daily.into_iter().chain(mixes).collect();
-    // Remix My Library: remixes and covers of songs you like (first in the row: at its end, after the Daily
-    // Mixes and Your Mix 01-06, it was off the side, not found)
-    if let Some(tile) = remix_tile(&input, if input.soundcloud { "soundcloud" } else { "youtube" }) { mixes.insert(0, tile); }
+    let mixes: Vec<Item> = sp_daily.into_iter().chain(mixes).collect();
+    // (Remix My Library: its own page now, from the Library's REMIX button)
     if !mixes.is_empty() { shelves.push(Shelf { key: "mixes", title: "Made for you".into(), items: mixes }); }
     // Spotify's other mixes: Discover Weekly, Release Radar, your top mixes...
     if !sp_other.is_empty() { shelves.push(Shelf { key: "spmixes", title: "More mixes from Spotify".into(), items: sp_other }); }
@@ -1176,10 +1175,7 @@ async fn build_on(input: Input, plat: &'static str) -> Vec<Shelf> {
         let mut seen = std::collections::HashSet::new();
         list.into_iter().filter(|t| !t.is_mix() && !liked.has(t) && seen.insert(t.key.clone())).take(n).map(Item::Track).collect()
     };
-    // (Remix My Library looks on SoundCloud and YouTube Music: on those two, first)
-    let remix: Vec<Item> = if matches!(plat, "soundcloud" | "youtube") { remix_tile(&input, plat).into_iter().collect() } else { Vec::new() };
     let mut add = |key: &'static str, title: &str, items: Vec<Item>| if !items.is_empty() { shelves.push(Shelf { key, title: title.into(), items }); };
-    add("remix", "Remixes of Your Library", remix);
     match plat {
         "soundcloud" => {
             let (followed, theirs, playlists) = tokio::join!(crate::sources::following_tracks(80), crate::sources::followings_likes(40), playlists);

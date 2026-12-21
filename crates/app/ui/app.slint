@@ -1317,6 +1317,33 @@ component Caps inherits Rectangle {
         Rectangle { x: -root.r; y: -root.r; width: root.r * 2; height: root.r * 2; border-radius: root.r; background: root.br; } }
 }
 
+/// A gradient with rounded corners over anything (the software renderer draws a gradient square-cornered,
+/// and a rounded clip doesn't round it off either): the gradient drawn in a cross, its middle column and its
+/// two side strips each clipped square, and each corner a quarter circle of one solid colour, the
+/// gradient's colour there. Laid under the card's content, the size of it.
+component GradFill inherits Rectangle {
+    in property <brush> fill;
+    in property <length> r;
+    in property <color> tl;
+    in property <color> tr;
+    in property <color> bl;
+    in property <color> br;
+    Rectangle { x: root.r; y: 0; width: max(0px, root.width - 2 * root.r); height: root.height; clip: true;
+        Rectangle { x: -root.r; y: 0; width: root.width; height: root.height; background: root.fill; } }
+    Rectangle { x: 0; y: root.r; width: root.r; height: max(0px, root.height - 2 * root.r); clip: true;
+        Rectangle { x: 0; y: -root.r; width: root.width; height: root.height; background: root.fill; } }
+    Rectangle { x: root.width - root.r; y: root.r; width: root.r; height: max(0px, root.height - 2 * root.r); clip: true;
+        Rectangle { x: root.r - root.width; y: -root.r; width: root.width; height: root.height; background: root.fill; } }
+    Rectangle { x: 0; y: 0; width: root.r; height: root.r; clip: true;
+        Rectangle { x: 0; y: 0; width: root.r * 2; height: root.r * 2; border-radius: root.r; background: root.tl; } }
+    Rectangle { x: root.width - root.r; y: 0; width: root.r; height: root.r; clip: true;
+        Rectangle { x: -root.r; y: 0; width: root.r * 2; height: root.r * 2; border-radius: root.r; background: root.tr; } }
+    Rectangle { x: 0; y: root.height - root.r; width: root.r; height: root.r; clip: true;
+        Rectangle { x: 0; y: -root.r; width: root.r * 2; height: root.r * 2; border-radius: root.r; background: root.bl; } }
+    Rectangle { x: root.width - root.r; y: root.height - root.r; width: root.r; height: root.r; clip: true;
+        Rectangle { x: -root.r; y: -root.r; width: root.r * 2; height: root.r * 2; border-radius: root.r; background: root.br; } }
+}
+
 /// A page's top: both accents across it (the first on the left, the second on the right, as the web
 /// app's), fading down into the panel
 component AccentGlow inherits Rectangle {
@@ -2007,15 +2034,20 @@ component NamedGlyph inherits Glyph {
 component SentenceChip inherits Rectangle {
     in property <string> text;
     in property <bool> step;
+    // (the part being changed: filled in, its words dark on it)
+    in property <bool> lit;
     callback clicked;
     property <color> c: root.step ? Theme.accent-2 : Theme.accent;
-    width: min(260px, sct.preferred-width + 18px);
-    height: 26px;
+    // (as wide as its words, up to 360 px; in a row that's out of room it gives way, its words cut short)
+    preferred-width: min(360px, sct.preferred-width + 18px);
+    min-width: min(70px, sct.preferred-width + 18px);
+    max-width: min(360px, sct.preferred-width + 18px);
+    height: root.lit ? 30px : 26px;
     border-radius: 7px;
-    background: scta.has-hover ? root.c.with-alpha(0.3) : root.c.with-alpha(0.16);
-    border-width: 1px;
-    border-color: root.c.with-alpha(0.55);
-    sct := Text { x: 9px; width: parent.width - 18px; text: root.text; color: root.c.mix(Theme.text, 0.45); font-size: 13px; vertical-alignment: center; overflow: elide; }
+    background: root.lit ? root.c : scta.has-hover ? root.c.with-alpha(0.3) : root.c.with-alpha(0.16);
+    border-width: root.lit ? 2px : 1px;
+    border-color: root.lit ? root.c.mix(#ffffff, 0.6) : root.c.with-alpha(0.55);
+    sct := Text { x: 9px; width: parent.width - 18px; text: root.text; color: root.lit ? Theme.on-accent : root.c.mix(Theme.text, 0.45); font-size: 13px; font-weight: root.lit ? 700 : 400; vertical-alignment: center; overflow: elide; }
     scta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.clicked(); } }
 }
 
@@ -2615,6 +2647,10 @@ component SimpleView inherits VerticalLayout {
 /// switched off till it's saved (a new one taken out again if it's cancelled)
 component CommandWizard inherits Rectangle {
     in property <int> step;
+    // (step 5: one part of the rule, clicked in its sentence: that part lit in the sentence, all of its own
+    // settings under it; -1 is what starts it, 0 and up its steps)
+    in property <int> part: -1;
+    in property <string> rule-name;
     in property <bool> new;
     in property <[WizTile]> starts;
     in property <[WizTile]> dos;
@@ -2634,8 +2670,8 @@ component CommandWizard inherits Rectangle {
     callback menu-query(bool, string);
     callback field(int, int, string);
     callback name-edited(string);
-    property <[string]> titles: ["What Should Start It?", "What Should Happen?", "Make It Yours", "Try It Out"];
-    property <[string]> subs: ["Pick one. You can change it later.", "Add as many as you like. They run in order, left to right.", "Fill in the words and choices. Most are ready as they are.", "This is how it plays in your chat. Nothing is sent."];
+    property <[string]> titles: ["What Should Start It?", "What Should Happen?", "Make It Yours", "Try It Out", root.part < 0 ? "What Starts It" : "Step " + (root.part + 1) + " of " + root.steps.length];
+    property <[string]> subs: ["Pick one. You can change it later.", "Add as many as you like. They run in order, left to right.", "Fill in the words and choices. Most are ready as they are.", "This is how it plays in your chat. Nothing is sent.", "The lit part of the rule is the one you're changing. Click another part to change that one instead."];
     background: #000000a0;
     TouchArea { }
     card := Rectangle {
@@ -2646,14 +2682,16 @@ component CommandWizard inherits Rectangle {
         border-width: 1px;
         border-color: Theme.line;
         clip: true;
-        Rectangle { x: parent.width - 260px; y: -200px; width: 420px; height: 420px; background: @radial-gradient(circle, Theme.accent.with-alpha(0.32) 0%, transparent 70%); }
-        Rectangle { x: -170px; y: parent.height - 200px; width: 380px; height: 380px; background: @radial-gradient(circle, Theme.accent-2.with-alpha(0.26) 0%, transparent 70%); }
+        // (the glows kept in from the corners, faded out (their 70%) before them: the software renderer draws a
+        // gradient square-cornered, so one reaching a rounded corner showed as light past it)
+        Rectangle { x: parent.width - 170px - 280px; y: 170px - 280px; width: 560px; height: 560px; background: @radial-gradient(circle, Theme.accent.with-alpha(0.32) 0%, transparent 70%); }
+        Rectangle { x: 165px - 250px; y: parent.height - 165px - 250px; width: 500px; height: 500px; background: @radial-gradient(circle, Theme.accent-2.with-alpha(0.26) 0%, transparent 70%); }
         VerticalLayout {
             padding: 26px;
             padding-bottom: 20px;
             spacing: 10px;
-            Text { text: (root.new ? "NEW RULE" : "CHANGE A RULE") + "  \u{b7}  STEP " + root.step + " OF 4"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
-            HorizontalLayout {
+            Text { text: root.step == 5 ? "CHANGE A RULE  \u{b7}  " + root.rule-name.to-uppercase() : (root.new ? "NEW RULE" : "CHANGE A RULE") + "  \u{b7}  STEP " + root.step + " OF 4"; color: Theme.muted; font-size: 11px; font-weight: 700; letter-spacing: 2px; }
+            if root.step != 5: HorizontalLayout {
                 spacing: 6px;
                 for k in 4: Rectangle {
                     height: 4px;
@@ -2801,6 +2839,72 @@ component CommandWizard inherits Rectangle {
                     }
                 }
             }
+            // (5: one part of it, as clicked in its sentence)
+            if root.step == 5: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
+                // the rule, its part lit
+                Rectangle {
+                    border-radius: 12px;
+                    background: Theme.bg.with-alpha(0.6);
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    min-height: 50px;
+                    HorizontalLayout {
+                        padding: 10px;
+                        padding-left: 8px;
+                        spacing: 0px;
+                        for p in root.parts: HorizontalLayout {
+                            padding-left: p.text == "," ? 1px : 6px;
+                            if p.kind == 0: Text { text: p.text; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+                            if p.kind != 0: VerticalLayout { alignment: center; SentenceChip { text: p.text; step: p.kind == 2; lit: p.node == root.part; clicked => { root.act("focus:" + p.node); } } }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+                // all of its settings
+                ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: always-off;
+                    VerticalLayout {
+                        alignment: start;
+                        padding-right: 12px;
+                        if root.part < 0: Rectangle {
+                            border-radius: 12px;
+                            background: Theme.accent.with-alpha(0.08);
+                            border-width: 2px;
+                            border-color: Theme.accent;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+                                Text { text: "IT STARTS WHEN  \u{b7}  " + root.trigger.label; color: Theme.accent; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+                                FlowFieldsView { fields: root.trigger.fields; changed(i, v) => { root.field(-1, i, v); } picked(i, k) => { root.field(-1, i, "\u{2}" + k); } }
+                            }
+                        }
+                        for st[n] in root.steps: VerticalLayout { if n == root.part: Rectangle {
+                            border-radius: 12px;
+                            background: Theme.accent-2.with-alpha(0.08);
+                            border-width: 2px;
+                            border-color: Theme.accent-2;
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+                                Text { text: "THEN " + (n + 1) + "  \u{b7}  " + st.label; color: Theme.accent-2; font-size: 11px; font-weight: 800; letter-spacing: 1px; }
+                                if st.fields.length == 0: Text { text: st.note != "" ? st.note : "Nothing to fill in."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                                FlowFieldsView { fields: st.fields; changed(i, v) => { root.field(n, i, v); } picked(i, k) => { root.field(n, i, "\u{2}" + k); } }
+                                if root.words[n]: HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Add to the message:"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                    Pill { label: "Their Name"; clicked => { root.act("word:" + n + ":0"); } }
+                                    Pill { label: "Who They Named"; clicked => { root.act("word:" + n + ":1"); } }
+                                    Pill { label: "What They Typed"; clicked => { root.act("word:" + n + ":2"); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        } }
+                    }
+                }
+            }
             // (4: Try It Out)
             if root.step == 4: VerticalLayout {
                 vertical-stretch: 1;
@@ -2849,13 +2953,21 @@ component CommandWizard inherits Rectangle {
             HorizontalLayout {
                 spacing: 12px;
                 Text {
-                    text: root.step == 1 ? "Cancel" : "Back";
+                    text: root.step == 1 || root.step == 5 ? "Cancel" : "Back";
                     color: wba.has-hover ? Theme.text : Theme.muted;
                     font-size: 13px;
                     vertical-alignment: center;
-                    wba := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(root.step == 1 ? "cancel" : "back"); } }
+                    wba := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(root.step == 1 || root.step == 5 ? "cancel" : "back"); } }
                 }
-                if root.step > 1: Text {
+                // (one part: the whole rule a step at a time instead)
+                if root.step == 5: Text {
+                    text: "Change the Whole Rule";
+                    color: wwa.has-hover ? Theme.text : Theme.muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    wwa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("go:1"); } }
+                }
+                if root.step > 1 && root.step != 5: Text {
                     text: "Cancel";
                     color: wca.has-hover ? Theme.text : Theme.muted;
                     font-size: 13px;
@@ -2863,7 +2975,7 @@ component CommandWizard inherits Rectangle {
                     wca := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act("cancel"); } }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                GlowButton { label: root.step == 4 ? "Save Rule" : "Next"; clicked => { root.act(root.step == 4 ? "save" : "next"); } }
+                GlowButton { label: root.step == 4 || root.step == 5 ? "Save Rule" : "Next"; clicked => { root.act(root.step == 4 || root.step == 5 ? "save" : "next"); } }
             }
         }
     }
@@ -3536,7 +3648,7 @@ component TrackTile inherits Rectangle {
             drop-shadow-blur: root.item.playing && Theme.glow ? 14px : 0px;
             drop-shadow-color: Theme.accent.with-alpha(0.45);
             Cover { art: root.item.art; initial: root.item.title; width: 100%; height: 100%; }
-            if root.hover || root.item.playing: Rectangle { border-radius: 8px; background: @linear-gradient(180deg, #00000000 55%, #00000088 100%); }
+            if root.hover || root.item.playing: GradFill { r: 8px; fill: @linear-gradient(180deg, #00000000 55%, #00000088 100%); tl: #00000000; tr: #00000000; bl: #00000088; br: #00000088; }
             if root.hover: Rectangle { x: parent.width - 52px; y: parent.height - 52px; width: 42px; height: 42px; border-radius: 21px; background: Theme.accent;
                 Glyph { d: Icons.play; width: 22px; height: 22px; fill: Theme.on-accent; } }
             if root.hover: PlatIcon { plat: root.item.plat; title-bar: true; x: 8px; y: 8px; width: 18px; height: 18px; }
@@ -3647,14 +3759,16 @@ component TileView inherits Rectangle {
             if root.tile.genre && root.tile.plat != "blend": Rectangle {
                 border-radius: 8px;
                 clip: true;
-                background: @radial-gradient(circle, root.tile.c1 0%, root.tile.c2 100%);
+                GradFill { r: 8px; fill: @radial-gradient(circle, root.tile.c1 0%, root.tile.c2 100%);
+                    tl: root.tile.c2; tr: root.tile.c2; bl: root.tile.c2; br: root.tile.c2; }
                 Text { x: 12px; y: parent.height - self.height - 14px; width: parent.width - 24px; text: root.tile.title; color: #ffffff; font-size: 22px; font-weight: 800; wrap: word-wrap; }
             }
             // (a Blend: two colours running together, and overlapping circles for the people in it)
             if root.tile.plat == "blend": Rectangle {
                 border-radius: 8px;
                 clip: true;
-                background: @linear-gradient(140deg, root.tile.c1 0%, root.tile.c2 100%);
+                GradFill { r: 8px; fill: @linear-gradient(140deg, root.tile.c1 0%, root.tile.c2 100%);
+                    tl: root.tile.c1; tr: root.tile.c1.mix(root.tile.c2, 0.5); bl: root.tile.c1.mix(root.tile.c2, 0.5); br: root.tile.c2; }
                 Rectangle { x: 26px; y: 22px; width: 78px; height: 78px; border-radius: 39px; background: #ffffff38; border-width: 2px; border-color: #ffffff70; }
                 Rectangle { x: 70px; y: 22px; width: 78px; height: 78px; border-radius: 39px; background: #ffffff26; border-width: 2px; border-color: #ffffff60; }
                 Rectangle { x: 48px; y: 56px; width: 78px; height: 78px; border-radius: 39px; background: #00000022; border-width: 2px; border-color: #ffffff50; }
@@ -3826,7 +3940,7 @@ component HiGlow inherits Rectangle {
 /// you can do without (switched off, or set to Off): one you can't, like the theme, has none
 export global Costs {
     public pure function tags(n: string) -> string {
-        return n == "Seamless Mix (WIP)" ? "+CPU  +RAM  +DISK"
+        return n == "Seamless Mix (Beta)" ? "+CPU  +RAM  +DISK"
             : n == "Beatmatched Blends" ? "+CPU"
             : n == "Match Keys" ? "+CPU"
             : n == "Vocal Handoff" ? "+CPU  +NET"
@@ -3855,7 +3969,7 @@ export global Costs {
             : "";
     }
     public pure function why(n: string) -> string {
-        return n == "Seamless Mix (WIP)" ? "Measures each song before it plays (its beat, key and phrases): processing as it does, the beat model kept in memory while this is on, and a small file a song on disk for what it learns."
+        return n == "Seamless Mix (Beta)" ? "Measures each song before it plays (its beat, key and phrases): processing as it does, the beat model kept in memory while this is on, and a small file a song on disk for what it learns."
             : n == "Beatmatched Blends" ? "Stretches both songs to one tempo while they blend, as they play."
             : n == "Match Keys" ? "Shifts the pitch of both songs while they blend, as they play."
             : n == "Vocal Handoff" ? "Filters the vocals while two songs blend, and fetches timed lyrics to know where they sing."
@@ -4009,7 +4123,9 @@ component SuiteHero inherits Rectangle {
     height: 132px;
     border-radius: Theme.card-radius;
     clip: true;
-    background: @linear-gradient(120deg, root.c-left 0%, root.c-right 100%);
+    // (its gradient's corners rounded by hand, inside its edge: see GradFill)
+    GradFill { x: root.border-width; y: root.border-width; width: parent.width - 2 * root.border-width; height: parent.height - 2 * root.border-width; r: Theme.card-radius - root.border-width;
+        fill: @linear-gradient(120deg, root.c-left 0%, root.c-right 100%); tl: root.c-left; bl: root.c-left; tr: root.c-right; br: root.c-right; }
     // (light drifting across it, slowly, while it runs: a step 10 times a second, from a timer;
     // the frame clock (animation-tick) kept the app working every frame, even with the page hidden under another,
     // a quarter of a core for this alone)
@@ -4018,12 +4134,13 @@ component SuiteHero inherits Rectangle {
     property <float> ph: root.r.on && Theme.motion ? root.step / 200 : 0.3;
     if !root.flip: Rectangle { x: root.width * (0.1 + 0.7 * root.ph) - 160px; y: -150px; width: 380px; height: 380px; background: @radial-gradient(circle, #ffffff30 0%, transparent 65%); }
     if !root.flip: Rectangle { x: root.width - 230px; y: 10px; width: 300px; height: 300px; background: @radial-gradient(circle, Theme.accent-2.with-alpha(0.45) 0%, transparent 70%); }
-    // (Mod View's: a bar of its colour down its left edge)
-    if root.flip: Rectangle { x: 0; y: 0; width: 6px; height: parent.height / 2; background: root.tw ? root.c-tw : Theme.muted.with-alpha(0.35); }
-    if root.flip: Rectangle { x: 0; y: parent.height / 2; width: 6px; height: parent.height / 2; background: root.kk ? root.c-kk : Theme.muted.with-alpha(0.35); }
-    // (and along its top: a line of each, half and half)
-    if root.flip: Rectangle { x: 6px; y: 0; width: (parent.width - 6px) / 2; height: 3px; background: root.tw ? root.c-tw : Theme.muted.with-alpha(0.25); }
-    if root.flip: Rectangle { x: 6px + (parent.width - 6px) / 2; y: 0; width: (parent.width - 6px) / 2; height: 3px; background: root.kk ? root.c-kk : Theme.muted.with-alpha(0.25); }
+    // (Mod View's: a bar of its colour down its left edge, and a line of each along its top, half and half; kept
+    // clear of the rounded corners, which the renderer wouldn't round off them)
+    property <length> cr: Theme.card-radius;
+    if root.flip: Rectangle { x: 0; y: root.cr; width: 4px; height: (parent.height - 2 * root.cr) / 2; background: root.tw ? root.c-tw : Theme.muted.with-alpha(0.35); }
+    if root.flip: Rectangle { x: 0; y: parent.height / 2; width: 4px; height: (parent.height - 2 * root.cr) / 2; background: root.kk ? root.c-kk : Theme.muted.with-alpha(0.35); }
+    if root.flip: Rectangle { x: root.cr; y: 0; width: (parent.width - 2 * root.cr) / 2; height: 3px; background: root.tw ? root.c-tw : Theme.muted.with-alpha(0.25); }
+    if root.flip: Rectangle { x: parent.width / 2; y: 0; width: (parent.width - 2 * root.cr) / 2; height: 3px; background: root.kk ? root.c-kk : Theme.muted.with-alpha(0.25); }
     // (rings behind its icon)
     // (centred on the icon: its middle is the padding (26) and half its width (38) in)
     for k in 3: Rectangle { x: 47px - self.width / 2; y: (root.height - self.height) / 2; width: 54px + (k + 1) * 34px; height: self.width; border-radius: self.width / 2; border-width: 1px; border-color: root.mark.with-alpha(0.1); }
@@ -4930,7 +5047,7 @@ component ThemeSketch inherits VerticalLayout {
         border-color: root.on ? Theme.accent : Theme.line;
         clip: true;
         // (Frosted Glass: colours, blurred, behind)
-        if root.k == 4: Rectangle { border-radius: 9px; background: @linear-gradient(135deg, Theme.accent.with-alpha(0.5) 0%, Theme.accent-2.with-alpha(0.4) 100%); }
+        if root.k == 4: GradFill { r: 9px; fill: @linear-gradient(135deg, Theme.accent.with-alpha(0.5) 0%, Theme.accent-2.with-alpha(0.4) 100%); tl: Theme.accent.with-alpha(0.5); br: Theme.accent-2.with-alpha(0.4); tr: Theme.accent.mix(Theme.accent-2, 0.5).with-alpha(0.45); bl: Theme.accent.mix(Theme.accent-2, 0.5).with-alpha(0.45); }
         Rectangle {
             property <color> ink: root.k == 2 ? #1d1b22 : #ffffff;
             x: 10px;
@@ -5084,7 +5201,7 @@ component AlertPreview inherits Rectangle {
         HorizontalLayout {
             padding: 12px;
             spacing: 14px;
-            Rectangle { width: self.height; border-radius: 10px; background: @linear-gradient(135deg, #8e9bff 0%, #ff7ac8 100%); }
+            Rectangle { width: self.height; GradFill { r: 10px; fill: @linear-gradient(135deg, #8e9bff 0%, #ff7ac8 100%); tl: #8e9bff; br: #ff7ac8; tr: #c68ae4; bl: #c68ae4; } }
             VerticalLayout {
                 alignment: center;
                 spacing: 3px;
@@ -6594,8 +6711,7 @@ component SuitePreview inherits Rectangle {
                     if root.sk-record: Rectangle {
                         width: rct.preferred-width + 12px;
                         height: 16px;
-                        border-radius: 8px;
-                        background: @linear-gradient(90deg, root.c1, root.c2);
+                        GradFill { r: 8px; fill: @linear-gradient(90deg, root.c1, root.c2); tl: root.c1; bl: root.c1; tr: root.c2; br: root.c2; }
                         rct := Text { text: "NEW RECORD"; color: #14101c; font-size: 9px; font-weight: 800; }
                     }
                     Glyph { d: Icons.twitch; width: 12px; height: 12px; fill: root.ink.with-alpha(0.85); }
@@ -7386,8 +7502,9 @@ component AlertMini inherits Rectangle {
     in property <length> line-size: 14px;
     border-radius: 10px;
     clip: true;
-    background: @linear-gradient(115deg, root.t.c1 0%, root.t.c2 100%);
-    Rectangle { background: @linear-gradient(180deg, #ffffff18 0%, #00000030 100%); }
+    // (its gradients' corners rounded by hand: see GradFill)
+    GradFill { r: 10px; fill: @linear-gradient(115deg, root.t.c1 0%, root.t.c2 100%); tl: root.t.c1; bl: root.t.c1; tr: root.t.c2; br: root.t.c2; }
+    GradFill { r: 10px; fill: @linear-gradient(180deg, #ffffff18 0%, #00000030 100%); tl: #ffffff18; tr: #ffffff18; bl: #00000030; br: #00000030; }
     picbox := Rectangle {
         x: (root.height - root.pic) / 2;
         y: (root.height - root.pic) / 2;
@@ -7477,8 +7594,8 @@ component AlertCanvas inherits Rectangle {
         height: 168px;
         border-radius: 14px;
         clip: true;
-        background: @linear-gradient(115deg, root.t.c1 0%, root.t.c2 100%);
-        Rectangle { background: @linear-gradient(180deg, #ffffff18 0%, #00000038 100%); }
+        GradFill { r: 14px; fill: @linear-gradient(115deg, root.t.c1 0%, root.t.c2 100%); tl: root.t.c1; bl: root.t.c1; tr: root.t.c2; br: root.t.c2; }
+        GradFill { r: 14px; fill: @linear-gradient(180deg, #ffffff18 0%, #00000038 100%); tl: #ffffff18; tr: #ffffff18; bl: #00000038; br: #00000038; }
         // (its picture or icon: click for your own)
         pic := Rectangle {
             x: 24px;
@@ -7667,10 +7784,12 @@ component BotFieldRow inherits VerticalLayout {
         property <color> c: root.f.n == 1 ? #ffc857 : root.f.n == 2 ? #ff6b8b : root.f.n == 3 ? #a78bff : Theme.accent;
         height: max(96px, hrl.preferred-height);
         border-radius: 16px;
-        background: @linear-gradient(115deg, self.c.with-alpha(0.30) 0%, self.c.with-alpha(0.08) 45%, Theme.panel 100%);
         border-width: 1px;
         border-color: self.c.with-alpha(0.45);
         clip: true;
+        GradFill { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; r: 15px;
+            fill: @linear-gradient(115deg, hbx.c.with-alpha(0.30) 0%, hbx.c.with-alpha(0.08) 45%, Theme.panel 100%);
+            tl: hbx.c.with-alpha(0.30); bl: hbx.c.with-alpha(0.28); tr: Theme.panel; br: Theme.panel; }
         // (two rings on the right, for the look)
         Rectangle { x: parent.width - 150px; y: -60px; width: 190px; height: 190px; border-radius: 95px; border-width: 18px; border-color: parent.c.with-alpha(0.08); }
         Rectangle { x: parent.width - 70px; y: 30px; width: 110px; height: 110px; border-radius: 55px; border-width: 10px; border-color: parent.c.with-alpha(0.10); }
@@ -8347,7 +8466,7 @@ component BotFieldRow inherits VerticalLayout {
             height: 28px;
             border-radius: 9px;
             clip: true;
-            Rectangle { width: parent.width; height: parent.height; background: @linear-gradient(90deg, root.f.c1 0%, root.f.c2 100%); }
+            GradFill { width: parent.width; height: parent.height; r: 9px; fill: @linear-gradient(90deg, root.f.c1 0%, root.f.c2 100%); tl: root.f.c1; bl: root.f.c1; tr: root.f.c2; br: root.f.c2; }
         }
         // (the two side by side, Swap between them; in a narrow column, the second under the first. Its own width
         // doesn't count towards the page's)
@@ -8883,7 +9002,19 @@ component BotPage inherits Rectangle {
                         min-width: 0px;
                         height: max(76px, nxl.preferred-height);
                         border-radius: 14px;
-                        background: @linear-gradient(120deg, BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.32 : 0.2) 0%, Theme.panel 70%);
+                        // (the gradient's corners rounded by hand: see GradFill)
+                        GradFill {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            r: 13px;
+                            fill: @linear-gradient(120deg, BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.32 : 0.2) 0%, Theme.panel 70%);
+                            tl: BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.32 : 0.2);
+                            bl: BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.32 : 0.2);
+                            tr: Theme.panel;
+                            br: Theme.panel;
+                        }
                         border-width: 1px;
                         border-color: BotLook.tile(ni + 5).with-alpha(nxa.has-hover ? 0.7 : 0.35);
                         nxa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(n.act); } }
@@ -9617,6 +9748,9 @@ export component AppWindow inherits Window {
     // a preview of its start (0) or end (1); the whole track again; versions searched for
     in property <float> tp-from: 0;
     in property <float> tp-to: 1;
+    // (Track preferences' waveform: its heights, 0 to 1, or none yet; and a line on how it's coming)
+    in property <[float]> tp-wave;
+    in property <string> tp-wave-note;
     callback tp-drag(float, int);
     callback tp-preview(int);
     callback tp-whole();
@@ -9907,6 +10041,7 @@ export component AppWindow inherits Window {
     in property <bool> simple-undo;
     in-out property <bool> wiz-open;
     in property <int> wiz-step: 1;
+    in property <int> wiz-focus: -1;
     in property <bool> wiz-new;
     in property <[WizTile]> wiz-starts;
     in property <[WizTile]> wiz-dos;
@@ -10176,6 +10311,8 @@ export component AppWindow inherits Window {
     callback shuffle();
     callback play-page();
     callback refresh();
+    // (the Library's REMIX button: Remix My Library's page)
+    callback open-remix();
     callback set-toggle(string);
     // (Streaming's tiles: the widget's port, for their addresses; an address copied)
     in property <int> widget-port: 7878;
@@ -10603,7 +10740,7 @@ export component AppWindow inherits Window {
                             fill: !root.mix-on ? Theme.muted : Theme.accent.mix(Theme.accent-2, 1 - parent.swing);
                             opacity: root.mix-on ? 1 : 0.55;
                         }
-                        TipSpot { hover: sta-m.has-hover; tip: root.mix-on ? "Seamless Mix (WIP) is on. Click to turn it off. Right-click for its settings." : "Seamless Mix (WIP) is off. Click to mix songs into each other, on the beat when possible. Right-click for its settings."; }
+                        TipSpot { hover: sta-m.has-hover; tip: root.mix-on ? "Seamless Mix (Beta) is on. Click to turn it off. Right-click for its settings." : "Seamless Mix (Beta) is off. Click to mix songs into each other, on the beat when possible. Right-click for its settings."; }
                         sta-m := TouchArea {
                             x: 2px;
                             width: 28px;
@@ -10668,8 +10805,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                         y: (parent.height - self.height) / 2;
                         height: 28px;
-                        border-radius: 8px;
-                        background: @linear-gradient(100deg, Theme.accent 0%, Theme.accent-2 100%);
+                        GradFill { r: 8px; fill: @linear-gradient(100deg, Theme.accent 0%, Theme.accent-2 100%); tl: Theme.accent; bl: Theme.accent; tr: Theme.accent-2; br: Theme.accent-2; }
                         ask-row := HorizontalLayout {
                             x: 8px;
                             spacing: 8px;
@@ -11129,7 +11265,77 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.page != "artist" && root.page-kind != "now" && root.page-kind != "mod" && !root.album-head: HorizontalLayout {
+                    // Remix My Library: its own page (as the artist page's third idea): this batch's covers as a dim wall
+                    // behind it, its name large, and the first four big on the right; the list under it
+                    if root.page == "remix" && root.page-kind == "tracks": Rectangle {
+                        height: 330px;
+                        property <length> gap: 12px;
+                        property <length> t: (self.height - 2 * self.gap) / 3;
+                        property <int> cols: max(1, floor((self.width + self.gap) / (self.t + self.gap)));
+                        // (each cover its own rounded tile, whole rows only: nothing cut square)
+                        for r[i] in root.rows: Rectangle {
+                            visible: i < 3 * parent.cols;
+                            x: mod(i, parent.cols) * (parent.t + parent.gap);
+                            y: floor(i / parent.cols) * (parent.t + parent.gap);
+                            width: parent.t;
+                            height: parent.t;
+                            opacity: 0.16;
+                            Cover { art: r.art; initial: ""; border-radius: 12px; }
+                        }
+                        HorizontalLayout {
+                            padding-left: 28px;
+                            padding-right: 8px;
+                            spacing: 30px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                Text { text: "REMIX"; color: Theme.accent; font-size: 13px; font-weight: 800; letter-spacing: 3px; }
+                                Text { text: "Remix My Library"; color: Theme.text; font-size: 60px; font-family: Theme.head-font; font-weight: 800; wrap: word-wrap; }
+                                Text { text: root.page-sub; color: Theme.text.with-alpha(0.75); font-size: 14px; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 10px;
+                                    padding-top: 10px;
+                                    GlowButton { label: "Play All"; d: Icons.play; clicked => { root.play-page(); } }
+                                    VerticalLayout { alignment: center; Pill { label: "Shuffle"; d: Icons.shuffle; clicked => { Tips.on = false; root.shuffle(); } } }
+                                    VerticalLayout { alignment: center; Pill { label: "New Batch"; d: Icons.refresh; tip: "Other remixes and covers, of other songs of yours"; clicked => { root.refresh(); } } }
+                                }
+                            }
+                            // (the first four, big: a click plays one)
+                            if root.rows.length > 0: VerticalLayout {
+                                alignment: center;
+                                width: 460px;
+                                GridLayout {
+                                    spacing: 12px;
+                                    for k in [0, 1, 2, 3]: Rectangle {
+                                        row: floor(k / 2);
+                                        col: mod(k, 2);
+                                        visible: k < root.rows.length;
+                                        height: 146px;
+                                        border-radius: 14px;
+                                        background: rfa.has-hover ? Theme.elevated : Theme.elevated.with-alpha(0.85);
+                                        border-width: 1px;
+                                        border-color: rfa.has-hover ? Theme.accent : Theme.line;
+                                        if k < root.rows.length: HorizontalLayout {
+                                            padding: 10px;
+                                            spacing: 10px;
+                                            VerticalLayout { alignment: start; Cover { width: 64px; height: 64px; art: root.rows[k].art; initial: ""; } }
+                                            VerticalLayout {
+                                                alignment: start;
+                                                spacing: 3px;
+                                                Text { text: root.rows[k].title; color: Theme.text; font-size: 13px; font-weight: 700; wrap: word-wrap; max-height: 52px; overflow: elide; }
+                                                Text { text: root.rows[k].artist; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                                Text { text: root.rows[k].album; color: Theme.accent; font-size: 11px; wrap: word-wrap; max-height: 44px; overflow: elide; }
+                                            }
+                                        }
+                                        rfa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.play-row(k); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.page != "artist" && root.page != "remix" && root.page-kind != "now" && root.page-kind != "mod" && !root.album-head: HorizontalLayout {
                         spacing: 14px;
                         // (an artist's picture, as the web app's)
                         if root.page == "artist" && root.page-art-on: VerticalLayout { alignment: center; Rectangle {
@@ -11156,7 +11362,22 @@ export component AppWindow inherits Window {
                             Text { text: "›"; color: Theme.muted; font-size: 40px; font-weight: 400; vertical-alignment: center; }
                             Text { text: root.set-cat; color: Theme.text; font-size: 44px; font-weight: 800; font-family: Theme.head-font; overflow: elide; vertical-alignment: center; }
                         }
-                        if root.page == "discover" || root.page == "rediscover" || root.page == "sets" || root.page == "artists" || root.page == "mix": VerticalLayout { alignment: center; RoundButton {
+                        // (the Library's REMIX: Remix My Library, a new batch each time)
+                        if root.page == "library": VerticalLayout { alignment: center; Rectangle {
+                            width: rxl.preferred-width + 54px;
+                            height: 40px;
+                            GradFill { r: 20px; fill: @linear-gradient(90deg, Theme.accent 0%, Theme.accent-2 100%); tl: Theme.accent; bl: Theme.accent; tr: Theme.accent-2; br: Theme.accent-2; }
+                            opacity: rxa.pressed ? 0.85 : rxa.has-hover ? 1 : 0.92;
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                VerticalLayout { alignment: center; Glyph { d: Icons.shuffle; width: 16px; height: 16px; fill: Theme.on-accent; } }
+                                rxl := Text { text: "REMIX"; color: Theme.on-accent; font-size: 14px; font-weight: 800; letter-spacing: 2px; vertical-alignment: center; }
+                            }
+                            TipSpot { hover: rxa.has-hover; tip: "Remixes and covers of songs you've liked: a new batch each time"; }
+                            rxa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-remix(); } }
+                        } }
+                        if root.page == "discover" || root.page == "rediscover" || root.page == "sets" || root.page == "artists" || root.page == "mix" || root.page == "remix": VerticalLayout { alignment: center; RoundButton {
                             tip: "New recommendations";
                             d: Icons.refresh;
                            
@@ -11164,7 +11385,7 @@ export component AppWindow inherits Window {
                         } }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    if root.page-kind != "now" && root.page-kind != "mod" && !root.album-head && root.page-sub != "": Text { text: root.page-sub; color: Theme.muted; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 60px; }
+                    if root.page-kind != "now" && root.page-kind != "mod" && !root.album-head && root.page-sub != "" && root.page != "remix": Text { text: root.page-sub; color: Theme.muted; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 60px; }
                     // a Blend's page: inviting friends, adding one from outside OmniPulse, its name, leaving it
                     if root.page == "mix" && root.blend-code != "": HorizontalLayout {
                         alignment: start;
@@ -11210,7 +11431,7 @@ export component AppWindow inherits Window {
                         if root.page == "search": Chip { label: "Hide Likes"; on: root.hide-likes; clicked => { root.hide-likes = !root.hide-likes; root.hide-likes-changed(root.hide-likes); } }
                     }
                     // play the page, shuffle it; Favourites only on the right
-                    if root.page-kind == "tracks": HorizontalLayout {
+                    if root.page-kind == "tracks" && root.page != "remix": HorizontalLayout {
                         spacing: 14px;
                         padding-top: 10px;
                         padding-bottom: 6px;
@@ -12841,14 +13062,15 @@ export component AppWindow inherits Window {
                                 }
                                 }
                                 // ---- the Stream Suite: a card of its own, first (all that's for your stream is in it) ----
-                                if root.bot-on: VerticalLayout {
+                                // (its switch here whether it's on or not: it's part of OmniPulse, not in Plugins)
+                                VerticalLayout {
                                     for r in root.set-rows-streaming: VerticalLayout {
-                                        if r.key == "plugRun_chatbot": SuiteHero { r: r; outside: root.settings-look ? root.settings-panel : Theme.panel; toggle(k) => { root.set-toggle(k); } open(k) => { root.set-more(k); } }
+                                        if r.key == "plugRun_chatbot" || r.key == "plugOn_chatbot": SuiteHero { r: r; outside: root.settings-look ? root.settings-panel : Theme.panel; toggle(k) => { root.set-toggle(k); } open(k) => { root.set-more(k); } }
                                     }
                                 }
                                 // ---- Mod View: the same card, under it, its gradient the other way ----
                                 VerticalLayout { for r in root.set-rows-streaming: VerticalLayout {
-                                    if r.key == "plugRun_modsuite": VerticalLayout {
+                                    if r.key == "plugRun_modsuite" || r.key == "plugOn_modsuite": VerticalLayout {
                                         padding-top: 2px;
                                         SuiteHero {
                                             r: r; flip: true; name: "Mod View"; d: Icons.sword; open-label: "Open Mod View";
@@ -12896,7 +13118,7 @@ export component AppWindow inherits Window {
                                 if !root.bot-on: SectionHead { text: "Your Chat"; }
                                 VerticalLayout {
                                     for r in root.set-rows-streaming: VerticalLayout {
-                                        if (r.key == "req" && !root.bot-on) || (r.key != "req" && r.key != "streamerMode" && r.key != "streamSafe" && r.key != "widget" && r.key != "lyricsWidget" && r.key != "socials" && r.key != "out2On" && r.key != "remoteOn" && r.key != "plugRun_modsuite" && !(root.bot-on && r.key == "plugRun_chatbot") && !(root.bot-on && r.key == "alertsOn")): VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
+                                        if (r.key == "req" && !root.bot-on) || (r.key != "req" && r.key != "streamerMode" && r.key != "streamSafe" && r.key != "widget" && r.key != "lyricsWidget" && r.key != "socials" && r.key != "out2On" && r.key != "remoteOn" && r.key != "plugRun_modsuite" && r.key != "plugOn_modsuite" && r.key != "plugRun_chatbot" && r.key != "plugOn_chatbot" && !(root.bot-on && r.key == "alertsOn")): VerticalLayout { padding-bottom: 10px; SetRowView { r: r; toggle(k) => { root.set-toggle(k); } more(k) => { root.set-more(k); } } }
                                     }
                                 }
                                 // ---- your setup ----
@@ -14146,6 +14368,8 @@ export component AppWindow inherits Window {
                     // ---- the command wizard, over the page ----
                     if root.wiz-open: CommandWizard {
                         step: root.wiz-step;
+                        part: root.wiz-focus;
+                        rule-name: root.flow-name;
                         new: root.wiz-new;
                         starts: root.wiz-starts;
                         dos: root.wiz-dos;
@@ -15019,7 +15243,7 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 8px;
-                                        Text { text: "Seamless Mix (WIP)"; color: Theme.text; font-size: 17px; font-weight: 800; }
+                                        Text { text: "Seamless Mix (Beta)"; color: Theme.text; font-size: 17px; font-weight: 800; }
                                         Text { text: "Songs flow into each other like a DJ's set: on the beat, in key, with no gaps. It's still being built, so some changes may not sound right yet. When it's off, songs fade into each other."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
                                     }
                                     VerticalLayout { alignment: center; CenterToggle { checked: root.mix-on; toggled => { root.mix-toggle(); } } }
@@ -15080,7 +15304,7 @@ export component AppWindow inherits Window {
                             for t in [
                                 { d: Icons.library, n: "The Sidebar", s: "Your Library, Discover, Rediscover, artists and stats, with your playlists below." },
                                 { d: Icons.play, n: "The Player", s: "At the bottom. Click what's playing to open Now Playing and its lyrics." },
-                                { d: Icons.mix, n: "Seamless Mix (WIP)", s: "The button is in the title bar. With it on, rate each change with the thumbs beside it." },
+                                { d: Icons.mix, n: "Seamless Mix (Beta)", s: "The button is in the title bar. With it on, rate each change with the thumbs beside it." },
                                 { d: Icons.gear, n: "Settings", s: "The gear at the top right of each page. The search box there finds any setting." },
                             ]: HorizontalLayout {
                                 spacing: 12px;
@@ -15230,7 +15454,7 @@ export component AppWindow inherits Window {
         background: #00000080;
         TouchArea { clicked => { root.tp-open = false; } }
         Rectangle {
-            width: 440px;
+            width: min(620px, parent.width - 40px);
             height: tp-col.preferred-height;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -15242,7 +15466,7 @@ export component AppWindow inherits Window {
             tp-col := VerticalLayout {
                 padding: 20px;
                 spacing: 10px;
-                Text { text: "Track preferences"; color: Theme.text; font-size: 18px; font-weight: 800; }
+                Text { text: "Track Preferences"; color: Theme.text; font-size: 18px; font-weight: 800; }
                 for f[i] in [{ label: "Title", which: 0 }, { label: "Artist", which: 1 }]: VerticalLayout {
                     spacing: 4px;
                     Text { text: f.label; color: Theme.muted; font-size: 12px; }
@@ -15330,24 +15554,60 @@ export component AppWindow inherits Window {
                     }
                     Pill { label: "Now"; clicked => { root.tp-now(1); } }
                 }
-                // the track, with the part that plays: drag either end (or click where it should be)
+                // the track's waveform, with the part that plays: drag either end, or click where one should go (as
+                // an alert's sound); the trimmed-off parts shaded, each end's time on its handle
                 Rectangle {
-                    height: 26px;
+                    height: 104px;
+                    border-radius: 8px;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    clip: true;
                     property <int> which;
-                    Rectangle { y: 9px; height: 8px; border-radius: 4px; background: Theme.text.with-alpha(0.12); }
-                    Rectangle { x: parent.width * root.tp-from; width: parent.width * max(0, root.tp-to - root.tp-from); y: 9px; height: 8px; border-radius: 4px; background: Theme.accent; }
-                    for h in [root.tp-from, root.tp-to]: Rectangle { x: parent.width * h - 7px; y: 6px; width: 14px; height: 14px; border-radius: 7px; background: Theme.text; }
+                    property <length> w: self.width - 16px;
+                    // (no waveform (yet): a plain bar along the middle)
+                    if root.tp-wave.length == 0: Rectangle { x: 8px; width: parent.w; y: (parent.height - 8px) / 2; height: 8px; border-radius: 4px; background: Theme.text.with-alpha(0.12); }
+                    for v[k] in root.tp-wave: Rectangle {
+                        property <length> step: parent.w / max(1, root.tp-wave.length);
+                        property <float> at: (k + 0.5) / max(1, root.tp-wave.length);
+                        x: 8px + k * self.step;
+                        width: max(1px, self.step * 0.7);
+                        height: max(2px, (parent.height - 34px) * v);
+                        y: (parent.height - 8px - self.height) / 2;
+                        border-radius: 1px;
+                        background: self.at >= root.tp-from && self.at <= root.tp-to ? Theme.accent : Theme.text.with-alpha(0.25);
+                    }
+                    // (trimmed off: shaded)
+                    Rectangle { x: 8px; width: parent.w * root.tp-from; height: parent.height; background: Theme.bg.with-alpha(0.55); }
+                    Rectangle { x: 8px + parent.w * root.tp-to; width: parent.w * (1 - root.tp-to); height: parent.height; background: Theme.bg.with-alpha(0.55); }
+                    // (the two ends: a line each, a grip to hold, and the time there under it)
+                    for h[side] in [root.tp-from, root.tp-to]: Rectangle {
+                        x: 8px + parent.w * h - 1px;
+                        y: 0;
+                        width: 2px;
+                        height: parent.height;
+                        background: Theme.text;
+                        Rectangle { x: -5px; y: (parent.height - 8px - 26px) / 2; width: 12px; height: 26px; border-radius: 4px; background: Theme.text;
+                            Rectangle { x: 4px; y: 7px; width: 1px; height: 12px; background: Theme.panel; }
+                            Rectangle { x: 7px; y: 7px; width: 1px; height: 12px; background: Theme.panel; } }
+                    }
+                    Rectangle { x: max(2px, min(parent.width - self.width - 2px, 8px + parent.w * root.tp-from - self.width / 2)); y: parent.height - 21px; width: ltfrom.preferred-width + 10px; height: 18px; border-radius: 5px; background: Theme.text;
+                        ltfrom := Text { x: 5px; height: parent.height; vertical-alignment: center; text: root.tp-start != "" ? root.tp-start : "0:00"; color: Theme.panel; font-size: 11px; font-weight: 800; } }
+                    Rectangle { x: max(2px, min(parent.width - self.width - 2px, 8px + parent.w * root.tp-to - self.width / 2)); y: parent.height - 21px; width: ltto.preferred-width + 10px; height: 18px; border-radius: 5px; background: Theme.text;
+                        ltto := Text { x: 5px; height: parent.height; vertical-alignment: center; text: root.tp-end != "" ? root.tp-end : "End"; color: Theme.panel; font-size: 11px; font-weight: 800; } }
                     tbt := TouchArea {
-                        mouse-cursor: MouseCursor.pointer;
+                        mouse-cursor: MouseCursor.ew-resize;
+                        property <float> at: max(0, min(1, (self.mouse-x - 8px) / parent.w));
                         pointer-event(e) => {
                             if (e.kind == PointerEventKind.down) {
-                                parent.which = abs(self.mouse-x / self.width - root.tp-from) <= abs(self.mouse-x / self.width - root.tp-to) ? 0 : 1;
-                                root.tp-drag(max(0, min(1, self.mouse-x / self.width)), parent.which);
+                                parent.which = abs(self.at - root.tp-from) <= abs(self.at - root.tp-to) ? 0 : 1;
+                                root.tp-drag(self.at, parent.which);
                             }
                         }
-                        moved => { if (self.pressed) { root.tp-drag(max(0, min(1, self.mouse-x / self.width)), parent.which); } }
+                        moved => { if (self.pressed) { root.tp-drag(self.at, parent.which); } }
                     }
                 }
+                if root.tp-wave-note != "": Text { text: root.tp-wave-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
