@@ -50,11 +50,6 @@ pub fn loud_step(prefs: &Value) -> &'static str {
     LOUD_STEPS.iter().map(|(k, _)| *k).find(|k| *k == v).unwrap_or("normal")
 }
 
-/// Spotify's own levelling (its files' loudness values, applied by its player), at the same target:
-/// (on, target LUFS)
-pub fn spotify_norm(prefs: &Value) -> (bool, f64) {
-    match loud_target(prefs) { Some(t) => (true, t), None => (false, -14.0) }
-}
 
 /// Hear It's gain: what Match Loudness gives your sample render, as it's set now (dB; Off: none), by its
 /// measured loudness, as any song's
@@ -99,12 +94,9 @@ fn loud_target(prefs: &Value) -> Option<f64> {
 
 /// The gain for a track, in dB: from its measured loudness, or a typical one until that's known
 /// (`via_version`: it plays from another recording, its YouTube Music version: measured, and matched,
-/// as that; a Spotify song Spotify plays is levelled by Spotify's own player instead, see spotify_norm)
-pub fn loud_db(prefs: &Value, t: &Track, lufs: Option<f64>, via_version: bool) -> f32 {
+/// as that)
+pub fn loud_db(prefs: &Value, _t: &Track, lufs: Option<f64>, _via_version: bool) -> f32 {
     let Some(target) = loud_target(prefs) else { return 0.0 };
-    if matches!(t.src, Src::Spotify(_)) && !via_version {
-        return 0.0;
-    }
     (target - lufs.unwrap_or(LOUD_TYPICAL_LUFS)).clamp(-30.0, LOUD_MAX_BOOST) as f32
 }
 
@@ -119,6 +111,8 @@ pub fn loud_source(t: &Track, yt_version: Option<&str>) -> Option<(&'static str,
         Src::Local(_) => Some(("local", t.key.trim_start_matches("local:").to_string())),
         // (a plugin's or an addon's: by its key; its stream found again through the plugin when measured)
         Src::Plugin(..) => Some(("plugin", t.key.clone())),
+        // (one Spotify plays here, through its plugin; one it doesn't plays its YouTube Music version: yt_version)
+        Src::Spotify(uri) => Some(("spotify", uri.clone())),
         _ => None,
     }
 }
@@ -137,11 +131,9 @@ mod tests {
         assert_eq!(loud_db(&json!({}), &sc, None, false), -4.0);
         assert_eq!(loud_db(&json!({ "loudMatch": "loud" }), &sc, Some(-30.0), false), 9.0);
         assert_eq!(loud_db(&json!({ "loudMatch": "off" }), &sc, Some(-8.0), false), 0.0);
-        // Spotify's own: levelled by its player (0 here); its YouTube Music version: matched as that
-        assert_eq!(loud_db(&json!({}), &sp, Some(-8.0), false), 0.0);
-        assert_eq!(loud_db(&json!({}), &sp, Some(-8.0), true), -6.0);
-        assert_eq!(spotify_norm(&json!({ "loudMatch": "quiet" })), (true, -18.0));
-        assert_eq!(spotify_norm(&json!({ "loudMatch": "off" })).0, false);
+        // a Spotify song: measured as any (through its plugin, or as its YouTube Music version)
+        assert_eq!(loud_db(&json!({}), &sp, Some(-8.0), false), -6.0);
+        assert_eq!(loud_source(&sp, None), Some(("spotify", "spotify:track:x".into())));
         assert_eq!(loud_source(&sc, None), Some(("soundcloud", "5".into())));
         assert_eq!(loud_source(&sc, Some("v1")), Some(("youtube", "v1".into())));
         let plug = Track::plugin("demo", &json!({ "id": "t9", "title": "X", "artist": "Y" })).unwrap();

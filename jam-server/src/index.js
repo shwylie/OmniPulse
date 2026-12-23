@@ -87,7 +87,7 @@ ${info ? `<script>setTimeout(function () { location.href = ${JSON.stringify(appL
 }
 
 const fmtLen = (ms) => { const s = Math.round((Number(ms) || 0) / 1000); return s ? Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") : ""; };
-const LINK_NAMES = { soundcloud: "SoundCloud", spotify: "Spotify", youtube: "YouTube Music" };
+const LINK_NAMES = { soundcloud: "SoundCloud", spotify: "Spotify", youtube: "YouTube Music", amazon: "Amazon Music" };
 const httpsLink = (u) => typeof u === "string" && /^https:\/\//.test(u);
 
 // (invite: a collaborator's link, which joins it rather than copies it)
@@ -220,7 +220,7 @@ export default {
     // the installers (betas are on GitHub). Only what's signed with OmniPulse's key is ever run by the app
     if (req.method === "GET" && parts[0] === "updates" && env.UPDATES) {
       const key = parts.slice(1).join("/");
-      const ok = /^(stable|stay-\d+\.\d+)\/latest\.json$/.test(key) || /^download\/\d+\.\d+\.\d+\/OmniPulse_[\w.-]+\.exe$/.test(key);
+      const ok = /^(stable|stay-\d+\.\d+)\/latest\.json$/.test(key) || /^download\/\d+\.\d+\.\d+\/OmniPulse_[\w.-]+\.exe$/.test(key) || /^x\/[0-9a-f]{32}\.omniplugin$/.test(key);
       if (!ok) return json({ error: "not found" }, 404);
       const obj = await env.UPDATES.get(key);
       if (!obj) return json({ error: "not found" }, 404);
@@ -229,7 +229,8 @@ export default {
         "content-type": latest ? "application/json" : "application/octet-stream",
         "content-length": String(obj.size),
         // (the list: checked fresh; an installer: never changes)
-        "cache-control": latest ? "no-cache" : "public, max-age=31536000, immutable",
+        // (a file replaced in place, as these lists and the .omniplugin ones are, is checked fresh too)
+        "cache-control": latest || key.endsWith(".omniplugin") ? "no-cache" : "public, max-age=31536000, immutable",
       } });
     }
 

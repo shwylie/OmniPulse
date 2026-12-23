@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 /// OmniPulse's relay (jam-server/, on Cloudflare), unless one was set by hand before
 pub const RELAY_URL: &str = omnipulse_core::bundled::RELAY_URL;
 
-pub const PLATS: [(&str, &str); 3] = [("soundcloud", "SoundCloud"), ("spotify", "Spotify"), ("youtube", "YouTube Music")];
+pub const PLATS: [(&str, &str); 4] = [("soundcloud", "SoundCloud"), ("spotify", "Spotify"), ("youtube", "YouTube Music"), ("amazon", "Amazon Music")];
 
 pub fn name(plat: &str) -> &'static str {
     PLATS.iter().find(|(k, _)| *k == plat).map_or("The", |(_, n)| n)
@@ -36,6 +36,8 @@ pub fn links(t: &Track) -> Vec<(&'static str, String)> {
     if !out.iter().any(|(p, _)| *p == "youtube") {
         if let Some(id) = crate::versions::saved_id(&t.key) { out.push(("youtube", format!("https://music.youtube.com/watch?v={id}"))); }
     }
+    // (Amazon Music: its search for the song, for anyone listening there)
+    if !t.title.trim().is_empty() { out.push(("amazon", core::requests::amazon_link(&t.title, &t.artist))); }
     out.sort_by_key(|(p, _)| PLATS.iter().position(|(k, _)| k == p));
     out
 }

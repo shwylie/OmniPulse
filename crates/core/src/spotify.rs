@@ -191,22 +191,12 @@ enum Via {
     App,
 }
 
-#[cfg(feature = "desktop")]
 fn playback_signed_in() -> bool {
     crate::spotify_engine::spe_signed_in()
 }
-#[cfg(not(feature = "desktop"))]
-fn playback_signed_in() -> bool {
-    false
-}
 
-#[cfg(feature = "desktop")]
 async fn playback_token() -> Result<String, String> {
     crate::spotify_engine::spe_web_token().await
-}
-#[cfg(not(feature = "desktop"))]
-async fn playback_token() -> Result<String, String> {
-    Err("Not connected to Spotify".into())
 }
 
 /// Signed in with your own developer app (its tokens kept), and not turned down this run

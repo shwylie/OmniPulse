@@ -116,6 +116,10 @@ pub fn set_app_handler(h: AppHandler) {
 }
 
 static RUNNING: Mutex<Option<HashMap<String, Arc<Plugin>>>> = Mutex::new(None);
+/// The plugin giving YouTube Music, while it runs
+static YT_PLUGIN: Mutex<Option<String>> = Mutex::new(None);
+/// The plugin giving Spotify playback, while it runs
+static SP_PLUGIN: Mutex<Option<String>> = Mutex::new(None);
 
 /// The running plugins that can search and play (the platforms they add)
 pub fn players() -> Vec<Arc<Plugin>> {
@@ -123,6 +127,13 @@ pub fn players() -> Vec<Arc<Plugin>> {
     let mut v: Vec<Arc<Plugin>> = r.as_ref().map(|m| m.values().filter(|p| p.can("search") && p.can("resolve")).cloned().collect()).unwrap_or_default();
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
+}
+
+/// A call to the Spotify plugin, if it's running
+pub async fn spotify_call(method: &str, args: Vec<Value>) -> Result<Value, String> {
+    let id = SP_PLUGIN.lock().unwrap().clone().ok_or(core::spotify_engine::MISSING)?;
+    let p = get(&id).ok_or(core::spotify_engine::MISSING)?;
+    p.call(method, args).await
 }
 
 pub fn get(id: &str) -> Option<Arc<Plugin>> {
@@ -134,6 +145,15 @@ pub fn stop(id: &str) {
     // alone left it running, a second chatbot reading and answering chat beside the new one)
     let gone = RUNNING.lock().unwrap().as_mut().and_then(|m| m.remove(id));
     if let Some(p) = gone { let _ = p.jobs.send(Msg::Stop); }
+    let mut yt = YT_PLUGIN.lock().unwrap();
+    if yt.as_deref() == Some(id) { *yt = None; core::youtube::set_backend(None); }
+    let mut sp = SP_PLUGIN.lock().unwrap();
+    if sp.as_deref() == Some(id) {
+        *sp = None;
+        core::spotify_engine::set_backend(None, Value::Null);
+        // (its speaker gone with it: anything Spotify was playing here stops, your own queue back)
+        if crate::spconnect::active() { crate::connect_event_post(json!({ "event": "connect", "state": "stopped" })); }
+    }
 }
 
 impl Plugin {
@@ -224,6 +244,7 @@ var __settings = (s) => { OmniPulse.settings = JSON.parse(s); __settingsFns.forE
 /// Starts an installed plugin with its settings; it's running once it has registered (and its start(),
 /// if it has one, has been called: a chatbot's connections)
 pub fn start(pkg: &core::plugins::Package, settings: &Value, rt: tokio::runtime::Handle) -> Result<Arc<Plugin>, String> {
+    if !pkg.manifest.program.is_empty() { return start_program(pkg, settings); }
     let id = pkg.manifest.id.clone();
     stop(&id);
     let (jobs, inbox) = std::sync::mpsc::channel::<Msg>();
@@ -244,6 +265,124 @@ pub fn start(pkg: &core::plugins::Package, settings: &Value, rt: tokio::runtime:
         let p2 = p.clone();
         rt_spawn_start(p2);
     }
+    Ok(p)
+}
+
+// ---------- a plugin that's a program of its own (core::plugins::Manifest::program) ----------
+// Started with no window, in its own folder, OMNIPULSE_PLUGIN_DATA its folder for what it keeps. It's told
+// its settings first ({"settings": {...}}), then says what it can do ({"ready": true, "methods": [...]}).
+// Each call goes as {"id": n, "method": "search", "args": [...]}, each answer comes back as
+// {"id": n, "ok": ...} or {"id": n, "error": "..."}; {"log": "..."} lines go to the app's log. Settings
+// changed later: {"settings": {...}} again. Its input closed: it should end; stopping it ends it anyway.
+
+fn start_program(pkg: &core::plugins::Package, settings: &Value) -> Result<Arc<Plugin>, String> {
+    use std::io::{BufRead, Write};
+    let id = pkg.manifest.id.clone();
+    stop(&id);
+    let path = core::plugins::program_path(&pkg.manifest).ok_or_else(|| format!("{}'s program is missing: add the plugin again.", pkg.manifest.name))?;
+    let data = core::plugins::data_of(&id)?;
+    // (Spotify's: the sign-in there already is, kept)
+    if pkg.manifest.capabilities.iter().any(|c| c == "spotify") { core::spotify_engine::adopt_sign_in(&data); }
+    if pkg.manifest.capabilities.iter().any(|c| c == "youtube-music") { core::youtube::adopt_tools(&data); }
+    let mut cmd = std::process::Command::new(&path);
+    cmd.current_dir(path.parent().unwrap_or(std::path::Path::new(".")))
+        .env("OMNIPULSE_PLUGIN_DATA", &data)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    let mut child = cmd.spawn().map_err(|e| format!("{}'s program didn't start: {e}", pkg.manifest.name))?;
+    let mut stdin = child.stdin.take().ok_or("its program has no input")?;
+    let stdout = child.stdout.take().ok_or("its program has no output")?;
+    writeln!(stdin, "{}", json!({ "settings": settings })).map_err(|e| e.to_string())?;
+    let _ = stdin.flush();
+    let (jobs, inbox) = std::sync::mpsc::channel::<Msg>();
+    let waiting: Arc<Mutex<HashMap<u32, tokio::sync::oneshot::Sender<Result<Value, String>>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(Vec<String>, Value), String>>();
+    // (its answers, as they come)
+    let (w2, name, pid) = (waiting.clone(), pkg.manifest.name.clone(), id.clone());
+    std::thread::Builder::new().name(format!("plugin {id} out")).spawn(move || {
+        let mut ready = Some(ready_tx);
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["ready"].as_bool() == Some(true) {
+                let methods = v["methods"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(String::from)).collect()).unwrap_or_default();
+                if let Some(r) = ready.take() { let _ = r.send(Ok((methods, v["state"].clone()))); }
+            } else if let Some(t) = v["log"].as_str() {
+                eprintln!("plugin {pid}: {t}");
+            } else if v["event"].as_str() == Some("connect") {
+                // (the Spotify plugin's speaker: what Spotify is doing on it)
+                crate::connect_event_post(v);
+            } else if let Some(n) = v["id"].as_u64() {
+                let Some(reply) = w2.lock().unwrap().remove(&(n as u32)) else { continue };
+                let _ = reply.send(match v.get("error").and_then(|e| e.as_str()) { Some(e) => Err(e.to_string()), None => Ok(v.get("ok").cloned().unwrap_or(Value::Null)) });
+            }
+        }
+        // (ended: what's waiting is told so)
+        if let Some(r) = ready.take() { let _ = r.send(Err(format!("{name}'s program ended as it started"))); }
+        for (_, r) in w2.lock().unwrap().drain() { let _ = r.send(Err(format!("{name} has stopped."))); }
+    }).map_err(|e| e.to_string())?;
+    // (its calls, written as they're asked)
+    let (w3, child) = (waiting.clone(), Arc::new(Mutex::new(child)));
+    let ch2 = child.clone();
+    std::thread::Builder::new().name(format!("plugin {id} in")).spawn(move || {
+        let mut n: u32 = 0;
+        while let Ok(m) = inbox.recv() {
+            match m {
+                Msg::Call(job) => {
+                    n = n.wrapping_add(1);
+                    w3.lock().unwrap().insert(n, job.reply);
+                    let args: Value = serde_json::from_str(&job.args).unwrap_or(Value::Array(Vec::new()));
+                    if writeln!(stdin, "{}", json!({ "id": n, "method": job.method, "args": args })).and_then(|_| stdin.flush()).is_err() {
+                        if let Some(r) = w3.lock().unwrap().remove(&n) { let _ = r.send(Err("its program has stopped".into())); }
+                    }
+                }
+                Msg::Stop => break,
+                _ => {}
+            }
+        }
+        drop(stdin);
+        // (a moment to end by itself, then ended)
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until { if ch2.lock().unwrap().try_wait().ok().flatten().is_some() { return; } std::thread::sleep(Duration::from_millis(50)); }
+        let _ = ch2.lock().unwrap().kill();
+    }).map_err(|e| e.to_string())?;
+    let (methods, state) = match ready_rx.recv_timeout(Duration::from_secs(CALL_SECS)) {
+        Ok(Ok(m)) => m,
+        Ok(Err(e)) => { let _ = child.lock().unwrap().kill(); return Err(e); }
+        Err(_) => { let _ = child.lock().unwrap().kill(); return Err("it took too long to start".into()); }
+    };
+    // (what it plays may come from this PC too: its own little server)
+    let mut hosts = core::plugins::hosts_with(&pkg.manifest, settings);
+    for h in ["127.0.0.1", "localhost"] { if !hosts.iter().any(|x| x == h) { hosts.push(h.into()); } }
+    let p = Arc::new(Plugin { id: id.clone(), name: pkg.manifest.name.clone(), hosts, addon: false, methods, jobs });
+    RUNNING.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.clone(), p.clone());
+    // (one that gives YouTube Music: core's YouTube Music calls go to it)
+    // (one that gives Spotify playback: core's Spotify engine calls go to it)
+    if pkg.manifest.capabilities.iter().any(|c| c == "spotify") {
+        *SP_PLUGIN.lock().unwrap() = Some(id.clone());
+        let id = id.clone();
+        core::spotify_engine::set_backend(Some(Arc::new(move |method: String, args: Value| {
+            let id = id.clone();
+            Box::pin(async move {
+                let p = get(&id).ok_or(core::spotify_engine::MISSING)?;
+                p.call(&method, args.as_array().cloned().unwrap_or_default()).await
+            })
+        })), state);
+    }
+    if pkg.manifest.capabilities.iter().any(|c| c == "youtube-music") {
+        *YT_PLUGIN.lock().unwrap() = Some(id.clone());
+        core::youtube::set_backend(Some(Arc::new(move |method: String, args: Value| {
+            let id = id.clone();
+            Box::pin(async move {
+                let p = get(&id).ok_or(core::youtube::MISSING)?;
+                p.call(&method, args.as_array().cloned().unwrap_or_default()).await
+            })
+        })));
+    }
+    if p.can("start") { rt_spawn_start(p.clone()); }
     Ok(p)
 }
 
@@ -649,6 +788,7 @@ mod tests {
             code: code.into(),
             digest: String::new(),
             bundled: false,
+            program: None,
         }
     }
 
@@ -693,7 +833,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pk = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pk = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let p = start(&pk, &json!({ "kickOn": true, "kickChannel": "xqc" }), rt.handle().clone()).unwrap();
         let until = Instant::now() + Duration::from_secs(20);
         let mut last = Err("not asked".to_string());
@@ -880,7 +1020,7 @@ mod tests {
             .replace("if (await validate(token)) return token;", "return token;");
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c", "commands": "!discord = Join us: https://discord.gg/x" }), rt.handle().clone()).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         let done = || {
@@ -936,7 +1076,7 @@ mod tests {
                 r#"await OmniPulse.app.say("settle " + rewardId + " " + redemptionId + " " + (ok ? "FULFILLED" : "CANCELED"));"#);
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c", "pointsOn": true, "pointsCurrency": "channel", "srRewardTwitch": "R1", "srCost": 500 }), rt.handle().clone()).unwrap();
         let said = |a: &[Value], s: &str| a.iter().any(|x| x["op"] == "say" && x["args"][0] == s);
         let spent = |a: &[Value]| a.iter().rev().find(|x| x["op"] == "saveSettings" && x["args"][0]["spent"].is_object()).map(|x| x["args"][0]["spent"]["viewer"].clone()).unwrap_or(Value::Null);
@@ -1050,7 +1190,7 @@ mod tests {
             .replace("(await validate(S().token))", "true");
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c", "kickToken": "kt", "kickLogin": "me2", "kickUserId": "8", "watched": { "twitch": "chan", "kick": "chan" } }), rt.handle().clone()).unwrap();
         let chat = |a: &[Value], plat: &str, text: &str| a.iter().any(|x| x["op"] == "modChat" && x["args"][0]["platform"] == plat && x["args"][0]["text"] == text);
         let can = |a: &[Value]| a.iter().rev().find(|x| x["op"] == "modState").map(|x| x["args"][0]["can"].clone()).unwrap_or(Value::Null);
@@ -1115,7 +1255,7 @@ mod tests {
             .replace("if (await validate(token)) return token;", "return token;");
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c", "botToken": "b", "botLogin": "mybot" }), rt.handle().clone()).unwrap();
         let until = Instant::now() + Duration::from_secs(8);
         let mut st = Value::Null;
@@ -1143,7 +1283,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let code = std::fs::read_to_string(root.join("main.js")).unwrap();
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({}), rt.handle().clone()).unwrap();
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         for (pw, salt, ch) in [("hunter2", "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=", "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY="), ("", "a", "b"), ("p\u{e4}ss w\u{f6}rd \u{1f3b5}", "salt", "challenge")] {
@@ -1196,7 +1336,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let code = std::fs::read_to_string(root.join("main.js")).unwrap();
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let t = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::TRIGGERS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let actions = json!([
@@ -1256,7 +1396,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| answer(if ask["op"] == "waveLinkPort" { json!({ "port": port }) } else { json!({ "ok": true }) })));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let t = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::TRIGGERS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let actions = json!([
@@ -1295,7 +1435,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let t = crate::flows::defaults(crate::flows::TRIGGERS, "message");
         let mut t = t; t["match"] = json!("regex"); t["text"] = json!("."); t["from"] = json!("kick");
         let mut st = crate::flows::defaults(crate::flows::STEPS, "status"); st["text"] = json!("%user%: %message%");
@@ -1321,7 +1461,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let mut t = crate::flows::defaults(crate::flows::TRIGGERS, "process"); t["name"] = json!("destiny2");
         let mut st = crate::flows::defaults(crate::flows::STEPS, "status"); st["text"] = json!("Started %process%");
         let p = start(&pkg, &json!({ "actions": [{ "name": "Game", "on": true, "trigger": t, "steps": [st] }] }), rt.handle().clone()).unwrap();
@@ -1347,7 +1487,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "gamesIntro": 1, "gamesPinball": true, "gamesTalk": "none", "gamesRules_pinball": "Flip it!" }), rt.handle().clone()).unwrap();
         let last_games = |asked: &Arc<Mutex<Vec<Value>>>| asked.lock().unwrap().iter().rev().find(|a| a["op"] == "suiteWidget").map(|a| a["args"][0].clone()).unwrap_or(Value::Null);
         let said = rt.block_on(p.call("suiteTest", vec![json!("gamespinball")])).unwrap();
@@ -1384,7 +1524,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "gamesIntro": 0, "gamesPlunge": true, "gamesPancake": true, "gamesTalk": "none", "gamesPlungeClog": "evil", "gamesTitle_pancake": "Stack Attack" }), rt.handle().clone()).unwrap();
         let last_games = |asked: &Arc<Mutex<Vec<Value>>>| asked.lock().unwrap().iter().rev().find(|a| a["op"] == "suiteWidget").map(|a| a["args"][0].clone()).unwrap_or(Value::Null);
         rt.block_on(p.call("suiteTest", vec![json!("gamesplunge")])).unwrap();
@@ -1422,7 +1562,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let mut t = crate::flows::defaults(crate::flows::TRIGGERS, "command"); t["command"] = json!("!boom"); t["cooldown"] = json!(0); t["usercooldown"] = json!(0);
         let mut alert = crate::flows::defaults(crate::flows::STEPS, "alert"); alert["user"] = json!("Tester");
         let mut say = crate::flows::defaults(crate::flows::STEPS, "say"); say["text"] = json!("Boom!");
@@ -1453,7 +1593,7 @@ mod tests {
         let code = std::fs::read_to_string(root.join("main.js")).unwrap()
             .replace("if (await validate(token)) return token;", "return token;")
             .replace("events = connectEvents(token);", "");
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "token": "anonymous", "login": "justinfan54321", "userId": "", "twitchClientId": "c" }), rt.handle().clone()).unwrap();
         let until = Instant::now() + Duration::from_secs(15);
         let mut st = Value::Null;
@@ -1477,7 +1617,7 @@ mod tests {
         set_app_handler(Arc::new(move |_p: &str, _ask: Value, answer: Box<dyn FnOnce(Value) + Send>| answer(json!({ "ok": true }))));
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
-        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
         let p = start(&pkg, &json!({ "kickOn": true, "kickChannel": channel }), rt.handle().clone()).unwrap();
         let until = Instant::now() + Duration::from_secs(15);
         let mut st = Value::Null;
@@ -1594,7 +1734,7 @@ mod tests {
             .replace("https://api.twitch.tv/helix/", &format!("http://127.0.0.1:{wp}/helix/"));
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let t = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::TRIGGERS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let actions = json!([
@@ -1737,7 +1877,7 @@ mod tests {
             .replace("wss://astro.streamelements.com", &format!("ws://127.0.0.1:{sep}/"));
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let mut trig = crate::flows::defaults(crate::flows::TRIGGERS, "event");
         trig["event"] = json!("donation");
         let mut show = crate::flows::defaults(crate::flows::STEPS, "overlay");
@@ -1805,7 +1945,7 @@ mod tests {
             .replace("else await helix(\"POST\", \"moderation/bans?broadcaster_id=\" + S().userId + \"&moderator_id=\" + S().userId, { data: { user_id: await twitchUserId(who), duration", "else await OmniPulse.app.say(\"helix bans\") || ({ data: { user_id: 42, duration");
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         let t = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::TRIGGERS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let cmd = |c: &str| t("command", json!({ "command": c, "cooldown": 0, "usercooldown": 0 }));
@@ -2009,7 +2149,7 @@ Connection: close
             .replace("if (await validate(token)) return token;", "return token;");
         let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         m.hosts.push("127.0.0.1".into());
-        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true };
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
         // (the actions as the Actions page keeps them: crate::flows' defaults, with what's changed)
         let t = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::TRIGGERS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
         let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };

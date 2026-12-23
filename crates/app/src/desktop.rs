@@ -1,4 +1,4 @@
-// Windows bits, as in the web app (src-tauri/src/main.rs): the media keys, the tray icon and its menu,
+// Windows bits, as in the old web app: the media keys, the tray icon and its menu,
 // and the buttons on the taskbar thumbnail (shuffle, previous, play/pause, next, like). Each hands
 // an action ("play", "next", "prev", "shuffle", "like", "show", "quit") to the app through poll().
 
@@ -43,7 +43,7 @@ impl Desktop {
                 menu_ids.push((it.id().clone(), action));
                 menu.append(&it).ok()?;
             }
-            let png = image::load_from_memory(include_bytes!("../../../src-tauri/icons/32x32.png")).ok()?.to_rgba8();
+            let png = image::load_from_memory(include_bytes!("../../../icons/32x32.png")).ok()?.to_rgba8();
             let icon = tray_icon::Icon::from_rgba(png.as_raw().clone(), png.width(), png.height()).ok()?;
             TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("OmniPulse").with_icon(icon).build().ok()
         })();
@@ -160,14 +160,14 @@ pub mod taskbar {
 
     // the icons, the same as the web app's (written to the data folder once, for Windows to load)
     const ICONS: [(&str, &[u8]); 8] = [
-        ("SHUFFLE_OFF", include_bytes!("../../../src-tauri/icons/taskbar/SHUFFLE_OFF.ico")),
-        ("SHUFFLE_ON", include_bytes!("../../../src-tauri/icons/taskbar/SHUFFLE_ON.ico")),
-        ("PREV_THUMB", include_bytes!("../../../src-tauri/icons/taskbar/PREV_THUMB.ico")),
-        ("PLAY_THUMB", include_bytes!("../../../src-tauri/icons/taskbar/PLAY_THUMB.ico")),
-        ("PAUSE_THUMB", include_bytes!("../../../src-tauri/icons/taskbar/PAUSE_THUMB.ico")),
-        ("NEXT_THUMB", include_bytes!("../../../src-tauri/icons/taskbar/NEXT_THUMB.ico")),
-        ("LIKE_OFF", include_bytes!("../../../src-tauri/icons/taskbar/LIKE_OFF.ico")),
-        ("LIKE_ON", include_bytes!("../../../src-tauri/icons/taskbar/LIKE_ON.ico")),
+        ("SHUFFLE_OFF", include_bytes!("../../../icons/taskbar/SHUFFLE_OFF.ico")),
+        ("SHUFFLE_ON", include_bytes!("../../../icons/taskbar/SHUFFLE_ON.ico")),
+        ("PREV_THUMB", include_bytes!("../../../icons/taskbar/PREV_THUMB.ico")),
+        ("PLAY_THUMB", include_bytes!("../../../icons/taskbar/PLAY_THUMB.ico")),
+        ("PAUSE_THUMB", include_bytes!("../../../icons/taskbar/PAUSE_THUMB.ico")),
+        ("NEXT_THUMB", include_bytes!("../../../icons/taskbar/NEXT_THUMB.ico")),
+        ("LIKE_OFF", include_bytes!("../../../icons/taskbar/LIKE_OFF.ico")),
+        ("LIKE_ON", include_bytes!("../../../icons/taskbar/LIKE_ON.ico")),
     ];
 
     struct Ctx {

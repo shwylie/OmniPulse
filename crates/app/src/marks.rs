@@ -29,7 +29,7 @@ pub async fn set_like(t: &Track, on: bool) -> Result<(), String> {
         Src::Spotify(uri) => {
             // (through Spotify's own library service when signed in that way; else the Web API)
             let done = omnipulse_core::spotify_engine::spe_signed_in()
-                && omnipulse_core::spotify_library::spe_set_liked(uri.clone(), on).await
+                && omnipulse_core::spotify_engine::spe_set_liked(uri.clone(), on).await
                     .map_err(|e| omnipulse_core::diag::note(&format!("like: Spotify's library failed: {e}: the Web API instead"))).is_ok();
             if !done {
                 let q = format!("/me/library?uris={}", crate::sources::urlencode(uri));

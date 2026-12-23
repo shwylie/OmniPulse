@@ -4,7 +4,7 @@ fn main() {
     #[cfg(windows)]
     {
         let mut res = tauri_winres::WindowsResource::new();
-        res.set_icon("../../src-tauri/icons/icon.ico");
+        res.set_icon("../../icons/icon.ico");
         res.set("FileDescription", "OmniPulse Offset");
         res.set("ProductName", "OmniPulse Offset");
         res.set("InternalName", "omnipulse-offset");

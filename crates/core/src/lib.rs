@@ -1,4 +1,4 @@
-// The backend shared by the Tauri app (src-tauri) and the native app (crates/app): accounts,
+// The backend of the native app (crates/app): accounts,
 // SoundCloud / Spotify / Last.fm / Discord / lyrics, local music, and the local servers.
 // Nothing here knows about a window; the apps pass in callbacks where the page used to be called.
 
@@ -57,16 +57,7 @@ pub mod remote;
 pub mod requests;
 pub mod soundcloud;
 pub mod spotify;
-#[cfg(feature = "desktop")]
 pub mod spotify_engine;
-#[cfg(feature = "spotify")]
-pub mod spotify_library;
-#[cfg(all(feature = "spotify", not(feature = "desktop")))]
-pub mod spotify_session;
-#[cfg(feature = "desktop")]
-pub mod pot;
-#[cfg(feature = "desktop")]
-pub mod tools;
 #[cfg(feature = "desktop")]
 pub mod widget;
 pub mod youtube;

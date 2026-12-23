@@ -23,7 +23,7 @@ static AS: Mutex<Option<HashMap<String, Option<Track>>>> = Mutex::new(None);
 
 /// Every source that can play, in your order: (id, name)
 pub fn sources(prefs: &Value) -> Vec<(String, String)> {
-    let mut all: Vec<(String, String)> = BUILT_IN.iter().map(|(id, n)| (id.to_string(), n.to_string())).collect();
+    let mut all: Vec<(String, String)> = BUILT_IN.iter().filter(|(id, _)| *id != "youtube" || omnipulse_core::youtube::available()).map(|(id, n)| (id.to_string(), n.to_string())).collect();
     for p in crate::plugrun::players() {
         all.push((format!("plug:{}", p.id), p.name.clone()));
     }
@@ -119,7 +119,33 @@ pub fn best(t: &Track, found: Vec<Track>) -> Option<Track> {
     // (or a remix titled exactly as the song is, whoever's credited: the remixer's name in the title is the
     // identification, when its length agrees)
     let titled = |c: &Track| { let y = as_yt(c); versions::same_titled_version(t, &y) && versions::same_version(t, &y) && versions::length_ok(t, &y) };
-    ranked.into_iter().find(|(s, c)| (*s >= GOOD && versions::artist_hit(t, &as_yt(c)) && versions::same_version(t, &as_yt(c))) || titled(c)).map(|(_, c)| c)
+    // (its length agrees too: "Joris Voorn x Tom Walker - Burn" (3:05) isn't Tom Walker's "Burn" (2:23))
+    ranked.into_iter().find(|(s, c)| (*s >= GOOD && versions::artist_hit(t, &as_yt(c)) && versions::same_version(t, &as_yt(c)) && versions::length_ok(t, &as_yt(c))) || titled(c)).map(|(_, c)| c)
+}
+
+/// The names credited on a song, one by one ("Joris Voorn x Tom Walker", "A feat. B", "A, B & C")
+fn names(artist: &str) -> Vec<String> {
+    let mut a = format!(" {} ", artist.to_lowercase());
+    for sep in [" x ", " feat. ", " feat ", " ft. ", " ft ", " featuring ", " vs. ", " vs ", " with ", " and ", ",", "&", "+", ";", "/"] { a = a.replace(sep, "|"); }
+    a.split('|').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+/// What plays for a song is that record: by the same artists (nobody new credited), the same version, and
+/// as long, give or take. One that isn't is shown as what it is
+pub fn same_record(t: &Track, c: &Track) -> bool {
+    let y = as_yt(c);
+    let theirs = names(&t.artist);
+    let nobody_new = names(&c.artist).iter().all(|n| theirs.iter().any(|m| versions::name_fits(n, m) || versions::name_fits(m, n)));
+    nobody_new && versions::same_version(t, &y) && (t.go_plus || versions::length_ok(t, &y))
+}
+
+/// The song as it's shown: itself, or, when another record plays for it, that record's title and artist
+/// (the song's own key, so its likes and marks stay its own)
+pub fn shown(t: &Track) -> Track {
+    match played_as(&t.key) {
+        Some(c) if !same_record(t, &c) => Track { title: c.title.clone(), artist: c.artist.clone(), album: c.album.clone(), uploader: c.uploader.clone(), ..t.clone() },
+        _ => t.clone(),
+    }
 }
 
 /// Where You Liked It (prefs.playFromOwn, on unless switched off): a song plays from its own source when
@@ -325,9 +351,11 @@ mod tests {
         let all = vec![("local".to_string(), "Your Files".to_string()), ("soundcloud".into(), "SoundCloud".into()), ("youtube".into(), "YouTube Music".into())];
         assert_eq!(order(&json!({}), &all), vec!["local", "soundcloud", "youtube"]);
         assert_eq!(order(&json!({ "playFrom": ["youtube", "plug:gone", "local"] }), &all), vec!["youtube", "local", "soundcloud"]);
-        let p = json!({ "playFrom": ["local", "soundcloud", "youtube"] });
-        assert_eq!(moved_up(&p, "youtube"), vec!["local", "youtube", "soundcloud", "audius"]);
-        assert_eq!(moved_up(&p, "local"), vec!["local", "soundcloud", "youtube", "audius"]);
+        // (YouTube Music only while it's set up: these tests run without it)
+        let p = json!({ "playFrom": ["local", "audius", "soundcloud"] });
+        assert_eq!(moved_up(&p, "soundcloud"), vec!["local", "soundcloud", "audius"]);
+        assert_eq!(moved_up(&p, "local"), vec!["local", "audius", "soundcloud"]);
+        assert!(sources(&json!({})).iter().all(|(id, _)| id != "youtube"));
         // (switched off: still listed, and saved as off from the page's switches)
         let p = json!({ "playFromOff": ["soundcloud"] });
         assert_eq!(off(&p), vec!["soundcloud"]);
@@ -336,9 +364,9 @@ mod tests {
         assert_eq!(list_values(&p).get("playFromOwn"), Some(&json!(true)));
         assert!(own_first(&p) && !own_first(&json!({ "playFromOwn": false })));
         let mut vals = list_values(&p);
-        vals.insert("on:youtube".into(), json!(false));
+        vals.insert("on:audius".into(), json!(false));
         vals.insert("on:soundcloud".into(), json!(true));
-        assert_eq!(list_save(&p, &vals), json!(["youtube"]));
+        assert_eq!(list_save(&p, &vals), json!(["audius"]));
         // (a source off: its own songs looked for in the others, with Where You Liked It on too)
         let yt = Track { key: "yt:1".into(), src: Src::YouTube("1".into()), title: "Strobe".into(), artist: "deadmau5".into(), ms: 636_000, ..Default::default() };
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -353,6 +381,20 @@ mod tests {
     }
 
     /// A re-upload as a stand-in: only one as long as the song ("Body Talks", 177 s: a 164 s "Car Music Mix" isn't it)
+    #[test]
+    fn another_record_with_the_same_title_isnt_the_song() {
+        let burn = Track { key: "sp:7x".into(), src: Src::Spotify("spotify:track:7x".into()), title: "Burn".into(), artist: "Tom Walker".into(), ms: 143_407, ..Default::default() };
+        let joris = Track::soundcloud(&json!({ "id": 2031737780u64, "title": "Joris Voorn x Tom Walker - Burn", "user": { "username": "Joris Voorn" }, "duration": 184_638 })).unwrap();
+        assert!(best(&burn, vec![joris.clone()]).is_none());
+        assert!(!same_record(&burn, &joris));
+        let own = Track::soundcloud(&json!({ "id": 5, "title": "Tom Walker - Burn", "user": { "username": "Tom Walker" }, "duration": 143_000 })).unwrap();
+        assert!(same_record(&burn, &own));
+        // (a song with a featured artist: the same names, however they're joined)
+        let a = Track { key: "sp:1".into(), title: "Wild Ones".into(), artist: "Flo Rida, Sia".into(), ms: 232_000, ..Default::default() };
+        let b = Track { key: "2".into(), title: "Wild Ones".into(), artist: "Flo Rida feat. Sia".into(), ms: 233_000, ..Default::default() };
+        assert!(same_record(&a, &b));
+    }
+
     #[test]
     fn a_stand_in_is_as_long_as_the_song() {
         let t = Track { key: "mb:1".into(), title: "Body Talks".into(), artist: "The Struts feat. Kesha".into(), ms: 177_000, ..Default::default() };

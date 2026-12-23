@@ -7,6 +7,11 @@
 // Those requests are made here, and every one (and every redirect) is checked against that list again.
 // Audio from a plugin plays through the local server (/plug), under the same rule.
 //
+// A plugin may instead be a program of its own ("program": "name.exe" in its manifest, the file in its
+// package): it runs on this PC as any program does, so adding one warns you so first. OmniPulse starts it
+// and asks it what a script would be asked (search, resolve...) as lines of JSON on its input, its answers
+// on its output (crates/app/src/plugrun.rs). What it plays may come from this PC (127.0.0.1) too.
+//
 // manifest.json:
 //   { "id": "internet-archive", "name": "Internet Archive", "version": "1.0.0", "author": "...",
 //     "description": "...", "main": "main.js", "hosts": ["archive.org", "*.archive.org"],
@@ -58,6 +63,9 @@ pub struct Manifest {
     /// what it plays may come from any https site the addon points to
     #[serde(default)]
     pub addon: String,
+    /// a program of its own, in its folder ("name.exe"): it runs instead of a script
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub program: String,
 }
 
 fn default_main() -> String {
@@ -72,25 +80,35 @@ pub struct Package {
     pub digest: String,
     /// came with OmniPulse (installed from its own folder, kept up to date with it)
     pub bundled: bool,
+    /// its program, as read (Manifest::program), to be installed beside it
+    #[serde(skip)]
+    pub program: Option<std::sync::Arc<Vec<u8>>>,
 }
 
 fn digest_of(manifest_text: &str, code: &str) -> String {
+    digest_with(manifest_text, code, None)
+}
+
+fn digest_with(manifest_text: &str, code: &str, program: Option<&[u8]>) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
+    if let Some(b) = program { h.update(Sha256::digest(b)); }
     h.update(manifest_text.as_bytes());
     h.update([0u8]);
     h.update(code.as_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The largest .omniplugin package taken
+/// The largest .omniplugin package taken (one with a program of its own may be bigger)
 const MAX_PACKAGE: u64 = 4 * 1024 * 1024;
+const MAX_PROGRAM_PACKAGE: u64 = 200 * 1024 * 1024;
 
 /// An .omniplugin file: a zip with manifest.json and its script, at the top or in one folder
-fn read_package(path: &Path) -> Result<(String, String), String> {
+fn read_package(path: &Path) -> Result<(String, String, Option<Vec<u8>>), String> {
     use std::io::Read;
     let f = std::fs::File::open(path).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-    if f.metadata().map(|m| m.len()).unwrap_or(0) > MAX_PACKAGE {
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if size > MAX_PROGRAM_PACKAGE {
         return Err("That plugin file is too big.".into());
     }
     let mut zip = zip::ZipArchive::new(f).map_err(|_| "That isn't an OmniPulse plugin file (it should be a .omniplugin package).".to_string())?;
@@ -117,8 +135,17 @@ fn read_package(path: &Path) -> Result<(String, String), String> {
     let manifest_text = read(&man, 256 * 1024)?;
     let m: Manifest = serde_json::from_str(&manifest_text).map_err(|e| format!("That plugin's manifest.json isn't valid: {e}"))?;
     check_manifest(&m)?;
-    let code = read(&format!("{dir}{}", m.main), MAX_SCRIPT)?;
-    Ok((manifest_text, code))
+    if m.program.is_empty() {
+        if size > MAX_PACKAGE { return Err("That plugin file is too big.".into()); }
+        let code = read(&format!("{dir}{}", m.main), MAX_SCRIPT)?;
+        return Ok((manifest_text, code, None));
+    }
+    // (a program of its own: that, and a script only if it has one too)
+    let code = read(&format!("{dir}{}", m.main), MAX_SCRIPT).unwrap_or_default();
+    let mut e = zip.by_name(&format!("{dir}{}", m.program)).map_err(|_| format!("There's no {} in that plugin file.", m.program))?;
+    let mut bytes = Vec::new();
+    e.by_ref().take(MAX_PROGRAM_PACKAGE).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok((manifest_text, code, Some(bytes)))
 }
 
 fn plugins_dir() -> Result<PathBuf, String> {
@@ -139,6 +166,9 @@ pub fn check_manifest(m: &Manifest) -> Result<(), String> {
     }
     if m.main.contains(['/', '\\']) || m.main.contains("..") || !m.main.ends_with(".js") {
         return Err("The plugin's script must be a .js file next to its manifest.".into());
+    }
+    if !m.program.is_empty() && (m.program.contains(['/', '\\', ':']) || m.program.contains("..") || !m.program.to_ascii_lowercase().ends_with(".exe") || m.program.len() > 64) {
+        return Err("The plugin's program must be an .exe next to its manifest.".into());
     }
     for h in &m.hosts {
         let bare = h.strip_prefix("*.").unwrap_or(h);
@@ -218,7 +248,18 @@ async fn get_text(url: &str, limit: usize) -> Result<String, String> {
 /// script beside it). Folders aren't taken: adding a plugin is meant to be one deliberate pick.
 pub async fn inspect(source: &str) -> Result<Package, String> {
     let source = source.trim().trim_matches('"');
-    let (manifest_text, code) = if source.starts_with("https://") || source.starts_with("http://") {
+    // (a package's own address: fetched whole, then read as a file is)
+    let lower = source.to_ascii_lowercase();
+    if (lower.starts_with("https://") || lower.starts_with("http://")) && (lower.split('?').next().unwrap_or("").ends_with(".omniplugin")) {
+        let bytes = get_bytes(source, MAX_PROGRAM_PACKAGE).await?;
+        let tmp = std::env::temp_dir().join(format!("omnipulse-plugin-{}.omniplugin", crate::now_secs()));
+        std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+        let r = read_package(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        let (manifest_text, code, program) = r?;
+        return Ok(package_of(&manifest_text, code, program));
+    }
+    let (manifest_text, code, program) = if source.starts_with("https://") || source.starts_with("http://") {
         let manifest_text = get_text(source, 256 * 1024).await?;
         if let Some(pkg) = addon_package(source, &manifest_text)? {
             return Ok(pkg);
@@ -227,7 +268,13 @@ pub async fn inspect(source: &str) -> Result<Package, String> {
         check_manifest(&m)?;
         let base = reqwest::Url::parse(source).map_err(|e| e.to_string())?;
         let script = base.join(&m.main).map_err(|e| e.to_string())?;
-        (manifest_text, get_text(script.as_str(), MAX_SCRIPT).await?)
+        if !m.program.is_empty() {
+            let prog = base.join(&m.program).map_err(|e| e.to_string())?;
+            let code = get_text(script.as_str(), MAX_SCRIPT).await.unwrap_or_default();
+            (manifest_text, code, Some(get_bytes(prog.as_str(), MAX_PROGRAM_PACKAGE).await?))
+        } else {
+            (manifest_text, get_text(script.as_str(), MAX_SCRIPT).await?, None)
+        }
     } else {
         let p = Path::new(source);
         if p.is_dir() {
@@ -241,18 +288,38 @@ pub async fn inspect(source: &str) -> Result<Package, String> {
             let m: Manifest = serde_json::from_str(&manifest_text).map_err(|e| format!("That manifest.json isn't valid: {e}"))?;
             check_manifest(&m)?;
             let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
-            let code = std::fs::read_to_string(dir.join(&m.main)).map_err(|_| format!("No {} next to the manifest", m.main))?;
-            if code.len() > MAX_SCRIPT {
-                return Err("The plugin's script is too big.".into());
+            if !m.program.is_empty() {
+                let bytes = std::fs::read(dir.join(&m.program)).map_err(|_| format!("No {} next to the manifest", m.program))?;
+                (manifest_text, std::fs::read_to_string(dir.join(&m.main)).unwrap_or_default(), Some(bytes))
+            } else {
+                let code = std::fs::read_to_string(dir.join(&m.main)).map_err(|_| format!("No {} next to the manifest", m.main))?;
+                if code.len() > MAX_SCRIPT {
+                    return Err("The plugin's script is too big.".into());
+                }
+                (manifest_text, code, None)
             }
-            (manifest_text, code)
         } else {
             return Err("That isn't a plugin file: pick an .omniplugin package or a plugin's manifest.json.".into());
         }
     };
-    let manifest: Manifest = serde_json::from_str(&manifest_text).map_err(|e| e.to_string())?;
-    let digest = digest_of(&manifest_text, &code);
-    Ok(Package { manifest, code, digest, bundled: false })
+    let _ = serde_json::from_str::<Manifest>(&manifest_text).map_err(|e| e.to_string())?;
+    Ok(package_of(&manifest_text, code, program))
+}
+
+fn package_of(manifest_text: &str, code: String, program: Option<Vec<u8>>) -> Package {
+    let manifest: Manifest = serde_json::from_str(manifest_text).unwrap_or_default();
+    let digest = digest_with(manifest_text, &code, program.as_deref());
+    Package { manifest, code, digest, bundled: false, program: program.map(std::sync::Arc::new) }
+}
+
+async fn get_bytes(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    let res = reqwest::Client::builder().timeout(Duration::from_secs(300)).build().map_err(|e| e.to_string())?
+        .get(url).send().await.map_err(|e| format!("Couldn't reach {url}: {e}"))?;
+    if !res.status().is_success() { return Err(format!("{url} answered {}", res.status())); }
+    if res.content_length().unwrap_or(0) > limit { return Err("That plugin file is too big.".into()); }
+    let b = res.bytes().await.map_err(|e| e.to_string())?;
+    if b.len() as u64 > limit { return Err("That plugin file is too big.".into()); }
+    Ok(b.to_vec())
 }
 
 /// OmniPulse's own script for an addon, with the addon's address in it
@@ -301,7 +368,7 @@ pub fn addon_package(source: &str, manifest_text: &str) -> Result<Option<Package
     let code = ADDON_JS.replace("__BASE__", &serde_json::to_string(&base).unwrap_or_default());
     let pretty = serde_json::to_string_pretty(&m).unwrap_or_default();
     let digest = digest_of(&pretty, &code);
-    Ok(Some(Package { manifest: m, code, digest, bundled: false }))
+    Ok(Some(Package { manifest: m, code, digest, bundled: false, program: None }))
 }
 
 /// An addon's site, to show for it: the host of its address (never the address itself, which may carry a key)
@@ -320,7 +387,50 @@ pub async fn install(source: &str, digest: &str) -> Result<Manifest, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&pkg.manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("main.js"), &pkg.code).map_err(|e| e.to_string())?;
+    if let Some(b) = &pkg.program { write_program(&dir, &pkg.manifest.program, b)?; }
     Ok(pkg.manifest)
+}
+
+/// Installs a plugin the update list offers (see the app's offers.rs), with no review: only a file whose SHA-256
+/// is the one the list gives
+pub async fn install_offered(url: &str, sha256: &str) -> Result<Manifest, String> {
+    use sha2::{Digest, Sha256};
+    if !url.starts_with(&format!("{}/updates/", crate::bundled::RELAY_URL)) { return Err("not OmniPulse's own address".into()); }
+    let bytes = get_bytes(url, MAX_PROGRAM_PACKAGE).await?;
+    let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if !got.eq_ignore_ascii_case(sha256.trim()) { return Err("the file isn't the one offered".into()); }
+    let tmp = std::env::temp_dir().join(format!("omnipulse-offered-{}-{}.omniplugin", std::process::id(), crate::now_secs()));
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    let src = tmp.to_string_lossy().to_string();
+    let r = match inspect(&src).await { Ok(pkg) => install(&src, &pkg.digest).await, Err(e) => Err(e) };
+    let _ = std::fs::remove_file(&tmp);
+    r
+}
+
+/// A plugin's program put in its folder (one running is stopped first by the app: Windows keeps a running
+/// .exe locked; if it still is, it goes in beside it and takes its place at the next start)
+fn write_program(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = dir.join(name);
+    if std::fs::write(&path, bytes).is_ok() { return Ok(()); }
+    let next = dir.join(format!("{name}.next"));
+    std::fs::write(&next, bytes).map_err(|e| format!("Couldn't save its program: {e}"))
+}
+
+/// Where an installed plugin's program is, if it has one (one waiting from an update put in place first)
+pub fn program_path(m: &Manifest) -> Option<PathBuf> {
+    if m.program.is_empty() { return None; }
+    let dir = plugins_dir().ok()?.join(&m.id);
+    let path = dir.join(&m.program);
+    let next = dir.join(format!("{}.next", m.program));
+    if next.exists() && std::fs::rename(&next, &path).is_err() { let _ = std::fs::copy(&next, &path).map(|_| std::fs::remove_file(&next)); }
+    path.exists().then_some(path)
+}
+
+/// A plugin's own folder for what it keeps (its sign-ins, caches): <plugins>/<id>/data
+pub fn data_of(id: &str) -> Result<PathBuf, String> {
+    let d = plugins_dir()?.join(id).join("data");
+    std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
 }
 
 /// Every installed plugin, with its script
@@ -332,9 +442,9 @@ pub fn list() -> Vec<Package> {
         .filter_map(|e| {
             let m: Manifest = serde_json::from_str(&std::fs::read_to_string(e.path().join("manifest.json")).ok()?).ok()?;
             check_manifest(&m).ok()?;
-            let code = std::fs::read_to_string(e.path().join("main.js")).ok()?;
+            let code = match std::fs::read_to_string(e.path().join("main.js")) { Ok(c) => c, Err(_) if !m.program.is_empty() => String::new(), Err(_) => return None };
             let bundled = e.path().join(BUNDLED_MARK).exists();
-            Some(Package { manifest: m, code, digest: String::new(), bundled })
+            Some(Package { manifest: m, code, digest: String::new(), bundled, program: None })
         })
         .collect();
     out.sort_by_key(|p| p.manifest.name.to_lowercase());
@@ -505,6 +615,19 @@ pub fn sign_ins() -> Result<Value, String> {
             "ms": t["duration"].as_u64().unwrap_or(0), "art": t["artwork_url"].as_str().unwrap_or("") }))
     }).collect();
     Ok(json!({ "files": files, "spotifyLikes": spotify }))
+}
+
+#[cfg(test)]
+mod packed_program {
+    /// OMNIPULSE_TEST_PACKAGE=<a packed .omniplugin> cargo test -p omnipulse-core reads_a_packed_program -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn reads_a_packed_program() {
+        let path = std::env::var("OMNIPULSE_TEST_PACKAGE").expect("OMNIPULSE_TEST_PACKAGE");
+        let pkg = super::inspect(&path).await.expect("it reads");
+        println!("{} {} program {} bytes", pkg.manifest.id, pkg.manifest.version, pkg.program.as_ref().map_or(0, |b| b.len()));
+        assert!(pkg.program.is_some_and(|b| b.len() > 1_000_000));
+    }
 }
 
 #[cfg(test)]

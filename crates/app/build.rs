@@ -4,7 +4,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let v = env!("CARGO_PKG_VERSION");
         let n: Vec<u16> = v.split('.').map(|x| x.parse().unwrap_or(0)).chain(std::iter::repeat(0)).take(4).collect();
-        let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/icons/icon.ico").canonicalize().expect("the icon");
+        let icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../icons/icon.ico").canonicalize().expect("the icon");
         let icon = icon.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
         // (and its manifest: the Segment Heap, so memory the app frees goes back to Windows sooner)
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("omnipulse.manifest").canonicalize().expect("the manifest");

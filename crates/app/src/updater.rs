@@ -14,7 +14,7 @@ pub const LATEST: &str = "https://github.com/shwylie/omnipulse-native-releases/r
 fn stable_latest() -> String {
     format!("{}/updates/stable/latest.json", omnipulse_core::bundled::RELAY_URL)
 }
-/// OmniPulse's updater key (src-tauri/tauri.conf.json's plugins.updater.pubkey: a minisign public key, base64)
+/// OmniPulse's updater key (a minisign public key, base64; scripts/release-native.mjs signs with its private half)
 const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFQ0Y4MEMxMDNFNDhCRTYKUldUbWkrUUR3WURQem1TTE93NnBweCtpemIxdjRVWE5HMDVLQUc1QTZZV1E4TGoydG5OdWI2Z0QK";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -76,6 +76,12 @@ async fn latest_from(url: &str) -> Result<Release, String> {
     let v: Value = reqwest::Client::new().get(url).header("User-Agent", format!("OmniPulse/{VERSION}")).timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?
         .error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
     release_of(&v).ok_or_else(|| "the release info isn't readable".to_string())
+}
+
+/// The stable list as it is (for its "plugins": offers.rs)
+pub async fn stable_list() -> Result<Value, String> {
+    reqwest::Client::new().get(stable_latest()).header("User-Agent", format!("OmniPulse/{VERSION}")).timeout(std::time::Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?
+        .error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())
 }
 
 /// This version's release notes, as the stable channel (or this line's stay channel) has them (none if it's moved on since, or isn't there)

@@ -8,8 +8,7 @@
 // Local files are read from disk. SoundCloud tracks are downloaded: progressive MP3, or HLS
 // (MPEG-TS, fragmented MP4 or packed audio segments). Tracks longer than LONG_MS (sets, podcasts)
 // are only measured over their first MEASURE_MS, which is a good guide to the whole and saves
-// downloading hours of audio. Spotify needs none of this: librespot applies Spotify's own
-// whole-track values (see spotify_engine::spe_set_normalisation).
+// downloading hours of audio. Spotify's songs (through its plugin) are measured the same way.
 
 use crate::{data_dir, local, soundcloud};
 use futures::stream::{self, StreamExt, TryStreamExt};
@@ -215,6 +214,7 @@ pub async fn mono_start(kind: &str, id: &str, max_secs: f64) -> Result<(Vec<f32>
         }
         "youtube" => fetch_audio(&crate::youtube::stream_url(id, false).await?, None).await?,
         "plugin" => fetch_audio(&plugin_url(id).await?, None).await?,
+        "spotify" => fetch_audio(&crate::spotify_engine::spe_stream_url(id).await?, None).await?,
         "soundcloud" => {
             let info = soundcloud::stream_url(id.to_string()).await?;
             let mut got = None;
@@ -253,6 +253,21 @@ pub async fn analyse_plugin(key: &str) -> Result<Analysis, String> {
     }
     let url = plugin_url(key).await?;
     let f = fetch_audio(&url, None).await?;
+    let a = tokio::task::spawn_blocking(move || measure(Box::new(Cursor::new(f.bytes)), f.ext, f.duration_ms))
+        .await
+        .map_err(|e| e.to_string())??;
+    remember(ck, &a);
+    Ok(a)
+}
+
+/// A Spotify song, through Spotify's plugin (Premium): its file as the plugin serves it on this PC
+pub async fn analyse_spotify(uri: &str) -> Result<Analysis, String> {
+    if !uri.starts_with("spotify:track:") { return Err("Bad track id".into()); }
+    let ck = format!("{VERSION}:sp:{uri}");
+    if let Some(a) = cached(&ck) {
+        return Ok(a);
+    }
+    let f = fetch_audio(&crate::spotify_engine::spe_stream_url(uri).await?, None).await?;
     let a = tokio::task::spawn_blocking(move || measure(Box::new(Cursor::new(f.bytes)), f.ext, f.duration_ms))
         .await
         .map_err(|e| e.to_string())??;
@@ -639,7 +654,8 @@ pub async fn analyse(source: &str, id: &str) -> Result<Value, String> {
         }
         "youtube" => analyse_youtube(id).await?,
         "plugin" => analyse_plugin(id).await?,
-        _ => return Err("only local files, SoundCloud, YouTube and plugins' tracks are measured".into()),
+        "spotify" => analyse_spotify(id).await?,
+        _ => return Err("only local files, SoundCloud, YouTube, Spotify and plugins' tracks are measured".into()),
     };
     serde_json::to_value(a).map_err(|e| e.to_string())
 }

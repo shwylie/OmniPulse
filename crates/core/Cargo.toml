@@ -1,6 +1,6 @@
 [package]
 name = "omnipulse-core"
-version = "0.6.8"
+version = "0.7.0"
 license = "GPL-3.0-or-later"
 edition = "2021"
 description = "OmniPulse's backend: accounts, streaming services, local music and the local servers"
@@ -10,11 +10,9 @@ description = "OmniPulse's backend: accounts, streaming services, local music an
 # is rustls, so nothing needs OpenSSL for Android.
 [features]
 default = ["desktop"]
-desktop = ["reqwest/default-tls", "dep:tiny_http", "dep:opener", "spotify", "librespot-core/native-tls", "dep:librespot-playback", "librespot-playback/native-tls", "dep:librespot-oauth", "librespot-oauth/native-tls",
+desktop = ["reqwest/default-tls", "dep:tiny_http", "dep:opener",
   "dep:symphonia", "dep:ebur128", "dep:zip", "dep:mdns-sd", "dep:native-tls", "dep:omnipulse-pcmout", "dep:lofty", "model"]
-mobile = ["reqwest/rustls-tls", "dep:ebur128", "model", "spotify", "librespot-core/rustls-tls-webpki-roots", "dep:zip"]
-# Spotify's library through librespot's session (likes, playlists, songs): the desktop's and the phone's
-spotify = ["dep:librespot-core", "dep:librespot-metadata", "dep:librespot-protocol", "dep:protobuf"]
+mobile = ["reqwest/rustls-tls", "dep:ebur128", "model", "dep:zip"]
 # Beat This! (the beat and downbeat model, pure Rust through rten): on the desktop and the phone alike
 model = ["dep:beat-this", "dep:rten", "dep:rten-tensor", "dep:anyhow"]
 
@@ -34,13 +32,7 @@ tokio = { version = "1", features = ["time", "process", "rt", "sync", "net", "io
 lofty = { version = "0.22", optional = true }
 tiny_http = { version = "0.12", optional = true }
 opener = { version = "0.7", optional = true }
-librespot-core = { version = "0.8", default-features = false, optional = true }
-librespot-playback = { version = "0.8", default-features = false, optional = true }
-librespot-oauth = { version = "0.8", default-features = false, optional = true }
-librespot-metadata = { version = "0.8", default-features = false, optional = true }
 # (your playlist list from Spotify's own service: its message read as it comes)
-librespot-protocol = { version = "0.8", optional = true }
-protobuf = { version = "3.7", optional = true }
 futures = "0.3"
 unicode-normalization = "0.1"
 # BPM, beats and key (rhythm.rs)

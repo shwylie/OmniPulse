@@ -1006,12 +1006,19 @@ fn plugin_fields(_prefs: &Value) -> Vec<Value> {
             let m = &pkg.manifest;
             let have = omnipulse_core::plugins::list().into_iter().find(|x| x.manifest.id == m.id);
             let (can, cannot, warn) = plug_access(m);
-            let kb = (pkg.code.len() / 1024).max(1);
+            let prog = pkg.program.as_ref().map(|b| b.len()).unwrap_or(0);
+            let kb = ((pkg.code.len() + prog) / 1024).max(1);
             let about: Vec<String> = [(!m.version.is_empty()).then(|| format!("Version {}", m.version)), (!m.author.is_empty()).then(|| format!("by {}", m.author)), Some(format!("{kb} KB"))].into_iter().flatten().collect();
             f.push(note(&format!("Add {}?\n{}{}", m.name, about.join(" \u{b7} "), if m.description.is_empty() { String::new() } else { format!("\n{}", m.description) })));
             f.push(note(&format!("It will be able to:\n{}", can.iter().map(|c| format!("\u{2022} {c}")).collect::<Vec<_>>().join("\n"))));
             f.push(note(&format!("It won't be able to:\n{}", cannot.iter().map(|c| format!("\u{2022} {c}")).collect::<Vec<_>>().join("\n"))));
             for w in warn { f.push(note(&format!("\u{26a0} {w}"))); }
+            // (a program of its own: not walled off, so said plainly)
+            if !m.program.is_empty() {
+                f.push(note(&format!("\u{26a0} This plugin is a program ({}). It runs on your PC like any program you install, outside OmniPulse's walls: it could reach your files and any site. Only add it if you trust where it came from.", m.program)));
+                f.push(button("plugInstall", "", if omnipulse_core::plugins::list().iter().any(|x| x.manifest.id == m.id) { "Update Plugin" } else { "Add Plugin" }, ""));
+                return;
+            }
             f.push(note(&format!("It runs walled off from the rest of OmniPulse, and you can turn it off or remove it any time here.{}", have.map(|h| format!(" Adding it replaces the {} version you have.", if h.manifest.version.is_empty() { "installed".to_string() } else { h.manifest.version.clone() })).unwrap_or_default())));
             f.push(button("plugInstall", "", if omnipulse_core::plugins::list().iter().any(|x| x.manifest.id == m.id) { "Update Plugin" } else { "Add Plugin" }, ""));
         }

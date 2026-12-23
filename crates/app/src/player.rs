@@ -1,35 +1,11 @@
-// Turning a track into sound for the engine: SoundCloud's streams, Spotify through librespot,
-// YouTube Music through yt-dlp, your files. Also the cover and the lyrics for what's playing.
+// Turning a track into sound for the engine: SoundCloud's streams, Spotify and YouTube Music through
+// their plugins, your files. Also the cover and the lyrics for what's playing.
 
 use crate::track::{Src, Track};
-use omnipulse_audio::{Decoded, HlsSource, PushFeed, PushSource, Source};
+use omnipulse_audio::{Decoded, HlsSource, Source};
 use omnipulse_core as core;
 use serde_json::Value;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-use std::sync::{Arc, Mutex};
-
-// ---------- Spotify: librespot's sound into the engine ----------
-static SP_FEED: Mutex<Option<(PushFeed, u32)>> = Mutex::new(None);
-
-struct FeedOut;
-impl core::spotify_engine::PcmOut for FeedOut {
-    fn send(&self, gen: u32, samples: &[f32]) -> bool {
-        SP_FEED.lock().unwrap().as_ref().is_some_and(|(f, _)| f.send(gen, samples))
-    }
-}
-
-fn spotify_attach() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        core::spotify_engine::spe_attach(Arc::new(FeedOut), Arc::new(|ev: Value| {
-            if ev["type"] == "end" {
-                if let Some((f, gen)) = SP_FEED.lock().unwrap().as_ref() {
-                    f.end(*gen);
-                }
-            }
-        }));
-    });
-}
 
 /// Why an age-restricted YouTube song with no other upload doesn't play (main.rs skips it, saying so)
 pub const AGE_BLOCKED: &str = "YouTube only plays it to signed-in adults, and there's no other upload of it";
@@ -74,7 +50,7 @@ pub async fn open_source(t: &Track, rt: tokio::runtime::Handle) -> Result<Box<dy
             tokio::task::spawn_blocking(move || Decoded::open_file(std::path::Path::new(&p)).map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
         }
         // not signed in to SoundCloud (a friend in a Jam, say): the track's own audio through yt-dlp
-        Src::SoundCloud(_) if !core::soundcloud::signed_in() && core::tools::ytdlp_path().is_some() && t.link.starts_with("https://soundcloud.com/") => {
+        Src::SoundCloud(_) if !core::soundcloud::signed_in() && core::youtube::available() && t.link.starts_with("https://soundcloud.com/") => {
             let url = core::yt_stream::resolve_soundcloud(t.link.split(['?', '#']).next().unwrap_or("")).await?;
             let hls = url.contains(".m3u8");
             tokio::task::spawn_blocking(move || -> Result<Box<dyn Source>, String> {
@@ -128,22 +104,9 @@ pub async fn open_source(t: &Track, rt: tokio::runtime::Handle) -> Result<Box<dy
             tokio::task::spawn_blocking(move || omnipulse_audio::open_url_refreshing(&url, "m4a", refresh).map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
         }
         Src::Spotify(uri) => {
-            spotify_attach();
-            let gen = core::spotify_engine::spe_play(uri.clone(), 0).await?;
-            let (src, feed) = PushSource::new(
-                44100,
-                Some(t.ms),
-                Box::new(move |ms| {
-                    let g = rt.block_on(core::spotify_engine::spe_seek(ms as u32))?;
-                    if let Some(x) = SP_FEED.lock().unwrap().as_mut() {
-                        x.1 = g;
-                    }
-                    Ok(g)
-                }),
-                Box::new(core::spotify_engine::spe_played),
-            );
-            *SP_FEED.lock().unwrap() = Some((feed, gen));
-            Ok(Box::new(src))
+            // (Spotify's plugin hands the song's file over as an address on this PC: Ogg Vorbis, seekable)
+            let url = core::spotify_engine::spe_stream_url(uri).await?;
+            tokio::task::spawn_blocking(move || omnipulse_audio::open_url(&url, "ogg").map(|d| Box::new(d) as Box<dyn Source>)).await.map_err(|e| e.to_string())?
         }
     }
 }

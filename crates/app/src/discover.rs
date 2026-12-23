@@ -392,6 +392,8 @@ pub async fn mix_again(m: &Mix, flags: (bool, bool, bool), liked: &Liked, avoid:
             let fresh: Vec<Track> = all.iter().filter(|t| !avoid.contains(&t.key)).cloned().collect();
             if fresh.len() >= 20 { fresh } else { all }
         }
+        // (a new batch: none of what was showing, from songs not used lately)
+        How::Remix(pool, genres) => remix_tracks(pool, genres, liked, avoid).await,
         _ => mix_tracks_any(m, flags, liked).await,
     })
 }
@@ -677,7 +679,7 @@ async fn mix_tracks_any(m: &Mix, flags: (bool, bool, bool), liked: &Liked) -> Ve
         How::Sub(name) => subgenre_tracks(name).await,
         How::Album(id) => album_tracks(*id).await,
         How::Spotify(uri) => core::spotify_engine::spe_playlist(uri.clone()).await.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(Track::spotify).take(200).collect(),
-        How::Remix(pool, genres) => remix_tracks(pool, genres, liked).await,
+        How::Remix(pool, genres) => remix_tracks(pool, genres, liked, &Default::default()).await,
     }
 }
 
@@ -711,9 +713,22 @@ fn song_name(title: &str) -> String {
 pub fn remix_of(song: &Track, found: &Track) -> bool {
     let name = song_name(&song.title);
     if name.chars().count() < 2 || found.key == song.key || found.is_mix() || !says_remix(&found.title) { return false; }
-    let t = format!(" {} ", plain(&found.title));
-    t.contains(&format!(" {name} "))
+    // (its own title only, never the credit in its brackets: "London Song (Genesis Owusu Remix)" isn't a remix of
+    // "Genesis"; one side of " - " is often the artist, so either side can be the song's name, with only remix or
+    // featuring words after it)
+    let mut t = found.title.clone();
+    for (a, b) in [('(', ')'), ('[', ']')] {
+        while let (Some(i), Some(j)) = (t.find(a), t.find(b)) { if j > i { t.replace_range(i..=j, " - "); } else { break; } }
+    }
+    t.split(" - ").map(plain).any(|part| {
+        if part == name { return true; }
+        let Some(rest) = part.strip_prefix(&format!("{name} ")) else { return false };
+        says_remix(rest) || ["feat ", "ft ", "featuring ", "with "].iter().any(|w| rest.starts_with(w))
+    })
 }
+
+/// The songs the last few batches of Remix My Library were made from: a new batch starts from others
+static REMIX_USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The songs Remix My Library picks from: your liked originals (not remixes or covers themselves), those in
 /// the genres you like first, each group shuffled; and those genres (picked for Discover, then your likes' own)
@@ -745,11 +760,22 @@ fn genre_fits(genre: &str, genres: &[String]) -> bool {
 /// Remix My Library's tracks: songs taken from the pool (mostly from its front, the genres you like, with
 /// some from further on), each looked up on SoundCloud and YouTube Music; one or two remixes or covers of
 /// each, those in the genres you like first, none you've liked already
-async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked) -> Vec<Track> {
+async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked, avoid: &std::collections::HashSet<String>) -> Vec<Track> {
     if pool.is_empty() { return Vec::new(); }
-    let mut seeds: Vec<Track> = pool.iter().take(60).cloned().collect();
-    crate::queue::shuffle_in_place(&mut seeds);
+    // (songs not used in the last few batches first; only when they run out, the ones used longest ago)
+    let used: Vec<String> = REMIX_USED.lock().map(|u| u.clone()).unwrap_or_default();
+    let (mut fresh, mut stale): (Vec<Track>, Vec<Track>) = pool.iter().cloned().partition(|t| !used.contains(&t.key));
+    fresh.truncate(60);
+    crate::queue::shuffle_in_place(&mut fresh);
+    stale.sort_by_key(|t| used.iter().position(|k| *k == t.key).unwrap_or(0));
+    let mut seeds: Vec<Track> = fresh.into_iter().chain(stale).collect();
     seeds.truncate(24);
+    if let Ok(mut u) = REMIX_USED.lock() {
+        u.retain(|k| !seeds.iter().any(|t| t.key == *k));
+        u.extend(seeds.iter().map(|t| t.key.clone()));
+        let over = u.len().saturating_sub(pool.len().saturating_sub(12).max(24).min(96));
+        u.drain(..over);
+    }
     let sc = core::soundcloud::signed_in();
     let mut found: Vec<Vec<Track>> = Vec::new();
     for chunk in seeds.chunks(6) {
@@ -763,7 +789,7 @@ async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked) -> Vec<T
                 async { core::youtube::search(&q).await.map(|l| l.iter().map(Track::youtube).collect::<Vec<_>>()).unwrap_or_default() },
                 async { core::youtube::search(&qc).await.map(|l| l.iter().map(Track::youtube).collect::<Vec<_>>()).unwrap_or_default() },
             );
-            let mut hits: Vec<Track> = a.into_iter().chain(b).chain(c).filter(|f| remix_of(song, f) && !liked.has(f)).collect();
+            let mut hits: Vec<Track> = a.into_iter().chain(b).chain(c).filter(|f| remix_of(song, f) && !liked.has(f) && !avoid.contains(&f.key)).collect();
             // (the genres you like first, then the most played)
             hits.sort_by(|x, y| genre_fits(&y.genre, genres).cmp(&genre_fits(&x.genre, genres)).then(y.plays.cmp(&x.plays)));
             let mut seen = std::collections::HashSet::new();
@@ -1299,6 +1325,10 @@ mod remix_tests {
         assert!(!remix_of(&song, &t("Faded - Radio Edit", "Alan Walker")));
         assert!(!remix_of(&song, &t("Fadeaway (Remix)", "Other")));
         assert!(!remix_of(&song, &t("Sing Me to Sleep (Remix)", "Alan Walker")));
+        assert!(remix_of(&song, &t("Alan Walker - Faded (Remix)", "Someone")));
+        assert!(remix_of(&song, &t("Faded ft. Iselin (Remix)", "Someone")));
+        let genesis = t("Genesis", "Quintino & Mercer");
+        assert!(!remix_of(&genesis, &t("London Song (Genesis Owusu Remix with Darcy Baylis)", "Ninajirachi")));
         assert!(says_remix("Song (Someone Remix)") && says_remix("Song - Bootleg") && says_remix("Song (Remixes)"));
         assert!(!says_remix("Song - Radio Edit") && !says_remix("Remixed Feelings"));
     }

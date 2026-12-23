@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod keysetup;
+mod offers;
+mod spconnect;
 mod blend;
 mod slimport;
 mod offset;
@@ -784,6 +786,8 @@ fn plat_key(plat: &str) -> &'static str {
 }
 
 fn plat_on(prefs: &serde_json::Value, plat: &str) -> bool {
+    // (YouTube Music: only while it's there to use)
+    if plat == "youtube" && !omnipulse_core::youtube::available() { return false; }
     integrations::on(prefs, plat_key(plat))
 }
 
@@ -796,7 +800,7 @@ fn paint_plats(a: &App) {
     let mut add = |id: &str, name: &str, ready: bool| list.push(Plat { id: id.into(), on: ready && plat_on(&a.web.prefs, id), name: name.into(), ready, d: Default::default() });
     add("soundcloud", "SoundCloud", omnipulse_core::soundcloud::signed_in());
     add("spotify", "Spotify", omnipulse_core::spotify::spotify_signed_in());
-    add("youtube", "YouTube Music", omnipulse_core::tools::ytdlp_path().is_some());
+    if omnipulse_core::youtube::available() { add("youtube", "YouTube Music", true); }
     // (and the plugins asked to be here, each its own icon: on and off as it's switched in Settings > Plugins)
     ui.set_suite_shown(false);
     for p in omnipulse_core::plugins::list() {
@@ -874,7 +878,7 @@ fn paint_sides(a: &mut App) {
 
 /// Go+ tracks are listed only while YouTube Music can play them in full: switched on, and yt-dlp here
 fn go_plus_set(prefs: &serde_json::Value) {
-    let on = plat_on(prefs, "youtube") && omnipulse_core::tools::ytdlp_path().is_some();
+    let on = plat_on(prefs, "youtube") && omnipulse_core::youtube::available();
     sources::GO_PLUS.store(on, std::sync::atomic::Ordering::Relaxed);
     // (MusicBrainz in search: Settings > Integrations, as the web app's prefs.mbOn)
     sources::MUSICBRAINZ.store(integrations::on(prefs, "mbOn"), std::sync::atomic::Ordering::Relaxed);
@@ -901,7 +905,7 @@ fn plat_toggle(shared: &Shared, plat: &str) {
     let ready = match plat {
         "soundcloud" => omnipulse_core::soundcloud::signed_in(),
         "spotify" => omnipulse_core::spotify::spotify_signed_in(),
-        "youtube" => omnipulse_core::tools::ytdlp_path().is_some(),
+        "youtube" => omnipulse_core::youtube::available(),
         _ => true,
     };
     if !ready {
@@ -1438,7 +1442,7 @@ fn follow_paint(shared: &Shared) {
     ui.set_follow_sc("".into());
     ui.set_follow_sp("".into());
     ui.set_follow_yt("".into());
-    let yt_ok = plat_on(&shared.borrow().web.prefs, "youtube") && omnipulse_core::tools::ytdlp_path().is_some();
+    let yt_ok = plat_on(&shared.borrow().web.prefs, "youtube") && omnipulse_core::youtube::available();
     let Some(a) = at.and_then(|i| shared.borrow().artists.as_ref().and_then(|l| l.get(i).cloned())) else {
         // (by name: Follow, where they were found)
         let found = NAMED.with(|n| n.borrow().clone()).filter(|n| !n.plats().is_empty());
@@ -1711,7 +1715,7 @@ fn open_artist_named(shared: &Shared, name: &str) {
     show_tracks(shared, "artist", name, "Loading...".into(), mine.clone(), true);
     let token = shared.borrow().token;
     artist_extras(shared, name, None, None, token);
-    let (cat, sc_on, sp_on, yt_on) = { let p = &shared.borrow().web.prefs; (catalog_on(p), plat_on(p, "soundcloud"), plat_on(p, "spotify"), plat_on(p, "youtube") && omnipulse_core::tools::ytdlp_path().is_some()) };
+    let (cat, sc_on, sp_on, yt_on) = { let p = &shared.borrow().web.prefs; (catalog_on(p), plat_on(p, "soundcloud"), plat_on(p, "spotify"), plat_on(p, "youtube") && omnipulse_core::youtube::available()) };
     let name = name.to_string();
     load_into(shared, "artist", name.clone(), async move {
         let (sc, sp) = tokio::join!(
@@ -1748,7 +1752,7 @@ fn artist_extras(shared: &Shared, name: &str, sc: Option<u64>, sp: Option<String
     ARTIST_NOW.with(|n| *n.borrow_mut() = Some((name.to_string(), sources::Profiles::default())));
     let k = omnipulse_core::ranking::artist_key(name);
     let n_files = files.iter().filter(|t| t.artist.split([',', '&']).any(|a| omnipulse_core::ranking::artist_key(a.trim()) == k)).count();
-    let (yt_on, dz_on, sc_on, sp_on) = (plat_on(&prefs, "youtube") && omnipulse_core::tools::ytdlp_path().is_some(), catalog_on(&prefs), plat_on(&prefs, "soundcloud"), plat_on(&prefs, "spotify"));
+    let (yt_on, dz_on, sc_on, sp_on) = (plat_on(&prefs, "youtube") && omnipulse_core::youtube::available(), catalog_on(&prefs), plat_on(&prefs, "soundcloud"), plat_on(&prefs, "spotify"));
     let name = name.to_string();
     rt.spawn(async move {
         let (p, bio) = tokio::join!(sources::profiles(&name, if sc_on { sc } else { None }, if sp_on { sp } else { None }, yt_on, dz_on), omnipulse_core::bio::artist(&name));
@@ -1994,11 +1998,11 @@ thread_local! {
 /// Whether the catalogues (Deezer's and Apple's) are used: on unless switched off, while YouTube Music
 /// can play their songs
 fn catalog_on(prefs: &serde_json::Value) -> bool {
-    prefs["catOn"].as_bool() != Some(false) && omnipulse_core::tools::ytdlp_path().is_some()
+    prefs["catOn"].as_bool() != Some(false) && omnipulse_core::youtube::available()
 }
 
 fn discover_flags(prefs: &serde_json::Value) -> (bool, bool, bool) {
-    (catalog_on(prefs), omnipulse_core::tools::ytdlp_path().is_some(), omnipulse_core::soundcloud::signed_in())
+    (catalog_on(prefs), omnipulse_core::youtube::available(), omnipulse_core::soundcloud::signed_in())
 }
 
 thread_local! {
@@ -2017,7 +2021,7 @@ fn disc_plats(prefs: &serde_json::Value) -> Vec<&'static str> {
     discover::PLATS.iter().map(|p| p.0).filter(|p| match *p {
         "soundcloud" => omnipulse_core::soundcloud::signed_in() && plat_on(prefs, "soundcloud"),
         "spotify" => omnipulse_core::spotify::spotify_signed_in() && plat_on(prefs, "spotify"),
-        "youtube" => omnipulse_core::tools::ytdlp_path().is_some() && plat_on(prefs, "youtube"),
+        "youtube" => omnipulse_core::youtube::available() && plat_on(prefs, "youtube"),
         _ => catalog_on(prefs),
     }).collect()
 }
@@ -2697,6 +2701,91 @@ fn cast_meta(a: &App) -> serde_json::Value {
         Some(t) => serde_json::json!({ "title": t.title, "artist": t.artist, "album": t.album, "art": t.art.replace("-t200x200", "-t500x500"), "playing": !a.engine.is_paused() }),
         None => serde_json::json!({ "title": "OmniPulse" }),
     }
+}
+
+// ---------- Spotify Connect: the Spotify plugin's "OmniPulse" speaker (crate::spconnect) ----------
+thread_local! {
+    /// your own queue while Spotify plays on the speaker (back when it moves elsewhere)
+    static CONNECT_SAVED: RefCell<Option<queue::Queue>> = const { RefCell::new(None) };
+    /// where Spotify said it was (ms), whether it's playing, and when it said so
+    static CONNECT_AT: RefCell<(u64, bool, Option<std::time::Instant>)> = const { RefCell::new((0, true, None)) };
+}
+
+/// From the plugin's thread: on to the app's
+pub(crate) fn connect_event_post(v: serde_json::Value) {
+    let _ = slint::invoke_from_event_loop(move || SHARED.with(|s| { if let Some(sh) = s.borrow().clone() { connect_event(&sh, v); } }));
+}
+
+/// What Spotify did on the speaker
+fn connect_event(shared: &Shared, v: serde_json::Value) {
+    let state = v["state"].as_str().unwrap_or("");
+    if state == "stopped" {
+        return connect_leave(shared, Some("Spotify moved playback to another device. Back to your own queue.".into()));
+    }
+    let Some(t) = Track::spotify(&v["track"]) else { return };
+    let uri = match &t.src { track::Src::Spotify(u) => u.clone(), _ => return };
+    let (pos, playing) = (v["pos"].as_u64().unwrap_or(0), v["playing"].as_bool() != Some(false));
+    CONNECT_AT.with(|c| *c.borrow_mut() = (pos, playing, Some(std::time::Instant::now())));
+    let rt = shared.borrow().rt.clone();
+    if !spconnect::is_current(&uri) {
+        // (something new on the speaker, or played there again after something of yours: it plays here)
+        if !playing && !spconnect::active() { return; }
+        let first = !spconnect::active();
+        if first && listening().is_some() { return; }
+        spconnect::begin(&uri);
+        spconnect::listen(&rt);
+        {
+            let mut a = shared.borrow_mut();
+            if first && CONNECT_SAVED.with(|c| c.borrow().is_none()) {
+                let saved = std::mem::take(&mut a.queue);
+                CONNECT_SAVED.with(|c| *c.borrow_mut() = Some(saved));
+            }
+            a.queue.items = vec![queue::QItem::mine(t)];
+            a.queue.qi = Some(0);
+            paint_queue(&mut a);
+        }
+        start(shared);
+        return;
+    }
+    let (engine, weak) = { let a = shared.borrow(); (a.engine.clone(), a.ui.clone()) };
+    let Some(ui) = weak.upgrade() else { return };
+    match state {
+        "seek" => { spconnect::seeked_by_spotify(pos); engine.seek(pos); }
+        _ => {
+            if playing && engine.is_paused() { engine.play(); ui.set_playing(true); }
+            if !playing && !engine.is_paused() { engine.pause(); ui.set_playing(false); }
+        }
+    }
+    push_out(shared, true);
+}
+
+/// A speaker song started here: at Spotify's place in it, paused if Spotify is
+fn connect_line_up(shared: &Shared, ui: &AppWindow) {
+    let (pos, playing, at) = CONNECT_AT.with(|c| *c.borrow());
+    let engine = shared.borrow().engine.clone();
+    let now = if playing { pos + at.map_or(0, |a| a.elapsed().as_millis() as u64) } else { pos };
+    if now > 1500 { spconnect::seeked_by_spotify(now); engine.seek(now); }
+    if !playing { engine.pause(); ui.set_playing(false); }
+    ui.set_status("Playing from Spotify on the OmniPulse speaker. Use Spotify or the buttons here to control it.".into());
+}
+
+/// The speaker's session over: your own queue back, paused where it was
+fn connect_leave(shared: &Shared, note: Option<String>) {
+    if !spconnect::active() { return; }
+    spconnect::end();
+    shared.borrow().engine.pause();
+    if let Some(saved) = CONNECT_SAVED.with(|c| c.borrow_mut().take()) {
+        let mut a = shared.borrow_mut();
+        a.queue = saved;
+        a.loaded = false;
+        paint_queue(&mut a);
+    }
+    if let Some(ui) = shared.borrow().ui.upgrade() {
+        ui.set_playing(false);
+        if let Some(t) = shared.borrow().queue.current() { show_now(&ui, t); }
+        if let Some(n) = note { ui.set_status(n.into()); }
+    }
+    push_out(shared, true);
 }
 
 fn cast_start(shared: &Shared, d: omnipulse_core::cast::Device) {
@@ -4416,6 +4505,13 @@ fn start(shared: &Shared) {
     if safe_skip(shared) {
         return;
     }
+    // (something of yours started while Spotify played on the speaker: Spotify's paused, and your pick plays)
+    if spconnect::active() && !shared.borrow().queue.current().is_some_and(|c| matches!(&c.src, track::Src::Spotify(u) if spconnect::is_current(u))) {
+        spconnect::end();
+        CONNECT_SAVED.with(|c| c.borrow_mut().take());
+        let rt = shared.borrow().rt.clone();
+        spconnect::command(&rt, "pause", serde_json::Value::Null);
+    }
     // (the song change, for rating it: from what, to what, how, and why it wasn't mixed if it wasn't)
     if let Some(t) = shared.borrow().queue.current().cloned() {
         let how = CHANGE_HOW.with(|h| h.replace("picked"));
@@ -4508,14 +4604,16 @@ fn start_load(shared: &Shared, t: Track, token: u64, engine: Arc<Engine>, rt: to
     // (Smart Transitions' fade: it comes in from its first sound, its silence before that left out)
     let smart_from = SMART_START.with(|x| x.borrow_mut().take()).filter(|(k, _)| *k == t.key && resume == 0 && trim_of(&shared.borrow().web.prefs, &t.key).0 == 0).map(|x| x.1);
     let (pf_prefs, locals) = { let a = shared.borrow(); (a.web.prefs.clone(), a.library.iter().filter(|t| t.plat() == "local").cloned().collect::<Vec<_>>()) };
+    // (a song Spotify plays on the OmniPulse speaker: its sound from the plugin as it plays, nothing looked up)
+    let connect = matches!(&t.src, track::Src::Spotify(u) if spconnect::is_current(u));
     rt.spawn(async move {
         // (Play From: a source above its own that has the song: that plays, the song as it is kept)
         // (Seamless Mix never changes where a song plays from)
         let _ = mix_on_now;
         let needs_other = plays_elsewhere(&t, false);
         // (a link you gave for it (Play From a Link): that plays it, ahead of the rest)
-        let linked = match song_link_of(&pf_prefs, &t.key) { Some(l) if mixed.is_none() => link_track(&l).await.ok(), _ => None };
-        let played_as = if linked.is_some() { linked } else if mixed.is_none() { playfrom::find(&t, &pf_prefs, &locals, needs_other).await } else { playfrom::played_as(&t.key) };
+        let linked = match song_link_of(&pf_prefs, &t.key) { Some(l) if mixed.is_none() && !connect => link_track(&l).await.ok(), _ => None };
+        let played_as = if connect { None } else if linked.is_some() { linked } else if mixed.is_none() { playfrom::find(&t, &pf_prefs, &locals, needs_other).await } else { playfrom::played_as(&t.key) };
         // (its own source switched off in Play From and no source that's on has it: for now it plays from
         // its own anyway, saying so; not skipped)
         let own_off = mixed.is_none() && played_as.is_none() && playfrom::off(&pf_prefs).contains(&playfrom::source_of(&t));
@@ -4526,10 +4624,12 @@ fn start_load(shared: &Shared, t: Track, token: u64, engine: Arc<Engine>, rt: to
         // (with Seamless Mix on, a Spotify song plays from YouTube Music too, its Spotify details kept,
         // so it mixes in and out like any other; Spotify's own playback if there's no version of it)
         let sp_free = matches!(t.src, track::Src::Spotify(_)) && !sp_plays_here();
-        let mb = (matches!(t.src, track::Src::Catalog(_)) || listen_needs_version(&t) || sp_free) && played_as.is_none();
+        let mb = (matches!(t.src, track::Src::Catalog(_)) || listen_needs_version(&t) || sp_free) && played_as.is_none() && !connect;
         let fresh = mixed.is_none();
         let (src, version) = if let Some((_, v)) = mixed {
             (Ok(None), v)
+        } else if connect {
+            (Ok(Some(spconnect::source(t.ms, h.clone()))), None)
         } else if let Some(alt) = &played_as {
             (player::open_source(alt, h.clone()).await.and_then(|s| stand_in_fits(&t, alt, s)).map(Some), None)
         } else if t.go_plus {
@@ -4638,7 +4738,10 @@ fn start_load(shared: &Shared, t: Track, token: u64, engine: Arc<Engine>, rt: to
                         let db = sound::loud_db(&shared.borrow().web.prefs, &playfrom::as_played(&t), known, version.is_some());
                         // the track before ending with Fade Between Tracks on: both heard at once, this one coming in
                         let resumed = resume > 0 || trim_of(&shared.borrow().web.prefs, &t.key).0 > 0;
+                        // (Spotify's speaker: its sound runs on unbroken from the song before, so no fade in)
+                        if connect { XFADE.with(|x| x.borrow_mut().take()); engine.fade(Some(1.0), 1.0, 0); }
                         match (src, XFADE.with(|x| x.borrow_mut().take())) {
+                            (Some(src), _) if connect => engine.load(src, db),
                             // (mixed in: playing already)
                             (None, _) => {}
                             (Some(src), Some((ms, at))) if !resumed && at.elapsed().as_secs() < 8 => {
@@ -4660,15 +4763,17 @@ fn start_load(shared: &Shared, t: Track, token: u64, engine: Arc<Engine>, rt: to
                                 engine.load(src, db);
                             }
                         }
-                        if let (Some((src_kind, id)), None) = (what, known) {
+                        if let (Some((src_kind, id)), None, false) = (what, known, connect) {
                             loud_measure(&shared, &t, src_kind, id, token);
                         }
                         // where you left off, or its start time (Track preferences)
-                        let at = resume.max(trim_of(&shared.borrow().web.prefs, &t.key).0);
+                        let at = if connect { 0 } else { resume.max(trim_of(&shared.borrow().web.prefs, &t.key).0) };
                         if at > 0 {
                             engine.seek(at);
                         }
                         engine.play();
+                        // (where Spotify is in it, and paused if it is)
+                        if connect { connect_line_up(&shared, &ui); }
                         FAILED.with(|f| f.borrow_mut().clear());
                         ui.set_playing(true);
                         ui.set_status("".into());
@@ -6005,6 +6110,8 @@ fn preload_next(shared: &Shared) {
 
 /// The player bar's track, without playing it (a restored session shows it paused)
 fn show_now(ui: &AppWindow, t: &Track) {
+    // (another record playing for it ("Joris Voorn x Tom Walker - Burn" for Tom Walker's): shown as what it is)
+    let t = &playfrom::shown(t);
     NOW_SHOWN.with(|n| *n.borrow_mut() = Some(t.clone()));
     paint_marks(ui, t);
     paint_wave(ui, &t.key);
@@ -6630,6 +6737,14 @@ fn simple_parts(parts: Vec<simple::Part>) -> ModelRc<SimplePart> {
 }
 
 /// Quick Setup's switches and your rules, as the actions are now
+/// The playlists song requests can also go into, as (id, name), "" (None) first; and the one picked
+fn simple_req_pls(shared: &Shared) -> (Vec<(String, String)>, String) {
+    let cur = bot_current(shared);
+    let mut out = vec![(String::new(), "None".to_string())];
+    out.extend(cur.get("_playlists").and_then(|v| v.as_str()).unwrap_or("").split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())));
+    (out, cur.get("pref_reqPlaylist").and_then(|v| v.as_str()).unwrap_or("").to_string())
+}
+
 fn simple_paint(shared: &Shared) {
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
     let list = FLOW.with(|f| f.borrow().0.clone());
@@ -6639,6 +6754,12 @@ fn simple_paint(shared: &Shared) {
         on: if *id == simple::QUICK_SETTING { req } else { simple::quick_find(&list, id).is_some_and(|i| list[i]["on"].as_bool() != Some(false)) },
     }).collect();
     ui.set_simple_quick(ModelRc::from(Rc::new(VecModel::from(quick))));
+    // (the playlist requests also go into: None, then yours)
+    let (ids, now) = simple_req_pls(shared);
+    let names: Vec<slint::SharedString> = ids.iter().map(|(_, n)| n.as_str().into()).collect();
+    ui.set_simple_req_on(req);
+    ui.set_simple_req_pl(ids.iter().position(|(i, _)| *i == now).map_or(0, |i| i as i32));
+    ui.set_simple_req_pls(ModelRc::from(Rc::new(VecModel::from(names))));
     // (by category, each under its heading, which folds it away; none if no rule's in one)
     let all = simple::rules(&list, wiz_at());
     let grouped = all.iter().any(|r| !r.group.is_empty());
@@ -6719,6 +6840,11 @@ fn simple_act(shared: &Shared, act: &str) {
         "mode" => {
             pref_put(shared, "actionsView", serde_json::json!(rest));
             if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_simple_view(rest != "full"); }
+            simple_paint(shared);
+        }
+        "reqpl" => {
+            let (ids, _) = simple_req_pls(shared);
+            if let Some((id, _)) = rest.parse::<usize>().ok().and_then(|n| ids.get(n)) { req_pref_set(shared, "pref_reqPlaylist", id); }
             simple_paint(shared);
         }
         "quick" if rest == simple::QUICK_SETTING => { let on = requests_on(shared); flow_req_set(shared, simple::QUICK_SETTING, if on { "false" } else { "true" }); simple_paint(shared); }
@@ -8763,8 +8889,8 @@ fn tick(shared: &Shared, events: &std::sync::mpsc::Receiver<Event>, n: u64) {
     xf_tick(shared, &ui);
     plugins_app_events(shared);
     windows_now(shared, &ui);
-    // (YouTube Music's helpers being set up: how far, each second, while Settings is open)
-    if n.is_multiple_of(4) && ui.get_page() == "settings" && omnipulse_core::tools::progress()["busy"].as_bool() == Some(true) { helpers_paint(shared); }
+    // (YouTube Music's helpers: how they are, each second, while its settings page is open)
+    if n.is_multiple_of(4) && ui.get_page() == "settings" { helpers_paint(shared); }
     if n == 8 { helpers_start(shared); }
     // the narrow layout below 980 px across, as the web app's
     let w = ui.window().size().to_logical(ui.window().scale_factor()).width;
@@ -8902,6 +9028,11 @@ fn tick(shared: &Shared, events: &std::sync::mpsc::Receiver<Event>, n: u64) {
         // is preloaded too)
         last && dur > 0 && preload_due(pos, dur) && !a.ap_busy
     };
+    // (Spotify playing on the speaker: Spotify decides what's next and when; nothing here moves it on)
+    if spconnect::active() {
+        while events.try_recv().is_ok() {}
+        return;
+    }
     if near_end {
         autoplay_fill(shared, false);
     }
@@ -9099,7 +9230,8 @@ fn push_out(shared: &Shared, presence: bool) {
     let loading = a.ui.upgrade().is_some_and(|u| u.get_track_loading());
     let before = if loading { NOW_SHOWN.with(|n| n.borrow().clone()) } else { None };
     let (pos, dur) = if loading && before.is_none() { (0, 0) } else { (pos, dur) };
-    let t = if loading { before.as_ref() } else { a.queue.current() };
+    let cur = if loading { None } else { a.queue.current().map(playfrom::shown) };
+    let t = if loading { before.as_ref() } else { cur.as_ref() };
     let prefs = &a.web.prefs;
     if integrations::set(prefs, "widget") || integrations::set(prefs, "req") || integrations::set(prefs, "lyricsWidget") || integrations::set(prefs, "socials") {
         let by = match t { Some(t) => a.queue.items.iter().rev().find(|q| q.t.key == t.key).map(|q| q.by.as_str()).unwrap_or(""), None => "" };
@@ -9132,7 +9264,8 @@ fn push_out(shared: &Shared, presence: bool) {
 /// The Stream Deck plugin's state, as remoteState in js/remote.js
 fn remote_state(a: &App) -> serde_json::Value {
     let before = if a.ui.upgrade().is_some_and(|u| u.get_track_loading()) { NOW_SHOWN.with(|n| n.borrow().clone()) } else { None };
-    let t = before.as_ref().or(a.queue.current());
+    let cur = a.queue.current().map(playfrom::shown);
+    let t = before.as_ref().or(cur.as_ref());
     serde_json::json!({
         "ok": true,
         "playing": a.loaded && !a.engine.is_paused(),
@@ -9384,7 +9517,7 @@ fn song_request(shared: &Shared, reply: ReqReply, q: String, user: String, from_
     if integrations::on(&prefs, "localOn") && !local.is_empty() { plats.push("local"); }
     if integrations::on(&prefs, "ytOn") { plats.push("youtube"); }
     // (and the ones without an account, as search has them: MusicBrainz, the catalogues, plugins)
-    let yt_ok = omnipulse_core::tools::ytdlp_path().is_some();
+    let yt_ok = omnipulse_core::youtube::available();
     if yt_ok && sources::MUSICBRAINZ.load(std::sync::atomic::Ordering::Relaxed) { plats.push("musicbrainz"); }
     if yt_ok && sources::CATALOG.load(std::sync::atomic::Ordering::Relaxed) { plats.push("catalog"); }
     if !plugrun::players().is_empty() { plats.push("plugins"); }
@@ -9542,7 +9675,9 @@ fn paint_settings(a: &App) {
                 let note = format!("{}{}{}{home}{}", if m.description.is_empty() { String::new() } else { format!("{} ", m.description) }, if m.addon.is_empty() { String::new() } else { format!("An addon at {}. ", omnipulse_core::plugins::addon_site(m)) }, if p.bundled { "Comes with OmniPulse. " } else { "" }, state);
                 // (its settings, from here too: a plugin with a page elsewhere (the chatbot's, in Streaming) goes there, once it's on;
                 // an addon's are on its site: its gear opens that page in your browser)
-                let more = if !m.addon.is_empty() { true } else if m.section.is_empty() { m.settings.as_array().is_some_and(|l| !l.is_empty()) } else { plugin_on(&a.web.prefs, &m.id) };
+                // (YouTube Music's: its own page, with its playback helpers, once it's on)
+                let yt = m.capabilities.iter().any(|c| c == "youtube-music");
+                let more = if yt { plugin_on(&a.web.prefs, &m.id) } else if !m.addon.is_empty() { true } else if m.section.is_empty() { m.settings.as_array().is_some_and(|l| !l.is_empty()) } else { plugin_on(&a.web.prefs, &m.id) };
                 list.push(SetRow { cost: "Plugin".into(), head: Default::default(), label: plugin_label(m).into(), note: note.into(), on: plugin_on(&a.web.prefs, &m.id), key: format!("plugOn_{}", m.id).into(), sub: false, more, button: Default::default() });
             }
             // (the plugins: adding one, and taking out the ones you've added; it stays at the top)
@@ -11390,7 +11525,7 @@ fn panel_open(shared: &Shared, name: &str) {
         let cat = match name {
             "requests" | "replies" | "widget" | "remote" | "offset" | "alerts" | "alertlist" | "safe" | "lyricsw" | "socials" | "dockchat" | "dockfeed" | "dockviewers" | "dockinfo" | "dockstats" | "dockcombined" | "multichat" | "rally" | "pinball" => "Streaming",
             n if n.starts_with("social:") => "Streaming",
-            "youtube" => "Integrations",
+            "youtube" => "Plugins",
             n if n.starts_with("alert:") => "Streaming",
             "plugins" | "playfrom" => "Plugins",
             "smart" => "Sound",
@@ -12345,6 +12480,8 @@ fn panel_press(shared: &Shared, key: &str) {
         }
         "plugInstall" => {
             let Some(Ok(pkg)) = panels::PLUG_PENDING.with(|p| p.borrow_mut().take()) else { return };
+            // (stopped first: a program that's running can't be replaced)
+            if !pkg.manifest.program.is_empty() { plugrun::stop(&pkg.manifest.id); }
             let src = PF_EDIT.with(|e| e.borrow().as_ref().and_then(|(_, v)| v.get("plugSource").and_then(|x| x.as_str()).map(String::from))).unwrap_or_default();
             let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
             rt.spawn(async move {
@@ -12666,6 +12803,7 @@ fn live_widget(shared: &Shared) {
     // for a moment (a big resize), not the spot gone, so it's given a while)
     let alive = PULSE.with(|p| { let (last, at) = p.get(); if now != last { p.set((now, Some(std::time::Instant::now()))); true } else { at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500) && web_paged().is_none_or(|c| t >= c)) } });
     let tick = TICK.with(|t| { t.set(t.get().wrapping_add(1)); t.get() });
+    if LIVE.with(|l| l.borrow().is_some()) { keyboard_kept(&ui); }
     let tall = matches!(ui.get_pf_preview().as_str(), "rally" | "pinball") && pf_tall();
     if ui.get_pf_tall() != tall { ui.set_pf_tall(tall); }
     let path = if ui.get_pf_open() && alive { live_path(&ui) } else { None };
@@ -12708,7 +12846,7 @@ fn live_widget(shared: &Shared) {
         let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let l2 = loaded.clone();
         use slint::winit_030::WinitWindowAccessor;
-        let view = ui.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&url).with_transparent(true).with_bounds(rect)
+        let view = ui.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&url).with_focused(false).with_transparent(true).with_bounds(rect)
             .with_on_page_load_handler(move |e, _| if matches!(e, wry::PageLoadEvent::Finished) { l2.store(true, std::sync::atomic::Ordering::Relaxed); })
             .build_as_child(w).ok()).flatten();
         let Some(view) = view else { return };
@@ -13108,7 +13246,7 @@ fn bot_live(shared: &Shared) {
         use slint::winit_030::WinitWindowAccessor;
         let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let l2 = loaded.clone();
-        let view = ui.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&url).with_transparent(true).with_bounds(rect)
+        let view = ui.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&url).with_focused(false).with_transparent(true).with_bounds(rect)
             .with_on_page_load_handler(move |e, _| if matches!(e, wry::PageLoadEvent::Finished) { l2.store(true, std::sync::atomic::Ordering::Relaxed); })
             .build_as_child(w).ok()).flatten();
         if let Some(v) = view {
@@ -13343,6 +13481,21 @@ fn words_edit(shared: &Shared, i: usize, p: &botpage::Panel) {
         }
     });
     g.set_open(true);
+}
+
+/// The keyboard given to the app itself, if one of its web views has it
+fn keyboard_back(w: &slint::Window) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    if let Some(h) = window_hwnd_of(w) { unsafe { if GetFocus() != h { let _ = SetFocus(Some(h)); } } }
+}
+
+/// A preview's page is out of sight, only its picture shown: it never keeps the keyboard, however it came by it.
+/// (the words editor and Mod View are typed in: left alone while they're up)
+fn keyboard_kept(ui: &AppWindow) {
+    use windows::Win32::UI::{Input::KeyboardAndMouse::GetFocus, WindowsAndMessaging::IsChild};
+    if ui.global::<WEdit>().get_open() || MODV.with(|m| m.borrow().as_ref().is_some_and(|x| x.1.4)) { return; }
+    let Some(h) = window_hwnd_of(ui.window()) else { return };
+    unsafe { let f = GetFocus(); if !f.is_invalid() && f != h && IsChild(h, f).as_bool() { keyboard_back(ui.window()); } }
 }
 
 /// The words editor's web view, on its dialog's spot (from the window's 40 ms timer): made once the dialog's
@@ -14537,9 +14690,6 @@ fn loud_pick(shared: &Shared, step: &str) {
     let ver = what.as_ref().is_some_and(|(k, _)| *k == "youtube") && !matches!(t.src, track::Src::YouTube(_));
     let known = what.as_ref().and_then(|(s, id)| shared.borrow().loud.get(&format!("{s}:{id}")).copied());
     { let a = shared.borrow(); let db = sound::loud_db(&a.web.prefs, &playfrom::as_played(&t), known, ver); if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: loudness {step}: {db:+.1} dB ({:?}, measured {known:?})", what); } a.engine.set_match_db(db, true); }
-    // (and Spotify's own levelling, for its songs it plays: from the next one)
-    let (on, target) = sound::spotify_norm(&shared.borrow().web.prefs);
-    omnipulse_core::spotify_engine::spe_set_normalisation(on, target);
     if let (Some((kind, id)), None) = (what, known) { loud_measure(shared, &t, kind, id, token); }
 }
 
@@ -16327,7 +16477,7 @@ fn listen_needs_version(t: &Track) -> bool {
     if listening().is_none() {
         return false;
     }
-    let ytdlp = omnipulse_core::tools::ytdlp_path().is_some();
+    let ytdlp = omnipulse_core::youtube::available();
     let ok = match &t.src {
         track::Src::SoundCloud(_) => omnipulse_core::soundcloud::signed_in() || ytdlp,
         track::Src::Spotify(_) => omnipulse_core::spotify::spotify_signed_in() && sp_plays_here(),
@@ -16581,6 +16731,12 @@ fn no_pulse(shared: &Shared) {
 
 fn skip_press(shared: &Shared, d: i32) {
     no_pulse(shared);
+    // (Spotify playing on the speaker: its queue, so Spotify skips)
+    if spconnect::active() {
+        let rt = shared.borrow().rt.clone();
+        spconnect::command(&rt, if d < 0 { "prev" } else { "next" }, serde_json::Value::Null);
+        return;
+    }
     // (skipped before it counted as a play: noted against its artist, for Discover)
     if d > 0 && listening().is_none() {
         let a = shared.borrow();
@@ -16971,55 +17127,57 @@ thread_local! {
     static MORE_ACTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// YouTube Music's helpers (two small tools it plays with, about 58 MB): how they are, as its settings page
-/// says it (no tools named), what its button does ("" none) and whether they can be removed
+/// YouTube Music's helpers (the tools its plugin plays with): how they are, as its settings page says it (no
+/// tools named), what its button does ("" none) and whether they can be removed
 pub(crate) fn helpers_state() -> (String, &'static str, bool) {
-    let on = SHARED.with(|s| s.borrow().as_ref().map(|s| plat_on(&s.borrow().web.prefs, "youtube"))).unwrap_or(true);
-    let pr = omnipulse_core::tools::progress();
+    if !omnipulse_core::youtube::available() { return (omnipulse_core::youtube::MISSING.to_string(), "", false); }
+    let st = omnipulse_core::youtube::status();
+    let pr = &st["progress"];
     let mb = |b: u64| format!("{:.0}", b as f64 / 1_048_576.0);
-    let used = omnipulse_core::tools::disk_use();
+    let used = st["disk"].as_u64().unwrap_or(0);
     let busy = pr["busy"].as_bool() == Some(true);
-    let have = omnipulse_core::tools::ytdlp_path().is_some();
-    let (note, setup) = if busy {
+    let (note, setup) = if st.is_null() {
+        ("Checking...".to_string(), "")
+    } else if busy {
         let (done, total) = (pr["done"].as_u64().unwrap_or(0), pr["total"].as_u64().unwrap_or(0));
         (format!("Setting up{}...", if total > 0 { format!(": {} of {} MB", mb(done), mb(total)) } else { String::new() }), "")
     } else if pr["error"].as_str().is_some() {
         ("Couldn't set them up. Check your internet connection, then try again.".to_string(), "Try Again")
-    } else if have {
-        ("Ready. They find each song's audio on YouTube Music from official releases (checked against their checksums), and stay up to date.".to_string(), "")
-    } else if !on {
-        ("YouTube Music is off.".to_string(), "")
-    } else if omnipulse_core::yt_stream::on_path_public("yt-dlp") {
-        ("Ready, with the ones already on this PC.".to_string(), "")
+    } else if st["ready"].as_bool() == Some(true) {
+        ("Ready. They find each song's audio, and stay up to date.".to_string(), "")
     } else {
-        ("Two small tools that YouTube Music needs (about 58 MB). They set themselves up.".to_string(), "Set Up")
+        ("Two small tools YouTube Music plays with. They set themselves up.".to_string(), "Set Up")
     };
     let note = format!("{note}{}", if used > 0 && !busy { format!(" They take {} MB.", mb(used)) } else { String::new() });
     (note, setup, used > 0 && !busy)
 }
 
-/// YouTube Music's helpers: their state, on its settings page while it's open
+/// YouTube Music's helpers: their state asked again, then shown on its settings page while it's open
 fn helpers_paint(shared: &Shared) {
-    if PF_EDIT.with(|e| e.borrow().as_ref().is_some_and(|(id, _)| id == "panel:youtube")) { pf_paint(shared); }
+    if !PF_EDIT.with(|e| e.borrow().as_ref().is_some_and(|(id, _)| id == "panel:youtube")) { return; }
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    rt.spawn(async move {
+        omnipulse_core::youtube::refresh_status().await;
+        let _ = weak.upgrade_in_event_loop(|_| SHARED.with(|s| { if let Some(sh) = s.borrow().clone() { pf_paint(&sh); } }));
+    });
 }
 
-/// Set up yt-dlp and Deno if YouTube Music is on and they aren't there (as the web app does at start),
-/// and let our yt-dlp update itself once a day
-fn helpers_start(shared: &Shared) {
-    if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { return; }
-    if plat_on(&shared.borrow().web.prefs, "youtube") && omnipulse_core::tools::ytdlp_path().is_none() && !omnipulse_core::yt_stream::on_path_public("yt-dlp") {
-        omnipulse_core::tools::start_install();
-    }
-    shared.borrow().rt.spawn(async { let _ = omnipulse_core::tools::update_ytdlp_daily().await; });
-}
+/// (its plugin sets them up and updates them itself)
+fn helpers_start(_shared: &Shared) {}
 
 fn helpers_act(shared: &Shared, act: &str) {
-    if act == "setup" { omnipulse_core::tools::start_install(); }
-    else {
-        let note = match omnipulse_core::tools::uninstall() { Ok(b) => format!("YouTube Music's helpers are removed ({:.0} MB freed).", b as f64 / 1_048_576.0), Err(e) => format!("Couldn't remove them: {e}") };
-        if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(note.into()); }
-    }
-    helpers_paint(shared);
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    let setup = act == "setup";
+    rt.spawn(async move {
+        let note = if setup { omnipulse_core::youtube::setup().await.err().map(|e| format!("Couldn't set them up: {e}")) } else {
+            Some(match omnipulse_core::youtube::remove_tools().await { Ok(b) => format!("YouTube Music's helpers are removed ({:.0} MB freed).", b as f64 / 1_048_576.0), Err(e) => format!("Couldn't remove them: {e}") })
+        };
+        omnipulse_core::youtube::refresh_status().await;
+        let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|s| {
+            if let Some(n) = note { ui.set_status(n.into()); }
+            if let Some(sh) = s.borrow().clone() { pf_paint(&sh); }
+        }));
+    });
 }
 
 // ---------- the widgets' pop-out previews: in windows of OmniPulse's own ----------
@@ -18780,11 +18938,13 @@ fn os_drag(ui: &AppWindow, ht: usize) {
 }
 
 /// The window's handle, once it exists (for the taskbar buttons)
-fn window_hwnd(ui: &AppWindow) -> Option<isize> {
+fn window_hwnd(ui: &AppWindow) -> Option<isize> { window_hwnd_of(ui.window()).map(|h| h.0 as isize) }
+
+fn window_hwnd_of(w: &slint::Window) -> Option<windows::Win32::Foundation::HWND> {
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use slint::winit_030::WinitWindowAccessor;
-    ui.window().with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+    w.with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => Some(windows::Win32::Foundation::HWND(h.hwnd.get() as *mut _)),
         _ => None,
     })?
 }
@@ -19066,6 +19226,8 @@ fn toggle(shared: &Shared) {
     listen_moved();   // (listening along: your pause or play brings it back in step with the host)
     // (casting: what the device had buffered while paused is old, so it starts afresh)
     if engine.is_paused() { engine.play(); ui.set_playing(true); if casting().is_some() { omnipulse_core::cast::reload(); } } else { engine.pause(); ui.set_playing(false); }
+    // (Spotify playing on the speaker: Spotify's told too)
+    if spconnect::active() { let rt = shared.borrow().rt.clone(); spconnect::command(&rt, if engine.is_paused() { "pause" } else { "play" }, serde_json::Value::Null); }
     save_session(&shared.borrow());
     push_out(shared, true);
 }
@@ -19150,8 +19312,6 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_page_sub("Loading your Library...".into());
     restore_session(&shared);
     apply_look(&shared);
-    // Match Loudness for the Spotify songs Spotify plays: its own levelling, at the same target
-    { let (on, target) = sound::spotify_norm(&shared.borrow().web.prefs); omnipulse_core::spotify_engine::spe_set_normalisation(on, target); }
     let s = shared.clone();
     // (the Custom theme's headings' font: the choices, and one picked)
     ui.set_theme_fonts(ModelRc::from(Rc::new(VecModel::from(THEME_FONTS.iter().map(|f| slint::SharedString::from(f.1)).collect::<Vec<_>>()))));
@@ -19517,7 +19677,7 @@ fn main() -> Result<(), slint::PlatformError> {
         match what.as_str() {
             "smart" => panel_open(&s, "smart"),
             "local" => ui.set_set_cat("Library".into()),
-            "youtube" => { ui.set_set_cat("Integrations".into()); panel_open(&s, "youtube"); }
+            "youtube" => { ui.set_set_cat("Plugins".into()); panel_open(&s, "youtube"); }
             p if p.starts_with("plugin:") => { ui.set_set_cat("Plugins".into()); pf_open(&s, &p[7..]); }
             p if p.starts_with("plugin") => ui.set_set_cat("Plugins".into()),
             _ => ui.set_set_cat("Integrations".into()),
@@ -19595,9 +19755,15 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::Timer::single_shot(std::time::Duration::from_secs(5), move || collab_pull_all(&s));
         // (and copies of deleted playlists that couldn't be deleted then)
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { shared.borrow().rt.spawn(mirror::remove_left()); }
-        // Spotify playback took the app down last time (it can, for some accounts): signed out of it, and said
-        if omnipulse_core::spotify_engine::spe_crashed_last_time() {
-            if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("Spotify playback closed the app last time, so it's been signed out of it. A free Spotify account needs your own free app keys: Settings > Accounts.".into()); }
+        // plugins the update list offers to those who used what they give (offers.rs): a moment after starting
+        if std::env::var_os("OMNIPULSE_SELFTEST").is_none() {
+            let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+            rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                let Ok(list) = updater::stable_list().await else { return };
+                if offers::check(list).await.is_empty() { return; }
+                let _ = weak.upgrade_in_event_loop(|_| SHARED.with(|s| { if let Some(sh) = s.borrow().clone() { plugins_start(&sh); paint_settings(&sh.borrow()); } }));
+            });
         }
         // hosting when the app closed (an update) and opened again soon after: picked up again
         let s = shared.clone();
@@ -19731,6 +19897,11 @@ fn main() -> Result<(), slint::PlatformError> {
             return go(&s, Place::Page("mod".into()));
         }
         if let Some(id) = key.strip_prefix("plugOn_").or_else(|| key.strip_prefix("plugRun_")) {
+            // (YouTube Music's plugin: its page, with its playback helpers)
+            if omnipulse_core::plugins::list().into_iter().any(|p| p.manifest.id == id && p.manifest.capabilities.iter().any(|c| c == "youtube-music")) {
+                if let Some(ui) = s.borrow().ui.upgrade() { ui.set_set_cat("Plugins".into()); }
+                return panel_open(&s, "youtube");
+            }
             // (an addon: its settings page on its site (<its address>/configure), in your browser)
             if let Some(base) = omnipulse_core::plugins::list().into_iter().find(|p| p.manifest.id == id).map(|p| p.manifest.addon).filter(|a| !a.is_empty()) {
                 let url = format!("{}/configure", base.trim_end_matches('/'));
@@ -20646,6 +20817,15 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_close_window(move || close_or_tray(&s));
     let s = shared.clone();
     ui.window().on_close_requested(move || { close_or_tray(&s); slint::CloseRequestResponse::KeepWindowShown });
+    // (a page's web view (an alert's preview, Mod View) can hold the keyboard: Windows leaves it there when the
+    // app itself is clicked, so a box showed its cursor and nothing could be typed. A click on the app takes it back)
+    {
+        use slint::winit_030::{winit::event::{ElementState, WindowEvent}, EventResult, WinitWindowAccessor};
+        ui.window().on_winit_window_event(|w, e| {
+            if matches!(e, WindowEvent::MouseInput { state: ElementState::Pressed, .. }) { keyboard_back(w); }
+            EventResult::Propagate
+        });
+    }
 
     // the media keys and the tray (made here, on the window's thread, which has the message loop they need)
     let desk = desktop::Desktop::start();
@@ -20865,6 +21045,13 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("musicdock") { vec![(5, "widgeton"), (6, "size:900:700"), (24, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("simplecat") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "sayacts"), (12, "simple:fold:alerts"), (14, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("stepwords") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:add"), (12, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("ytplugin") { vec![(6, "size:1500:950"), (10, "ytprobe:pendulum colourfast"), (40, "openpanel:youtube"), (46, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("spplugin") { vec![(6, "size:1500:950"), (10, "spprobe"), (30, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("simplereq") { vec![(6, "size:1500:950"), (7, "flowsdemo"), (9, "reqpl"), (11, "simple:mode:simple"), (13, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("ytcog") { vec![(6, "size:1500:950"), (8, "nav:settings"), (10, "cat:Plugins"), (13, "more:plugOn_youtube-music"), (17, "end")] }
+            // (the Library's top in windows of every width, the queue open too; then a playlist's buttons, all of them)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("narrowtop") { vec![(5, "tabstyle"), (6, "size:937:1162"), (7, "fakelib"), (9, "trackview:wall"), (11, "size:820:900"), (13, "queueopen"), (14, "sortup"), (15, "size:1700:900"), (17, "plpills"), (19, "size:821:900"), (21, "queueshut"), (23, "end")] }
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("libtop") { vec![(6, "size:1500:950"), (8, "nav:library"), (12, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("chartsel") { vec![(6, "size:1500:950"), (7, "flowsdemo"), (9, "chartdemo"), (11, "chart:sel:2"), (13, "chart:sel:9"), (15, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("tpwave") { vec![(6, "size:1500:950"), (8, "tpwave"), (11, "size:1500:951"), (12, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("remix") { vec![(6, "size:1500:950"), (8, "fakeremix"), (12, "size:1500:951"), (13, "end")] }
@@ -20872,6 +21059,9 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("stepedit") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:edit:7:1"), (11, "wiz:cancel"), (12, "simple:edit:7:-1"), (13, "wiz:focus:1"), (14, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("simplewiz") { vec![(6, "size:1500:950"), (8, "flowsdemo"), (10, "simple:add"), (12, "wiz:start:command"), (13, "wiz:next"), (14, "wiz:do:say"), (15, "wiz:do:sound"), (17, "wiz:next"), (19, "wiz:word:0:1"), (21, "wiz:next"), (23, "wiz:save"), (25, "simple:delete:3"), (27, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertpage") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (11, "ppress:alEdit:follow"), (13, "click:933,513"), (14, "keys:Pals"), (16, "click:933,587"), (17, "keys:Yo {user}"), (21, "click:456,429"), (23, "sidesfirst"), (24, "scroll:400"), (26, "sideopen"), (27, "mifake"), (29, "scroll:1200"), (31, "sidesfirst"), (33, "end")] }
+            // (typing on an alert's page with its live preview up, through Windows: the box, then the canvas, each
+            // after the preview's had the keyboard)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertfocus") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (15, "whofocus"), (16, "livefocus"), (17, "whofocus"), (20, "winclick:933,587"), (21, "whofocus"), (22, "winkeys:pals"), (24, "whofocus"), (25, "livefocus"), (26, "winclick:725,252"), (27, "winkeys:hello"), (29, "whofocus"), (31, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alerttype") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (12, "click:725,284"), (13, "keys:Hello"), (15, "sideopen"), (40, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertedit") { vec![(6, "size:1500:950"), (8, "openpanel:alerts"), (10, "ppress:alEdit:follow"), (13, "mifake"), (15, "scroll:350"), (17, "end")] }
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("previews") { vec![(6, "size:1500:950"), (8, "openpanel:widget"), (12, "scroll:500"), (14, "openpanel:multichat"), (18, "end")] }
@@ -21254,6 +21444,36 @@ fn main() -> Result<(), slint::PlatformError> {
                 w if w.starts_with("flowpick:") => ui.invoke_flow_pick(w[9..].parse().unwrap_or(0)),
                 // (Library or Rediscover: List or Tiles)
                 // (a YouTube song played by its video, "playyt:<id>|<title>|<artist>|<ms>", no search; and a jump in it)
+                // (YouTube Music through its plugin: a search, and the first song's audio address, printed)
+                w if w.starts_with("ytprobe:") => {
+                    let q = w[8..].to_string();
+                    s.borrow().rt.spawn(async move {
+                        println!("selftest: yt available {}", omnipulse_core::youtube::available());
+                        match omnipulse_core::youtube::search(&q).await {
+                            Ok(l) => {
+                                println!("selftest: yt search {} results, first {:?} by {:?}", l.len(), l.first().map(|t| t.title.clone()), l.first().map(|t| t.artists.clone()));
+                                if let Some(t) = l.first() { println!("selftest: yt stream {:?}", omnipulse_core::youtube::stream_url(&t.id, false).await.map(|u| u.split('?').next().unwrap_or("").to_string())); }
+                            }
+                            Err(e) => println!("selftest: yt search failed: {e}"),
+                        }
+                    });
+                }
+                "spprobe" => {
+                    s.borrow().rt.spawn(async move {
+                        println!("selftest: sp available {} signed in {} premium {:?}", omnipulse_core::spotify_engine::available(), omnipulse_core::spotify_engine::spe_signed_in(), omnipulse_core::spotify_engine::spe_premium());
+                        match omnipulse_core::spotify_engine::spe_stream_url("spotify:track:4cOdK2wGLETKBW3PvgPWqT").await {
+                            Ok(u) => {
+                                println!("selftest: sp stream address {}", u.split('?').next().unwrap_or(""));
+                                let r = reqwest::Client::new().get(&u).send().await.map(|r| r.status().as_u16());
+                                println!("selftest: sp stream asked: {r:?}");
+                                let bad = reqwest::Client::new().get(u.split("?k=").next().unwrap_or("").to_string() + "?k=wrong").send().await.map(|r| r.status().as_u16());
+                                println!("selftest: sp stream with a wrong key: {bad:?}");
+                            }
+                            Err(e) => println!("selftest: sp stream failed: {e}"),
+                        }
+                        println!("selftest: sp likes {:?}", omnipulse_core::spotify_engine::spe_liked(Vec::new()).await.map(|v| v.to_string().len()));
+                    });
+                }
                 w if w.starts_with("playyt:") => {
                     let f: Vec<&str> = w[7..].split('|').collect();
                     let t = Track { src: track::Src::YouTube(f[0].into()), key: format!("yt:{}", f[0]), title: f.get(1).unwrap_or(&"").to_string(), artist: f.get(2).unwrap_or(&"").to_string(), ms: f.get(3).and_then(|x| x.parse().ok()).unwrap_or(0), ..Default::default() };
@@ -21424,6 +21644,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 w if w.starts_with("setsearch:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { settings_search(&sh, &w[10..]); } }
                 w if w.starts_with("sethit:") => { if let Some(sh) = SHARED.with(|x| x.borrow().clone()) { set_hit(&sh, w[7..].parse().unwrap_or(0)); } }
                 w if w.starts_with("scroll:") => { ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position: slint::LogicalPosition::new(560.0, 400.0), delta_x: 0.0, delta_y: -(w[7..].parse::<f32>().unwrap_or(0.0)) }); }
+                "tabstyle" => ui.set_player_style("tab".into()),
+                "queueopen" => ui.set_queue_open(true),
+                "sortup" => { ui.set_sort_by("artist".into()); ui.set_sort_dir(1); }
+                "queueshut" => ui.set_queue_open(false),
+                // (the page made a playlist of yours, with every button it can have)
+                "plpills" => { ui.set_page("playlist".into()); ui.set_pl_share(true); ui.set_pl_own(true); ui.set_pl_merged(true); ui.set_pl_collab("Copy invite link".into()); }
                 w if w.starts_with("size:") => {
                     let v: Vec<f32> = w[5..].split(':').filter_map(|x| x.parse().ok()).collect();
                     if v.len() == 2 { ui.window().set_size(slint::LogicalSize::new(v[0], v[1])); }
@@ -21990,6 +22216,37 @@ fn main() -> Result<(), slint::PlatformError> {
                         ui.window().dispatch_event(WindowEvent::KeyPressed { text: c.to_string().into() });
                         ui.window().dispatch_event(WindowEvent::KeyReleased { text: c.to_string().into() });
                     });
+                }
+                // (the live preview given the keyboard, as a click on it would; then who has it)
+                "livefocus" => { LIVE.with(|l| if let Some(x) = l.borrow().as_ref() { let _ = x.0.focus(); }); }
+                "whofocus" => {
+                    let f = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() };
+                    let typed = PF_EDIT.with(|e| e.borrow().as_ref().map(|(_, v)| format!("heading {} main {}", v.get("e.head").cloned().unwrap_or_default(), v.get("e.main").cloned().unwrap_or_default()))).unwrap_or_default();
+                    println!("selftest: keyboard with {}; {typed}; preview {}", if Some(f) == window_hwnd_of(ui.window()) { "the app" } else if f.is_invalid() { "nobody (OmniPulse isn't the window in use)" } else { "a web view" }, LIVE.with(|l| l.borrow().is_some()));
+                }
+                // (a click and typing sent through Windows itself, so they land where Windows sends them, not
+                // straight into the app: "winclick:<x>,<y>", "winkeys:<letters>")
+                w if w.starts_with("winclick:") => {
+                    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE}};
+                    let xy: Vec<f32> = w[9..].split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    let k = ui.window().scale_factor();
+                    let at = LPARAM((((xy[1] * k) as isize) << 16) | (xy[0] * k) as isize);
+                    if let Some(h) = window_hwnd_of(ui.window()) { unsafe {
+                        let _ = PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), at);
+                        let _ = PostMessageW(Some(h), WM_LBUTTONDOWN, WPARAM(1), at);
+                        let _ = PostMessageW(Some(h), WM_LBUTTONUP, WPARAM(0), at);
+                    } }
+                }
+                w if w.starts_with("winkeys:") => {
+                    use windows::Win32::{Foundation::{LPARAM, WPARAM}, UI::{Input::KeyboardAndMouse::{GetFocus, MapVirtualKeyW, MAPVK_VK_TO_VSC}, WindowsAndMessaging::{PostMessageW, WM_KEYDOWN, WM_KEYUP}}};
+                    unsafe {
+                        let f = GetFocus();
+                        for c in w[8..].to_uppercase().bytes() {
+                            let scan = (MapVirtualKeyW(c as u32, MAPVK_VK_TO_VSC) as isize) << 16;
+                            let _ = PostMessageW(Some(f), WM_KEYDOWN, WPARAM(c as usize), LPARAM(scan | 1));
+                            let _ = PostMessageW(Some(f), WM_KEYUP, WPARAM(c as usize), LPARAM(scan | 1 | (3 << 30)));
+                        }
+                    }
                 }
                 // a click where a pointer would (pressed and let go), in the window's own coordinates
                 w if w.starts_with("click:") => {

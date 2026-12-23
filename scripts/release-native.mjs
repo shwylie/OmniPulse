@@ -73,14 +73,17 @@ if (!publish) {
 }
 const tag = "v" + version;
 const bigOf = big === undefined ? {} : { big: true, changes: big.split("|").map((c) => c.trim()).filter(Boolean) };
-const latestFor = (url) => JSON.stringify({ version, notes, channel, ...bigOf, pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: sig, url } } }, null, 2);
+// (plugins offered to those who used what they give, kept privately in docs/plugin-offers.json: their addresses on the relay, in its list only)
+const offersFile = "docs/plugin-offers.json";
+const plugins = existsSync(offersFile) ? JSON.parse(readFileSync(offersFile, "utf8")).map((o) => ({ id: o.id, version: o.version, url: `${RELAY}/updates/${o.key}`, sha256: o.sha256, need: o.need })) : [];
+const latestFor = (url, plugins = []) => JSON.stringify({ version, notes, channel, ...bigOf, ...(plugins.length ? { plugins } : {}), pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: sig, url } } }, null, 2);
 
 // Cloudflare: stable releases, the installer and then its list
 if (channel === "stable") {
   const r2 = (key, file, type) => run("npx", ["wrangler", "r2", "object", "put", "omnipulse-updates/" + key, "--file", file, "--content-type", type, "--remote"], { cwd: "jam-server" });
   r2(`download/${version}/${name}`, exe, "application/octet-stream");
   const cfLatest = join(tmpdir(), "latest-cf.json");
-  writeFileSync(cfLatest, latestFor(`${RELAY}/updates/download/${version}/${name}`));
+  writeFileSync(cfLatest, latestFor(`${RELAY}/updates/download/${version}/${name}`, plugins));
   r2(stay !== undefined ? `stay-${stay}/latest.json` : "stable/latest.json", cfLatest, "application/json");
   console.log("On Cloudflare.");
 }

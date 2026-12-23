@@ -1,7 +1,6 @@
 [workspace]
 resolver = "2"
-# (each crate there is: some are kept out of the public repository, and are only where they're worked on)
-members = ["src-tauri", "crates/*"]
+members = ["crates/app", "crates/audio", "crates/core", "crates/input", "crates/mix", "crates/pcmout", "crates/vis", "crates/websetup"]
 
 [profile.release]
 opt-level = "s"
@@ -18,11 +17,6 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
-
-# librespot-core with one change: a free account isn't exit(1) (which closed the whole app); see
-# vendor/librespot-core/src/session.rs check_catalogue, and VENDORED.md
-[patch.crates-io]
-librespot-core = { path = "vendor/librespot-core" }
 
 # Quick builds, for trying changes (the screenshot self-tests): optimised, but without the slow whole-program
 # steps, and kept between builds. `cargo build --profile quick -p omnipulse` (target/quick/). Releases use release.

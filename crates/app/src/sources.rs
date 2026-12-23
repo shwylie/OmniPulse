@@ -154,7 +154,7 @@ async fn sp_likes_read(known: Option<&std::collections::HashSet<String>>) -> (Ve
 async fn sp_likes_library(kept: &[Track]) -> Option<Vec<Track>> {
     if !core::spotify_engine::spe_signed_in() { return None; }
     let known: Vec<String> = kept.iter().filter_map(|t| t.key.strip_prefix("sp:").map(String::from)).collect();
-    let v = match again_if_busy(|| core::spotify_library::spe_liked(known.clone())).await {
+    let v = match again_if_busy(|| core::spotify_engine::spe_liked(known.clone())).await {
         Ok(v) => v,
         Err(e) => { core::diag::note(&format!("likes: Spotify's library failed: {e}: the Web API instead")); return None; }
     };
@@ -307,7 +307,7 @@ pub async fn playlists() -> Vec<Playlist> {
     // (Spotify's own playlist service first, when signed in that way: the Web API's allowance untouched)
     let mut sp_done = false;
     if core::spotify::spotify_signed_in() && core::spotify_engine::spe_signed_in() {
-        match again_if_busy(core::spotify_library::spe_playlists).await {
+        match again_if_busy(core::spotify_engine::spe_playlists).await {
             Ok(v) => {
                 let kept = sp_lists_load();
                 for p in v.as_array().cloned().unwrap_or_default() {
@@ -398,14 +398,14 @@ pub async fn search(q: &str) -> Vec<Track> {
     };
     // MusicBrainz: its songs play from YouTube Music, so only while that can play (yt-dlp here)
     let mb = async {
-        if !MUSICBRAINZ.load(std::sync::atomic::Ordering::Relaxed) || core::tools::ytdlp_path().is_none() {
+        if !MUSICBRAINZ.load(std::sync::atomic::Ordering::Relaxed) || !core::youtube::available() {
             return Vec::new();
         }
         core::musicbrainz::search(q).await.map(|l| l.iter().filter_map(Track::musicbrainz).collect()).unwrap_or_default()
     };
     // Deezer's and Apple's catalogues (no account): their songs play from YouTube Music too
     let cat = async {
-        if !CATALOG.load(std::sync::atomic::Ordering::Relaxed) || core::tools::ytdlp_path().is_none() {
+        if !CATALOG.load(std::sync::atomic::Ordering::Relaxed) || !core::youtube::available() {
             return Vec::new();
         }
         core::catalog::search(q).await.map(|l| l.iter().filter_map(Track::catalog).collect()).unwrap_or_default()
@@ -470,7 +470,7 @@ pub async fn search_found(q: &str) -> (Vec<Found>, Vec<Found>, Vec<Found>) {
         }
     };
     let sc = |path: String| async move { if sc_on { core::soundcloud::api_get(sc_path(path)).await.unwrap_or_default() } else { Value::Null } };
-    let dz_on = CATALOG.load(std::sync::atomic::Ordering::Relaxed) && core::tools::ytdlp_path().is_some();
+    let dz_on = CATALOG.load(std::sync::atomic::Ordering::Relaxed) && core::youtube::available();
     let dz_path = format!("/search/artist?limit=10&q={enc}");
     let (sp_art, sp_alb, sp_pl, sc_users, sc_pl, yt_art, yt_pl, dz_art) = tokio::join!(
         sp("artist"), sp("album"), sp("playlist"),

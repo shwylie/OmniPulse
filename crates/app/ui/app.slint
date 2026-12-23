@@ -2149,12 +2149,14 @@ component FlowChart inherits Rectangle {
     // (a box opened out: moved into view, all of it if it fits)
     function reveal() {
         if root.sel < -1 { return; }
-        let left = cin.x + max(0px, root.selx - 8px);
-        let top = cin.y + max(0px, root.sely - 8px);
-        let w = max(root.selw + 16px, 400px);
+        let left = cin.x + max(0px, root.selx - 12px);
+        let top = cin.y + max(0px, root.sely - 12px);
+        let w = root.selw + 24px;
+        // (in the part of the chart the settings panel leaves clear)
+        let room = fl.width - root.panel-w - 20px;
         let lo = min(0px, fl.width - fl.content-width);
-        fl.viewport-x = max(lo, min(0px, min(12px - left, max(fl.viewport-x, fl.width - 12px - left - w))));
-        fl.viewport-y = max(min(0px, fl.height - fl.content-height), min(0px, min(54px - top, max(fl.viewport-y, fl.height - 12px - top - 420px))));
+        fl.viewport-x = max(lo, min(0px, min(12px - left, max(fl.viewport-x, room - left - w))));
+        fl.viewport-y = max(min(0px, fl.height - fl.content-height), min(0px, min(54px - top, max(fl.viewport-y, fl.height - 12px - top - 120px))));
     }
     changed sel => { root.reveal(); }
     changed selx => { root.reveal(); }
@@ -2183,8 +2185,9 @@ component FlowChart inherits Rectangle {
     fl := Rectangle {
         in-out property <length> viewport-x;
         in-out property <length> viewport-y;
-        property <length> content-width: max(root.cw, self.width);
-        property <length> content-height: max(root.ch + 40px, self.height, root.sel >= -1 ? root.sely + 640px : 0px);
+        // (room to its right for the settings panel, so the last boxes can be brought clear of it)
+        property <length> content-width: max(root.cw + (root.sel >= -1 ? root.panel-w + 20px : 0px), self.width);
+        property <length> content-height: max(root.ch + 40px, self.height);
         // (under everything, and around it: a press on nothing pans; a click on nothing picks nothing; the wheel,
         // anywhere over the chart, zooms)
         pan := TouchArea {
@@ -2283,10 +2286,12 @@ component FlowChart inherits Rectangle {
                 height: b.h;
                 property <color> c: root.tone(b.tone);
                 border-radius: 12px * root.zoom;
-                background: cba.has-hover ? Theme.elevated : Theme.panel;
+                background: b.sel ? Theme.panel.mix(self.c, 0.82) : cba.has-hover ? Theme.elevated : Theme.panel;
                 border-width: b.sel ? 2px : 1px;
                 border-color: b.sel ? self.c : b.tone == 1 ? Theme.line : self.c.with-alpha(0.65);
-                drop-shadow-blur: b.sel || b.tone == 0 ? 14px : 0px;
+                drop-shadow-blur: b.sel ? 22px : b.tone == 0 ? 14px : 0px;
+                // (the picked one: a ring of its colour around it, its settings in the panel beside the chart)
+                if b.sel: Rectangle { x: -6px; y: -6px; width: parent.width + 12px; height: parent.height + 12px; border-radius: 12px * root.zoom + 6px; border-width: 2px; border-color: parent.c.with-alpha(0.5); }
                 drop-shadow-color: self.c.with-alpha(0.35);
                 HorizontalLayout {
                     padding-left: 12px * root.zoom;
@@ -2350,60 +2355,6 @@ component FlowChart inherits Rectangle {
                 border-color: Theme.accent.with-alpha(0.8);
                 Glyph { d: Icons.add; width: 13px * root.zoom; height: 13px * root.zoom; fill: p.on ? Theme.on-accent : Theme.text; }
                 cpa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.act(p.act); } }
-            }
-            // (the box picked, opened out where it is)
-            if root.sel == -1: Rectangle {
-                x: max(0px, root.selx - 8px);
-                y: max(0px, root.sely - 8px);
-                width: max(root.selw + 16px, 400px);
-                height: ctc.preferred-height;
-                drop-shadow-blur: 26px;
-                drop-shadow-color: #000000aa;
-                border-radius: 12px;
-                TouchArea { }
-                ctc := FlowCard {
-                    narrow: true;
-                    badge: "WHEN";
-                    trigger: true;
-                    menu: root.trigger-menu;
-                    label: root.trig.label;
-                    menu-query(t) => { root.trig-menu-query(t); }
-                    note: root.trig.note;
-                    fields: root.trig.fields;
-                    type-picked(k) => { root.trig-type(k); }
-                    changed(i, v) => { root.field(-1, i, v); }
-                    picked(i, k) => { root.field(-1, i, "\u{2}" + k); }
-                }
-                IconButton { x: parent.width - 40px; y: 12px; d: Icons.close; size: 28px; tip: "Done"; clicked => { root.act("sel:none"); } }
-            }
-            if root.sel >= 0 && root.sel < root.steps.length: Rectangle {
-                x: max(0px, root.selx - 8px);
-                y: max(0px, root.sely - 8px);
-                width: max(root.selw + 16px, 400px);
-                height: csc.preferred-height;
-                drop-shadow-blur: 26px;
-                drop-shadow-color: #000000aa;
-                border-radius: 12px;
-                TouchArea { }
-                csc := FlowCard {
-                    narrow: true;
-                    badge: root.sel + 1;
-                    menu: root.step-menu;
-                    label: root.steps[root.sel].label;
-                    menu-query(t) => { root.query(t); }
-                    note: root.steps[root.sel].note;
-                    fields: root.steps[root.sel].fields;
-                    first: root.block || root.sel == 0;
-                    last: root.block || root.sel == root.steps.length - 1;
-                    type-picked(k) => { root.step-type(root.sel, k); }
-                    changed(f, v) => { root.field(root.sel, f, v); }
-                    picked(f, k) => { root.field(root.sel, f, "\u{2}" + k); }
-                    up => { root.act("move:-1"); }
-                    down => { root.act("move:1"); }
-                    remove => { root.act("del:" + root.sel); }
-                    copy => { root.copy-step(root.sel); }
-                }
-                IconButton { x: parent.width - 40px; y: 12px; d: Icons.close; size: 28px; tip: "Done"; clicked => { root.act("sel:none"); } }
             }
             // (beside the + picked: what to add there; to its left if there's no room on its right)
             if root.ins != "": Rectangle {
@@ -2487,11 +2438,69 @@ component FlowChart inherits Rectangle {
         IconButton { d: Icons.add; size: 30px; tip: "Zoom In. Or scroll over the chart."; clicked => { root.act("zoom:in"); } }
         IconButton { d: Icons.fit; size: 30px; tip: "Fit It All In. Drag the empty part to move around, or use the arrow keys."; clicked => { root.act("zoom:fit:" + (fl.width / 1px) + ":" + (fl.height / 1px)); } }
     }
+    // (the box picked: lit where it is, all of its settings in a panel down the chart's right side)
+    property <length> panel-w: min(420px, root.width * 0.48);
+    if root.sel >= -1 && (root.sel == -1 || root.sel < root.steps.length): Rectangle {
+        x: root.width - self.width - 10px;
+        y: 10px;
+        width: root.panel-w;
+        height: root.height - 20px;
+        border-radius: 12px;
+        background: Theme.elevated;
+        border-width: 1px;
+        border-color: (root.sel == -1 ? root.tone(0) : Theme.accent-2).with-alpha(0.7);
+        drop-shadow-blur: 26px;
+        drop-shadow-color: #000000aa;
+        clip: true;
+        TouchArea { }
+        ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            VerticalLayout {
+                alignment: start;
+                if root.sel == -1: FlowCard {
+                    narrow: true;
+                    badge: "WHEN";
+                    trigger: true;
+                    menu: root.trigger-menu;
+                    label: root.trig.label;
+                    menu-query(t) => { root.trig-menu-query(t); }
+                    note: root.trig.note;
+                    fields: root.trig.fields;
+                    type-picked(k) => { root.trig-type(k); }
+                    changed(i, v) => { root.field(-1, i, v); }
+                    picked(i, k) => { root.field(-1, i, "\u{2}" + k); }
+                }
+                if root.sel >= 0 && root.sel < root.steps.length: FlowCard {
+                    narrow: true;
+                    badge: root.sel + 1;
+                    menu: root.step-menu;
+                    label: root.steps[root.sel].label;
+                    menu-query(t) => { root.query(t); }
+                    note: root.steps[root.sel].note;
+                    fields: root.steps[root.sel].fields;
+                    first: root.block || root.sel == 0;
+                    last: root.block || root.sel == root.steps.length - 1;
+                    type-picked(k) => { root.step-type(root.sel, k); }
+                    changed(f, v) => { root.field(root.sel, f, v); }
+                    picked(f, k) => { root.field(root.sel, f, "\u{2}" + k); }
+                    up => { root.act("move:-1"); }
+                    down => { root.act("move:1"); }
+                    remove => { root.act("del:" + root.sel); }
+                    copy => { root.copy-step(root.sel); }
+                }
+            }
+        }
+        IconButton { x: parent.width - 40px; y: 12px; d: Icons.close; size: 28px; tip: "Done"; clicked => { root.act("sel:none"); } }
+    }
 }
 
 /// Settings > Chatbot > Actions, Simple: Quick Setup's switches, then your rules as sentences
 component SimpleView inherits VerticalLayout {
     in property <[QuickTile]> quick;
+    /// Song Requests on, and the playlist they also go into: "None" then your playlists, the one picked
+    in property <bool> req-on;
+    in property <[string]> req-pls;
+    in property <int> req-pl;
     in property <[SimpleRule]> rules;
     in property <bool> undo;
     callback act(string);
@@ -2545,6 +2554,31 @@ component SimpleView inherits VerticalLayout {
                         }
                         CenterToggle { checked: q.on; toggled => { root.act("quick:" + q.id); } }
                     }
+                }
+            }
+            // (Song Requests on: the playlist they also go into, here as on their settings page)
+            if root.req-on: Rectangle {
+                height: rpl.preferred-height;
+                border-radius: 12px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                rpl := HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 14px;
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text { text: "Add Song Requests to a Playlist"; color: Theme.text; font-size: 13px; font-weight: 700; }
+                        Text {
+                            text: root.req-pls.length > 1 ? "Every request also goes into this playlist, as well as the queue. Each song shows who asked for it."
+                                : "Make a playlist in OmniPulse first. Then every request can go into it too, marked with who asked for it.";
+                            color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                        }
+                    }
+                    if root.req-pls.length > 1: VerticalLayout { alignment: center; Dropdown { options: root.req-pls; current: root.req-pl; placeholder: "None"; picked(k) => { root.act("reqpl:" + k); } } }
                 }
             }
             HorizontalLayout {
@@ -9632,6 +9666,109 @@ component PlatCard inherits Rectangle {
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
 }
 
+/// How a page's tracks are shown, one picked (`two`: on two lines, where it's too narrow for one)
+component TrackViews inherits Rectangle {
+    in property <string> view;
+    in property <bool> two;
+    callback pick(string);
+    width: (root.two ? max(l1.preferred-width, l2.preferred-width) : l1.preferred-width) + 8px;
+    height: 52px + (root.two ? 36px : 0px);
+    Rectangle { y: 7px; height: root.two ? 74px : 38px; border-radius: 19px; border-width: 1px; border-color: Theme.line; }
+    l1 := HorizontalLayout {
+        x: 4px;
+        y: 10px;
+        width: self.preferred-width;
+        height: 32px;
+        spacing: 4px;
+        for k[i] in root.two ? ["list", "compact", "tiles"] : ["list", "compact", "tiles", "wall", "shelves", "dated"]: Chip {
+            label: ["List", "Compact", "Tiles", "Cover Wall", "Shelves", "By Date Liked"][i];
+            on: root.view == k;
+            clicked => { root.pick(k); }
+        }
+    }
+    l2 := HorizontalLayout {
+        x: 4px;
+        y: 46px;
+        width: self.preferred-width;
+        height: 32px;
+        spacing: 4px;
+        visible: root.two;
+        for k[i] in ["wall", "shelves", "dated"]: Chip {
+            label: ["Cover Wall", "Shelves", "By Date Liked"][i];
+            on: root.view == k;
+            clicked => { root.pick(k); }
+        }
+    }
+}
+
+/// The Library's sort: Artist or Title, clicked through (A to Z, Z to A, off)
+component TrackSort inherits Rectangle {
+    in property <string> by;
+    in property <int> dir;
+    callback pick(string);
+    width: l.preferred-width + 8px;
+    height: 52px;
+    Rectangle { y: 7px; height: 38px; border-radius: 19px; border-width: 1px; border-color: Theme.line; }
+    l := HorizontalLayout {
+        x: 4px;
+        y: 10px;
+        width: self.preferred-width;
+        height: 32px;
+        spacing: 4px;
+        for k[i] in ["artist", "title"]: Chip {
+            label: (i == 0 ? "Artist" : "Title") + (root.by == k ? (root.dir > 0 ? " ↑" : " ↓") : "");
+            on: root.by == k;
+            clicked => { root.pick(k); }
+        }
+    }
+}
+
+/// A playlist's own buttons (`two`: on two lines, where they're too many for one)
+component PlaylistPills inherits VerticalLayout {
+    in property <bool> share;
+    in property <bool> sc;
+    in property <bool> sp;
+    in property <string> collab;
+    in property <bool> own;
+    in property <bool> merged;
+    in property <bool> two;
+    callback act(string);
+    alignment: center;
+    spacing: 8px;
+    HorizontalLayout {
+        alignment: start;
+        spacing: 14px;
+        // (right-click: its SoundCloud or Spotify link on its own, as the web app's)
+        if root.share: Rectangle {
+            width: shp.width;
+            height: shp.height;
+            shp := Pill { tip: "Share songs from every platform together. Right-click for the SoundCloud or Spotify link."; label: "Share"; right-click(x, y) => { shm.open(x, y); } clicked => { root.act("share"); } }
+            shm := CtxMenu {
+                width: 100%; height: 100%;
+                items: [
+                    { label: "Copy SoundCloud Link", show: root.sc },
+                    { label: "Copy Spotify Link", show: root.sp },
+                    { label: "This isn't on SoundCloud or Spotify yet. Add a song from one of them first.", show: !root.sc && !root.sp }
+                ];
+                picked(n, k) => {
+                    if (n == 0) { root.act("link:soundcloud"); }
+                    if (n == 1) { root.act("link:spotify"); }
+                }
+            }
+        }
+        if root.collab != "": Pill { label: root.collab; clicked => { root.act("collab"); } }
+        if root.own: Pill { label: "Export"; tip: "Sends the SoundCloud songs to a SoundCloud playlist and the Spotify songs to a Spotify playlist. Doing it again updates them."; clicked => { root.act("export"); } }
+        if root.merged && !root.two: Pill { label: "Unmerge"; tip: "Take out what each playlist combined into this one brought"; clicked => { root.act("unmerge"); } }
+        if root.own && !root.two: Pill { label: "Delete Playlist"; clicked => { root.act("delete"); } }
+    }
+    if root.two && (root.own || root.merged): HorizontalLayout {
+        alignment: start;
+        spacing: 14px;
+        if root.merged: Pill { label: "Unmerge"; tip: "Take out what each playlist combined into this one brought"; clicked => { root.act("unmerge"); } }
+        if root.own: Pill { label: "Delete Playlist"; clicked => { root.act("delete"); } }
+    }
+}
+
 export component AppWindow inherits Window {
     // (under everything, the window's size: changed by Repaint.flip, so all of it's drawn again)
     Rectangle { x: 0; y: 0; width: root.width; height: root.height; background: Repaint.flip ? #00000001 : #00000000; }
@@ -9641,7 +9778,7 @@ export component AppWindow inherits Window {
     changed height => { Win.h = self.height; root.window-resized(); }
     title: root.app-name != "" ? root.app-name : "OmniPulse";
     // (the window's own icon: Task Manager's Apps list and Alt+Tab take it from the window, not the exe)
-    icon: @image-url("../../../src-tauri/icons/128x128.png");
+    icon: @image-url("../../../icons/128x128.png");
     // Settings > App > Display Name: in the title bar and the taskbar (the web app's appName)
     in-out property <string> app-name;
     callback app-name-changed(string);
@@ -10037,6 +10174,9 @@ export component AppWindow inherits Window {
     // the chatbot's Simple view and its command wizard (simple.rs)
     in-out property <bool> simple-view: true;
     in property <[QuickTile]> simple-quick;
+    in property <bool> simple-req-on;
+    in property <[string]> simple-req-pls;
+    in property <int> simple-req-pl;
     in property <[SimpleRule]> simple-rules;
     in property <bool> simple-undo;
     in-out property <bool> wiz-open;
@@ -11112,8 +11252,16 @@ export component AppWindow inherits Window {
                 }
             }
             // ---------- the page ----------
-            Rectangle {
+            // (as wide as the space it has, never as its widest row: one too long pushed the top bar's Settings
+            // wheel out of the window)
+            pgbox := Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                // (how wide its rows can be: noted as the width changes, as a row can't be sized by what it's in)
+                property <length> room: 1000px;
+                init => { self.room = self.width - 48px; }
+                changed width => { self.room = self.width - 48px; }
                 background: root.settings-look ? root.settings-panel : Theme.panel;
                 border-radius: Theme.panel-radius;
                 clip: true;
@@ -11152,7 +11300,7 @@ export component AppWindow inherits Window {
                             Glyph { d: Icons.search; x: 16px; width: 20px; height: 20px; fill: Theme.muted; }
                             if root.search-text == "": Text {
                                 x: 48px;
-                                text: root.page == "settings" ? "Search settings" : root.page == "search" ? "Search everywhere" : "Search this page, or Enter for everywhere";
+                                text: root.page == "settings" ? "Search settings" : root.page == "search" ? "Search everywhere" : pgbox.room < 500px ? "Search this page" : "Search this page, or Enter for everywhere";
                                 color: Theme.muted;
                                 font-size: 14px;
                                 vertical-alignment: center;
@@ -11266,9 +11414,9 @@ export component AppWindow inherits Window {
                         }
                     }
                     // Remix My Library: its own page (as the artist page's third idea): this batch's covers as a dim wall
-                    // behind it, its name large, and the first four big on the right; the list under it
+                    // behind it, its name large; the list under it
                     if root.page == "remix" && root.page-kind == "tracks": Rectangle {
-                        height: 330px;
+                        height: 250px;
                         property <length> gap: 12px;
                         property <length> t: (self.height - 2 * self.gap) / 3;
                         property <int> cols: max(1, floor((self.width + self.gap) / (self.t + self.gap)));
@@ -11302,37 +11450,6 @@ export component AppWindow inherits Window {
                                     VerticalLayout { alignment: center; Pill { label: "New Batch"; d: Icons.refresh; tip: "Other remixes and covers, of other songs of yours"; clicked => { root.refresh(); } } }
                                 }
                             }
-                            // (the first four, big: a click plays one)
-                            if root.rows.length > 0: VerticalLayout {
-                                alignment: center;
-                                width: 460px;
-                                GridLayout {
-                                    spacing: 12px;
-                                    for k in [0, 1, 2, 3]: Rectangle {
-                                        row: floor(k / 2);
-                                        col: mod(k, 2);
-                                        visible: k < root.rows.length;
-                                        height: 146px;
-                                        border-radius: 14px;
-                                        background: rfa.has-hover ? Theme.elevated : Theme.elevated.with-alpha(0.85);
-                                        border-width: 1px;
-                                        border-color: rfa.has-hover ? Theme.accent : Theme.line;
-                                        if k < root.rows.length: HorizontalLayout {
-                                            padding: 10px;
-                                            spacing: 10px;
-                                            VerticalLayout { alignment: start; Cover { width: 64px; height: 64px; art: root.rows[k].art; initial: ""; } }
-                                            VerticalLayout {
-                                                alignment: start;
-                                                spacing: 3px;
-                                                Text { text: root.rows[k].title; color: Theme.text; font-size: 13px; font-weight: 700; wrap: word-wrap; max-height: 52px; overflow: elide; }
-                                                Text { text: root.rows[k].artist; color: Theme.muted; font-size: 12px; overflow: elide; }
-                                                Text { text: root.rows[k].album; color: Theme.accent; font-size: 11px; wrap: word-wrap; max-height: 44px; overflow: elide; }
-                                            }
-                                        }
-                                        rfa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.play-row(k); } }
-                                    }
-                                }
-                            }
                         }
                     }
                     if root.page != "artist" && root.page != "remix" && root.page-kind != "now" && root.page-kind != "mod" && !root.album-head: HorizontalLayout {
@@ -11363,16 +11480,18 @@ export component AppWindow inherits Window {
                             Text { text: root.set-cat; color: Theme.text; font-size: 44px; font-weight: 800; font-family: Theme.head-font; overflow: elide; vertical-alignment: center; }
                         }
                         // (the Library's REMIX: Remix My Library, a new batch each time)
-                        if root.page == "library": VerticalLayout { alignment: center; Rectangle {
-                            width: rxl.preferred-width + 54px;
-                            height: 40px;
-                            GradFill { r: 20px; fill: @linear-gradient(90deg, Theme.accent 0%, Theme.accent-2 100%); tl: Theme.accent; bl: Theme.accent; tr: Theme.accent-2; br: Theme.accent-2; }
+                        if root.page == "library": VerticalLayout { alignment: center; padding-top: 4px; Rectangle {
+                            // (as tall as the title's capitals: its top level with theirs, its foot on their line;
+                            // the title's box is taller below them (its "y"), so it's nudged down to meet them)
+                            width: rxl.preferred-width + 46px;
+                            height: 30px;
+                            GradFill { r: 15px; fill: @linear-gradient(90deg, Theme.accent 0%, Theme.accent-2 100%); tl: Theme.accent; bl: Theme.accent; tr: Theme.accent-2; br: Theme.accent-2; }
                             opacity: rxa.pressed ? 0.85 : rxa.has-hover ? 1 : 0.92;
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 8px;
-                                VerticalLayout { alignment: center; Glyph { d: Icons.shuffle; width: 16px; height: 16px; fill: Theme.on-accent; } }
-                                rxl := Text { text: "REMIX"; color: Theme.on-accent; font-size: 14px; font-weight: 800; letter-spacing: 2px; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; Glyph { d: Icons.shuffle; width: 14px; height: 14px; fill: Theme.on-accent; } }
+                                rxl := Text { text: "REMIX"; color: Theme.on-accent; font-size: 13px; font-weight: 800; letter-spacing: 2px; vertical-alignment: center; }
                             }
                             TipSpot { hover: rxa.has-hover; tip: "Remixes and covers of songs you've liked: a new batch each time"; }
                             rxa := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.open-remix(); } }
@@ -11432,7 +11551,7 @@ export component AppWindow inherits Window {
                     }
                     // play the page, shuffle it; Favourites only on the right
                     if root.page-kind == "tracks" && root.page != "remix": HorizontalLayout {
-                        spacing: 14px;
+                        spacing: pgbox.room < 420px ? 4px : 14px;
                         padding-top: 10px;
                         padding-bottom: 6px;
                         Rectangle {
@@ -11458,72 +11577,12 @@ export component AppWindow inherits Window {
                             sha := TouchArea { enabled: root.rows.length > 0; clicked => { Tips.on = false; root.shuffle(); } }
                         }
                         // a playlist's own: Share, Invite collaborators (or its invite link), Delete playlist, as the web app's
-                        // (right-click: its SoundCloud or Spotify link on its own, as the web app's)
-                        if root.page == "playlist" && root.pl-share: Rectangle {
-                            width: shp.width;
-                            shp := Pill { tip: "Share songs from every platform together. Right-click for the SoundCloud or Spotify link."; label: "Share"; y: 7px; right-click(x, y) => { shm.open(x, y); } clicked => { root.page-pl("share"); } }
-                            shm := CtxMenu {
-                                width: 100%; height: 100%;
-                                items: [
-                                    { label: "Copy SoundCloud Link", show: root.pl-sc },
-                                    { label: "Copy Spotify Link", show: root.pl-sp },
-                                    { label: "This isn't on SoundCloud or Spotify yet. Add a song from one of them first.", show: !root.pl-sc && !root.pl-sp }
-                                ];
-                                picked(n, k) => {
-                                    if (n == 0) { root.page-pl("link:soundcloud"); }
-                                    if (n == 1) { root.page-pl("link:spotify"); }
-                                }
-                            }
-                        }
-                        if root.page == "playlist" && root.pl-collab != "": Rectangle { width: rp0.width; rp0 := Pill { label: root.pl-collab; y: 7px; clicked => { root.page-pl("collab"); } } }
-                        if root.page == "playlist" && root.pl-own: Rectangle { width: rp1.width; rp1 := Pill { label: "Export"; tip: "Sends the SoundCloud songs to a SoundCloud playlist and the Spotify songs to a Spotify playlist. Doing it again updates them."; y: 7px; clicked => { root.page-pl("export"); } } }
-                        if root.page == "playlist" && root.pl-merged: Rectangle { width: rp2.width; rp2 := Pill { label: "Unmerge"; tip: "Take out what each playlist combined into this one brought"; y: 7px; clicked => { root.page-pl("unmerge"); } } }
-                        if root.page == "playlist" && root.pl-own: Rectangle { width: rp3.width; rp3 := Pill { label: "Delete Playlist"; y: 7px; clicked => { root.page-pl("delete"); } } }
+                        if root.page == "playlist" && pgbox.room >= 880px: PlaylistPills { share: root.pl-share; sc: root.pl-sc; sp: root.pl-sp; collab: root.pl-collab; own: root.pl-own; merged: root.pl-merged; act(a) => { root.page-pl(a); } }
                         Rectangle { horizontal-stretch: 1; }
-                        // (Library and Rediscover: a list, or tiles)
-                        if (root.page == "library" || root.page == "rediscover") && root.page-kind == "tracks": Rectangle {
-                            width: viewbox.width;
-                            viewbox := Rectangle {
-                                y: 7px;
-                                height: 38px;
-                                width: views.preferred-width + 8px;
-                                border-radius: 19px;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                views := HorizontalLayout {
-                                    x: 4px;
-                                    y: 3px;
-                                    spacing: 4px;
-                                    for k[i] in ["list", "compact", "tiles", "wall", "shelves", "dated"]: Chip {
-                                        label: ["List", "Compact", "Tiles", "Cover Wall", "Shelves", "By Date Liked"][i];
-                                        on: root.track-view == k;
-                                        clicked => { root.track-view = k; root.track-view-set(k); }
-                                    }
-                                }
-                            }
-                        }
+                        // (Library and Rediscover: a list, or tiles; on a line of their own when they don't all fit here)
+                        if (root.page == "library" || root.page == "rediscover") && pgbox.room >= 930px: TrackViews { view: root.track-view; pick(k) => { root.track-view = k; root.track-view-set(k); } }
                         // the Library's sort, clicked through: A to Z, Z to A, off
-                        if root.page == "library": Rectangle {
-                            width: sortbox.width;
-                            sortbox := Rectangle {
-                                y: 7px;
-                                height: 38px;
-                                width: sorts.preferred-width + 8px;
-                                border-radius: 19px;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                sorts := HorizontalLayout {
-                                    x: 4px;
-                                    y: 3px;
-                                    spacing: 4px;
-                                    for k[i] in ["artist", "title"]: Chip {
-                                        label: (i == 0 ? "Artist" : "Title") + (root.sort-by == k ? (root.sort-dir > 0 ? " ↑" : " ↓") : "");
-                                        on: root.sort-by == k;
-                                        clicked => { root.sort-pick(k); }
-                                    }
-                                }
-                            }
-                        }
+                        if root.page == "library" && (pgbox.room >= 930px || pgbox.room < 640px): TrackSort { by: root.sort-by; dir: root.sort-dir; pick(k) => { root.sort-pick(k); } }
                         if root.page == "sets": Rectangle { width: rp4.width; rp4 := Pill { label: "Liked Only"; d: Icons.library; on: root.sets-liked; y: 7px; clicked => { root.sets-liked = !root.sets-liked; root.sets-liked-changed(root.sets-liked); } } }
                         if root.page == "artist" && root.follow-more != "": Rectangle { width: rp5.width; rp5 := PlatPill { to: root.follow-more; label: "Also Follow"; tip: root.follow-more == "spotify" ? "Also follow them on Spotify" : "Also follow them on SoundCloud"; y: 7px; clicked => { root.follow-more-click(); } } }
                         // (right-click: each platform on its own, as the web app's)
@@ -11547,7 +11606,17 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle { width: rp6.width; rp6 := Pill { label: "Favourites Only"; d: Icons.star; on: root.fav-only; y: 7px; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } } }
+                        if !(root.page == "artist" && pgbox.room < 600px): Rectangle { width: rp6.width; rp6 := Pill { label: pgbox.room < 470px ? "Favourites" : "Favourites Only"; d: pgbox.room < 420px ? "" : Icons.star; on: root.fav-only; y: 7px; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } } }
+                    }
+                    // (what didn't fit on that line, in a narrow window or with the queue open)
+                    if root.page-kind == "tracks" && (((root.page == "library" || root.page == "rediscover") && pgbox.room < 930px) || (root.page == "playlist" && pgbox.room < 880px) || (root.page == "artist" && pgbox.room < 600px)): HorizontalLayout {
+                        alignment: start;
+                        spacing: 14px;
+                        padding-bottom: 6px;
+                        if root.page == "library" || root.page == "rediscover": TrackViews { two: pgbox.room < 500px; view: root.track-view; pick(k) => { root.track-view = k; root.track-view-set(k); } }
+                        if root.page == "library" && pgbox.room >= 640px: TrackSort { by: root.sort-by; dir: root.sort-dir; pick(k) => { root.sort-pick(k); } }
+                        if root.page == "playlist": PlaylistPills { two: pgbox.room < 620px; share: root.pl-share; sc: root.pl-sc; sp: root.pl-sp; collab: root.pl-collab; own: root.pl-own; merged: root.pl-merged; act(a) => { root.page-pl(a); } }
+                        if root.page == "artist": Pill { label: "Favourites Only"; d: Icons.star; on: root.fav-only; clicked => { root.fav-only = !root.fav-only; root.fav-only-changed(root.fav-only); } }
                     }
                     // the list's column heads
                     if root.page-kind == "tracks" && !root.track-tiles && !root.track-other && !(root.page == "artist" && root.chip-on == 0 && root.search-text == "" && !root.fav-only && root.rows.length >= 3): VerticalLayout {
@@ -14358,6 +14427,9 @@ export component AppWindow inherits Window {
                         if root.simple-view: SimpleView {
                             vertical-stretch: 1;
                             quick: root.simple-quick;
+                            req-on: root.simple-req-on;
+                            req-pls: root.simple-req-pls;
+                            req-pl: root.simple-req-pl;
                             rules: root.simple-rules;
                             undo: root.simple-undo;
                             act(a) => { root.simple-act(a); }
@@ -16374,7 +16446,7 @@ export component WebPreview inherits Window {
     // (a preview's grey; Mod View's window: the theme's background)
     in property <color> bg: #2a2a2e;
     title: root.name + " - OmniPulse";
-    icon: @image-url("../../../src-tauri/icons/128x128.png");
+    icon: @image-url("../../../icons/128x128.png");
     preferred-width: 720px;
     preferred-height: 360px;
     background: root.bg;
@@ -16382,7 +16454,7 @@ export component WebPreview inherits Window {
 
 export component AppleSignIn inherits Window {
     title: "Sign in to Apple Music, once, to import your music";
-    icon: @image-url("../../../src-tauri/icons/128x128.png");
+    icon: @image-url("../../../icons/128x128.png");
     preferred-width: 1000px;
     preferred-height: 760px;
     background: #ffffff;

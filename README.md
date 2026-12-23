@@ -63,7 +63,7 @@ Windows, with Rust (stable) and Node.js.
    never in `wrangler.toml`. To run your own, change `RELAY_URL` in `crates/core/src/bundled.rs`.
 4. `scripts/release-native.mjs` makes a signed release. Signing keys are never in the repository.
 
-`src-tauri/` and `dist/` are the old web-based app (0.2.x), kept for reference.
+The old web-based app (0.2.x) is in the repository's history, up to the `v0.2.9` tag.
 
 ## Licence
 
@@ -75,9 +75,7 @@ with its source available.
 
 - [Slint](https://slint.dev) draws the window (used under the GPLv3, as OmniPulse is; its credit is in
   Settings).
-- [librespot](https://github.com/librespot-org/librespot) (MIT) plays Spotify, from a copy in `vendor/`.
 - [Beat This!](https://github.com/CPJKU/beat_this) (MIT) finds beats and downbeats; its model is in
   `crates/core/models/` with its licence.
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) is downloaded on first use, not bundled.
 - OmniPulse isn't affiliated with SoundCloud, Spotify, YouTube, Apple, Twitch, Kick, Streamlabs,
   StreamElements, Streamer.bot, Mix It Up, Ko-fi or Elgato, although we do love every one of them.

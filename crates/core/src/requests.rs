@@ -204,7 +204,33 @@ pub fn now_answer() -> Value {
     let mut msg = format!("Now playing: {title}");
     if !artist.is_empty() { msg.push_str(&format!(" by {artist}")); }
     if paused { msg.push_str(" (paused)"); }
-    serde_json::json!({ "ok": true, "playing": !paused, "title": title, "artist": artist, "url": s["url"].as_str().unwrap_or(""), "message": msg })
+    let amazon = amazon_link(&title, &artist);
+    serde_json::json!({ "ok": true, "playing": !paused, "title": title, "artist": artist, "url": s["url"].as_str().unwrap_or(""), "amazon": amazon, "message": msg })
+}
+
+/// A song on Amazon Music: its search page for the artist and title (Amazon gives no song links to apps
+/// without its closed developer programme; the search finds it, first or near it)
+pub fn amazon_link(title: &str, artist: &str) -> String {
+    let q = format!("{} {}", artist.trim(), bare_title(title)).trim().to_string();
+    format!("https://music.amazon.com/search/{}", urlencoding::encode(&q))
+}
+
+/// A title without its upload's tags in brackets ("(Official Video)", "[Free DL]"); a remix or a
+/// version's brackets stay, they name the song
+fn bare_title(title: &str) -> String {
+    const TAGS: [&str; 9] = ["official", "video", "audio", "lyric", "free", "download", "visuali", "hd", "4k"];
+    let mut out = String::new();
+    let mut rest = title;
+    while let Some(i) = rest.find(['(', '[']) {
+        let close = if rest[i..].starts_with('(') { ')' } else { ']' };
+        let Some(j) = rest[i..].find(close) else { break };
+        let inner = rest[i + 1..i + j].to_lowercase();
+        out.push_str(&rest[..i]);
+        if !TAGS.iter().any(|t| inner.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(t))) { out.push_str(&rest[i..=i + j]); }
+        rest = &rest[i + j + 1..];
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn request_result(id: u64, result: Value) {
@@ -218,6 +244,13 @@ pub fn request_result(id: u64, result: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amazon_links_search_for_the_song() {
+        assert_eq!(amazon_link("Colourfast", "Pendulum"), "https://music.amazon.com/search/Pendulum%20Colourfast");
+        assert_eq!(amazon_link("Faded (Official Video) [Free DL]", "Alan Walker"), "https://music.amazon.com/search/Alan%20Walker%20Faded");
+        assert_eq!(amazon_link("Faded (Remix)", "Alan Walker"), "https://music.amazon.com/search/Alan%20Walker%20Faded%20%28Remix%29");
+    }
 
     #[test]
     fn moderators_however_the_bot_says_so() {
