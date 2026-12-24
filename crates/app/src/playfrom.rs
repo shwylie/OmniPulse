@@ -243,10 +243,11 @@ pub fn strong(t: &Track, c: &Track) -> bool {
 
 /// The song looked for in these sources, in order: the first with it (each asked up to three ways). A
 /// stranger's re-upload on SoundCloud is noted and passed over; it plays only if nothing better turns up
-/// `take_weak`: a re-upload's taken when nothing better is found (only when the song's own way has failed)
+/// `take_weak`: a re-upload's taken when nothing better is found, then one of another length (only when the song's own way has failed)
 async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], take_weak: bool) -> Option<Track> {
     let qs = queries(t);
     let mut weak: Option<(String, Track)> = None;
+    let mut loose: Option<(String, Track)> = None;
     for id in ids {
         for q in &qs {
             // (`skip`: ones tried already that wouldn't play)
@@ -254,7 +255,11 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], t
             if skip.iter().any(|k| k.strip_suffix(":*") == Some(id.as_str())) { break; }
             let found: Vec<Track> = search(id, t, q, locals).await.into_iter().filter(|c| !skip.contains(&c.key)).collect();
             let firm: Vec<Track> = found.iter().filter(|c| strong(t, c)).cloned().collect();
-            if let Some(c) = best(t, firm) {
+            // (as long as the song: an artist's other recording of it has the same title too, "Dragon Slayer" at 198 s
+            // for the 214 s one. One further off is only for when nothing else turns up)
+            let (near, far): (Vec<Track>, Vec<Track>) = firm.into_iter().partition(|c| t.go_plus || close_length(t, c));
+            if loose.is_none() && take_weak { loose = best(t, far).map(|c| (id.clone(), c)); }
+            if let Some(c) = best(t, near) {
                 // (a cover the source sends the original's sound for: passed over, the next source asked)
                 if let Some(o) = sound_of_another(&c, &found).await {
                     omnipulse_core::diag::note(&format!("Play From: {} - {} on {} sends the same sound as {} - {}: passed over", t.artist, t.title, id, o.artist, o.title));
@@ -271,6 +276,10 @@ async fn look_in(ids: &[String], t: &Track, locals: &[Track], skip: &[String], t
     }
     if let Some((id, c)) = weak {
         omnipulse_core::diag::note(&format!("Play From: {} - {} plays from {} ({}): a re-upload by {}, as no source had better", t.artist, t.title, id, c.key, c.uploader));
+        return Some(c);
+    }
+    if let Some((id, c)) = loose {
+        omnipulse_core::diag::note(&format!("Play From: {} - {} plays from {} ({}): {} s to its {} s, as no source had one as long", t.artist, t.title, id, c.key, c.ms / 1000, t.ms / 1000));
         return Some(c);
     }
     None
@@ -310,7 +319,7 @@ async fn sound_sample(t: &Track) -> Option<Vec<u8>> {
     (b.len() >= 4096).then(|| b[..b.len().min(65536)].to_vec())
 }
 
-/// A re-upload's length against the song's: within 5 seconds, or 3% of a long one (164 s for 177 s isn't it)
+/// A stand-in's length against the song's: within 5 seconds, or 3% of a long one (164 s for 177 s isn't it)
 fn close_length(t: &Track, c: &Track) -> bool {
     if t.ms == 0 || c.ms == 0 { return true; }
     let diff = (t.ms as i64 - c.ms as i64).unsigned_abs();
@@ -402,6 +411,22 @@ mod tests {
         let same = Track { key: "2".into(), ms: 178_500, ..Default::default() };
         assert!(!close_length(&t, &mix));
         assert!(close_length(&t, &same));
+    }
+
+    /// The artist's other recording of the song, titled the same, isn't played for it while its own source can
+    /// play it; it is when nothing else can
+    #[test]
+    fn another_recording_by_the_artist_is_the_last_resort() {
+        let t = Track { key: "sp:4V".into(), src: Src::Spotify("spotify:track:4V".into()), title: "Dragon Slayer".into(), artist: "Ninja Sex Party".into(), album: "Level Up".into(), ms: 213_725, ..Default::default() };
+        let older = Track { key: "l:old".into(), src: Src::Local("C:/m/old.flac".into()), title: "Dragon Slayer".into(), artist: "Ninja Sex Party".into(), ms: 197_930, ..Default::default() };
+        let right = Track { key: "l:right".into(), src: Src::Local("C:/m/right.flac".into()), ms: 214_000, ..older.clone() };
+        let ids = vec!["local".to_string()];
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let look = |l: Vec<Track>, last: bool| rt.block_on(look_in(&ids, &t, &l, &[], last)).map(|c| c.key);
+        assert_eq!(look(vec![older.clone()], false), None);
+        assert_eq!(look(vec![older.clone(), right.clone()], false), Some("l:right".to_string()));
+        assert_eq!(look(vec![older.clone(), right], true), Some("l:right".to_string()));
+        assert_eq!(look(vec![older], true), Some("l:old".to_string()));
     }
 
     #[test]
