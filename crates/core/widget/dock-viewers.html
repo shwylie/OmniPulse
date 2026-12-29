@@ -197,9 +197,9 @@
   const redraw = () => draw(true);
   // (the preview's made-up viewers, while no one real is listed)
   const SAMPLE = { at: 1, platforms: { twitch: { on: true, inChat: 9, full: true }, kick: { on: true, watching: 14, chatted: 2 } }, rows: [
-    ["twitch", "YourChannel", "broadcaster", "#ffb03a", 1], ["twitch", "NightOwl", "moderator", "#5ef2b8", 2], ["kick", "ModMaya", "moderator", "#ff8fd8", 0],
-    ["twitch", "PixelPete", "vip", "#3ec7ff", 4], ["twitch", "luna_plays", "subscriber", "#c08bff", 1], ["twitch", "DriftKing", "subscriber", "#ff8a5c", 38],
-    ["twitch", "sam_the_viewer", "viewer", "", 3], ["kick", "kickfan22", "viewer", "#53fc18", 0], ["twitch", "quietlurker", "viewer", "", 0], ["twitch", "ella_b", "viewer", "#ffd76e", 12],
+    ["twitch", "YourChannel", "broadcaster", "#ffb03a", 1], ["twitch", "TessMightRefund", "moderator", "#5ef2b8", 2], ["kick", "IronBannerDad", "moderator", "#ff8fd8", 0],
+    ["twitch", "PotgStolenAgain", "vip", "#3ec7ff", 4], ["twitch", "ZiplineZoe", "subscriber", "#c08bff", 1], ["twitch", "HanzoMainSorry", "subscriber", "#ff8a5c", 38],
+    ["twitch", "ReviveMePlz", "viewer", "", 3], ["kick", "FishingLvl99", "viewer", "#53fc18", 0], ["twitch", "LostInALostSector", "viewer", "", 0], ["twitch", "LucioWallRider", "viewer", "#ffd76e", 12],
   ].map(([p, name, role, color, mins]) => ({ p, name, login: name.toLowerCase(), role, color, at: mins ? Date.now() - mins * 60000 : 0 })) };
   const secsText = () => ({ 60: "1 minute", 300: "5 minutes", 600: "10 minutes", 3600: "1 hour", 86400: "1 day" })[Number(opt.secs)] || "10 minutes";
   const NS = "http://www.w3.org/2000/svg";

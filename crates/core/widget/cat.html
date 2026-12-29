@@ -1,0 +1,1208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!--
+  OmniPulse's Desk Pet (WIP), a cat or a dog, for OBS (a Browser source): /pet, 800 × 600. It taps when you type, moves its paw with your
+  mouse, holds a controller when you do, plays bongos to your music, and talks when you talk. How things are now comes
+  from /pet.json, which never says which key was pressed (only the side, and game keys if you ask for them).
+  Drawn here from scratch, inspired by the Bongobs Cat plugin (Weng Y) and Bongo Cat (StrayRogue, DitzyFlama). Set in the app: Settings > Streaming > Suite > Desk Pet.
+-->
+<title>OmniPulse Desk Pet</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .off { display: none; }
+</style>
+</head>
+<body>
+<svg id="s" viewBox="0 0 800 600" preserveAspectRatio="xMidYMax meet" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+(() => {
+  const NS = "http://www.w3.org/2000/svg", LIVE = new URLSearchParams(location.search).has("live");
+  const svg = document.getElementById("s");
+  const el = (p, tag, at) => { const e = document.createElementNS(NS, tag); set(e, at); p.appendChild(e); return e; };
+  const set = (e, at) => { for (const k in at || {}) if (at[k] === null) e.removeAttribute(k); else if (e.getAttribute(k) !== String(at[k])) e.setAttribute(k, at[k]); };
+  const lerp = (a, b, k) => a + (b - a) * k, cl = (v, a, b) => Math.max(a, Math.min(b, v));
+  // (two colours mixed, k of the second)
+  const rgb = (h) => { const m = /^#?([0-9a-f]{6})/i.exec(h || ""); const n = parseInt(m ? m[1] : "8e9bff", 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+  const mix = (a, b, k) => { const x = rgb(a), y = rgb(b); return "#" + x.map((v, i) => Math.round(v + (y[i] - v) * k).toString(16).padStart(2, "0")).join(""); };
+  // (the neon's colours, one for each thing that happens; a raid's go right around)
+  const NEON = { follow: "#19e3ff", sub: "#b44bff", gift: "#ff3fc8", bits: "#ffc928", donation: "#39ff88" };
+  const rainbow = (t) => { const c = ["#19e3ff", "#b44bff", "#ff3fc8", "#ffc928", "#39ff88"], i = Math.floor(t); return mix(c[i % 5], c[(i + 1) % 5], t - i); };
+  const light = (h) => { const c = rgb(h); return (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) / 255; };
+
+  // ---------- how it looks: its coat, and the Suite's themes ----------
+  // (flat colours and one thick line. base: its fur; two: its markings; ears by kind; muzzle: a paler patch)
+  const CATS = {
+    white: { base: "#ffffff" },
+    black: { base: "#35323e", pale: true },
+    grey: { base: "#b4b8c4", two: "#868c9c", mark: "stripes" },
+    ginger: { base: "#f7ae5e", two: "#dc8534", mark: "stripes" },
+    cream: { base: "#f8e3c0", ears: "fold" },
+    calico: { base: "#ffffff", two: "#f0a550", three: "#48424f", mark: "patches" },
+    siamese: { base: "#f7ecda", two: "#6d5044", mark: "mask", tipped: true },
+    tuxedo: { base: "#35323e", two: "#ffffff", mark: "muzzle", socks: "#ffffff", pale: true },
+    coon: { base: "#a88262", two: "#74543a", ears: "tuft", mark: "stripes" },
+  };
+  const DOGS = {
+    corgi: { base: "#f2a657", two: "#ffffff", ears: "big", mark: "blaze", socks: "#ffffff" },
+    shiba: { base: "#eb9f58", two: "#fff6e8", ears: "point", mark: "cheeks", socks: "#fff6e8", tail: "curl" },
+    husky: { base: "#7b8496", two: "#ffffff", ears: "point", mark: "cheeks", socks: "#ffffff", tail: "curl" },
+    golden: { base: "#f3c77f", two: "#dda24e", ears: "flop", tail: "up" },
+    beagle: { base: "#c98a50", two: "#ffffff", ears: "flop", ear: "#91582e", mark: "blaze", socks: "#ffffff", tail: "up" },
+    dalmatian: { base: "#ffffff", two: "#35323e", ears: "flop", ear: "#35323e", mark: "spots", tail: "up" },
+    pug: { base: "#efd6ad", two: "#57463f", ears: "button", ear: "#57463f", mark: "muzzle", darkMuzzle: true, tail: "curl" },
+    frenchie: { base: "#9ba1b2", two: "#d3d7e0", ears: "bat", mark: "muzzle" },
+    collie: { base: "#cf9150", two: "#ffffff", ears: "tipped", ear: "#a96f38", mark: "collie", socks: "#ffffff", tail: "up" },
+    shepherd: { base: "#d29c5e", two: "#3b3431", ears: "tall", ear: "#3b3431", mark: "saddle", darkMuzzle: true, tail: "up" },
+    poodle: { base: "#eebf99", two: "#dda578", ears: "curls", ear: "#dda578", tail: "pom" },
+  };
+  function furOf(o) {
+    const dog = o.animal === "dog";
+    if ((dog ? o.dog : o.fur) !== "own") return Object.assign({ dog }, dog ? DOGS[o.dog] || DOGS.corgi : CATS[o.fur] || CATS.white);
+    const [a, b] = o.colours;
+    return { dog, base: a, two: b, ears: dog ? "flop" : "", ear: b, mark: dog ? "blaze" : "stripes", tail: dog ? "up" : "", pale: light(a) < 0.3 };
+  }
+  // (each theme: the desk's front and its edge, its words, how thick the lines are, a glow)
+  function themeOf(o) {
+    const [a, b] = o.colours;
+    const T = {
+      dark: { fill: "#14121d", edge: mix(a, "#14121d", 0.55), ink: "#ffffff", r: 18 },
+      glass: { fill: "#ffffff", op: 0.18, edge: "#ffffff", eop: 0.45, ink: "#ffffff", r: 22 },
+      neon: { fill: "#080614", edge: a, ink: a, r: 14, glow: a, w: 4 },
+      comic: { fill: "#ffffff", edge: "#111111", ink: "#111111", r: 8, w: 6, line: 7, drop: "#111111" },
+      minimal: { fill: "none", edge: "none", ink: "#ffffff", r: 10, bare: true },
+      pastel: { fill: mix(a, "#fffafc", 0.86), edge: mix(a, "#ffffff", 0.5), ink: "#3a2a4a", r: 30, w: 5 },
+      y2k: { fill: "#fdf6ff", edge: "#2b1b40", ink: "#2b1b40", r: 8, w: 4, bar: true, drop: "#2b1b40" },
+      pixel: { fill: "#1b1030", edge: "#f4f0ff", ink: "#f4f0ff", r: 0, w: 6, font: "'Cascadia Mono', Consolas, monospace", square: true },
+      edge: { fill: "#0c0a18", op: 0.75, edge: "url(#two)", ink: "#ffffff", r: 18, w: 4 },
+      sticker: { fill: "#ffffff", edge: "#ffffff", ink: "#1d1530", r: 24, w: 8, sticker: true },
+    };
+    const t = Object.assign({ w: 3, line: 5, op: 1, eop: 1 }, T[o.theme] || T.dark);
+    if (o.bg >= 10 && !t.bare) t.op = o.bg / 100;
+    return t;
+  }
+
+  // ---------- drawn once for its settings; what moves is kept in P ----------
+  let O = null, F = null, T = null, P = {}, SW = false, gap = 0;
+  const float = [];
+  const INK = "#0d0b10", KEY = "#ffffff", W = 9;
+  // (the table's edge, at its slant: how far down it is at x)
+  const edge = (x) => 331 + x * 0.181;
+  // (its face and its markings are drawn level, then turned to sit on its head)
+  const FACE = "translate(397 320) rotate(18) scale(1.2) translate(-374 -252)";
+  // (the letters, each a few strokes)
+  const GLYPH = {
+    1: "M -5 -6 L 1 -11 L 1 11", 2: "M -7 -6 C -5 -13 7 -13 6 -5 C 5 1 -4 5 -8 11 L 8 10", 3: "M -6 -10 C 4 -13 9 -4 -1 -1 C 10 1 7 13 -7 9", 4: "M 3 11 L 3 -11 L -8 4 L 8 4", 5: "M 7 -11 L -5 -11 L -6 -1 C 6 -5 10 8 -7 10", 6: "M 5 -11 C -7 -6 -9 9 0 10 C 9 10 7 -2 -5 2", 7: "M -7 -10 L 7 -11 L -2 11",
+    q: "M 1 -12 C -13 -12 -13 11 0 10 C 13 10 12 -12 1 -12 M 2 4 L 11 14", w: "M -14 -11 L -8 11 L 0 -7 L 8 11 L 14 -11", e: "M 9 -11 L -8 -11 L -8 11 L 10 10 M -8 0 L 6 -1", r: "M -8 12 L -8 -11 C 10 -14 10 2 -7 1 L 9 12",
+    a: "M -10 12 L 0 -12 L 10 12 M -6 4 L 6 4", s: "M 8 -9 C -4 -16 -12 -4 0 0 C 12 4 6 15 -9 10", d: "M -8 -11 L -8 11 C 14 12 14 -12 -8 -11",
+  };
+  // (each key: how far along its row from A, how far down, how wide and how tall; and by how far left or right you type)
+  const KEYS = { a: [0, 0, 46, 40], s: [-54, 0, 46, 40], d: [-108, 0, 46, 40], space: [-182, 0, 84, 38], q: [0, 47, 48, 42], w: [-56, 47, 48, 42], e: [-112, 47, 48, 42], r: [-168, 47, 48, 42] };
+  for (let i = 1; i < 8; i++) KEYS[i] = [8 - (i - 1) * 32, 89, 27, 28];
+  const ZONE = [["a", "q", 1], ["s", "w", 3], ["d", "e", 5], ["space", "r", 7]];
+  // (A is always at the pet's left, whichever way the desk's drawn; with the mouse on the other side, all of it's further along)
+  const keyAt = (n) => { const [a, v] = KEYS[n], u = O.flip ? -190 - a : a, dx = SW ? -190 : 0; return [600 + dx + u - v * 0.2, 487 + dx * 0.181 + u * 0.24 + v]; };
+  // (how the keyboard and what goes with it is made: its keys, their letters, its corners)
+  function boardOf(o) {
+    const [a, b] = o.colours, RGB = ["#ff4d6d", "#ff9f43", "#ffe14d", "#4dff88", "#4dd2ff", "#8a6bff", "#ff5fd2"];
+    return Object.assign({ key: () => KEY, ink: () => INK, rx: 6, body: "#ffffff" }, {
+      dark: { key: () => "#35313f", ink: () => "#f2effa", body: "#35313f" },
+      retro: { key: (i, n) => n === "space" || +n ? "#b8ab8e" : "#efe5cb", body: "#efe5cb", rx: 3 },
+      rainbow: { key: () => "#201d2a", ink: (i) => RGB[i % 7], body: "#201d2a" },
+      candy: { key: (i) => mix(i % 2 ? a : b, "#ffffff", 0.55), body: mix(a, "#ffffff", 0.7), rx: 12 },
+      typewriter: { key: () => "#2b2930", ink: () => "#f6e9c8", rx: 99, body: "#2b2930" },
+    }[o.board]);
+  }
+  // (the four big keys, for both paws)
+  const slab = (z) => [236 + z * 100, 445 + z * 18.5];
+  const DRUM = [[268, 84], [530, 96]], drumY = (x) => edge(x) + 58;
+
+  // (fonts there's only one weight of: asked for with others, Google sends none at all)
+  const ONE = ["Bebas Neue", "Bangers", "Press Start 2P", "Pacifico", "Permanent Marker", "Righteous"];
+  // (how big something it wears is, from its slider)
+  const big3 = (v) => cl((+v || 100) / 100, 0.5, 2.5);
+  function build(o) {
+    O = o; F = furOf(o); T = themeOf(o); P = {};
+    // (the mouse's side: the pet's right, or its left for a left-handed one; and the desk may be drawn the other way around)
+    SW = !!o.left !== !!o.flip;
+    // (its face: how far down its mouth is, and how far apart its eyes are. Left to it, room's made for glasses)
+    const spec = o.glasses && o.glasses !== "none", roomy = o.face === "roomy";
+    gap = roomy ? (F.dog ? 14 : 26) : o.face === "auto" && spec ? (F.dog ? 14 : 24) : 0;
+    if (o.face === "auto" && spec) gap += Math.max(0, Math.min(16, (big3(o.specSize) - 1) * 26));
+    // (and for what's in its mouth, clear of its eyes: more for what lies across it)
+    if (o.face === "auto" && o.bite && !["none", "gum"].includes(o.bite)) gap = Math.max(gap, (["fish", "bone", "rose"].includes(o.bite) ? 30 : 12) - (F.dog ? 16 : 0) + Math.max(0, Math.min(12, (big3(o.biteSize) - 1) * 18)));
+    const eyeAt = (roomy ? [298, 450] : o.face === "close" ? [326, 422] : [308, 440]), eyeY = roomy ? 246 : 252;
+    float.length = 0;
+    svg.textContent = "";
+    const [c1, c2] = o.colours, L = INK, own = o.table === "theme" && !T.bare;
+    const defs = el(svg, "defs");
+    const g2 = el(defs, "linearGradient", { id: "two", x1: 0, y1: 0, x2: 1, y2: 0 });
+    el(g2, "stop", { offset: 0, "stop-color": c1 }); el(g2, "stop", { offset: 1, "stop-color": c2 });
+    const body = el(defs, "clipPath", { id: "body" }), above = el(defs, "clipPath", { id: "above" });
+    const fx = own && T.glow ? "drop-shadow(0 0 7px " + T.glow + ")" : own && T.sticker ? "drop-shadow(3px 0 0 #fff) drop-shadow(-3px 0 0 #fff) drop-shadow(0 -3px 0 #fff)" : "";
+    const all = P.all = el(svg, "g", { transform: o.flip ? "translate(800 0) scale(-1 1)" : null });
+    if (fx) all.style.filter = fx;
+    const st = { stroke: L, "stroke-width": W, "stroke-linejoin": "round", "stroke-linecap": "round" };
+    const side = `L 3000 ${edge(3000)} `, wide = `M -3000 ${edge(-3000)} ${side}`;
+
+    // the desk, right across the bottom: white, wood, your two colours, a picture of yours, in your theme, or see-through
+    const pic = o.table === "own" && /^\/overlay\/[\w.]+$/.test(o.tablePic || ""), busy = pic || o.table === "colours";
+    if (o.table !== "clear" && !(o.table === "theme" && T.bare)) el(all, "path", { d: wide + "L 3000 4000 L -3000 4000 Z", fill: own ? T.fill : o.table === "wood" ? "#cf9d68" : o.table === "colours" ? "url(#two)" : "#ffffff", "fill-opacity": own ? T.op : 1 });
+    if (pic || o.table === "wood") {
+      el(el(defs, "clipPath", { id: "desk" }), "path", { d: wide + "L 3000 4000 L -3000 4000 Z" });
+      const top = el(el(all, "g", { "clip-path": "url(#desk)" }), "g", { transform: "matrix(1 .181 0 1 0 331)" });
+      // (a picture the right way around for your viewers, mirrored or not)
+      if (pic) picture(top, o.tablePic, 0, -2, 800, 290, o.tableTurn, o.flip);
+      else {
+        el(top, "path", { d: "M -3000 62 L 3000 62 M -3000 128 L 3000 128 M -3000 198 L 3000 198", stroke: "#8d6238", "stroke-width": 4, fill: "none" });
+        el(top, "path", { d: "M 30 30 q 60 -12 130 0 t 120 -4 M 420 22 q 70 12 150 0 M 640 40 q 60 -10 130 2 M 20 96 q 40 10 90 0 M 330 98 q 80 -12 170 0 t 110 2 M 90 164 q 70 -12 150 0 M 300 170 q 40 8 90 0 M 20 226 q 80 -10 190 0 M 260 240 q 60 8 140 -2", stroke: "#b07f4b", "stroke-width": 3.5, "stroke-linecap": "round", fill: "none" });
+      }
+    }
+
+    // the pet, behind the table's edge
+    el(above, "path", { d: wide + "L 3000 -4000 L -3000 -4000 Z" });
+    // (its neon: a lit tube around all of it, arms and hat too, behind it; and around its arms where they're on the desk.
+    // Drawn from the pet itself, so it's always its shape; not drawn at all while nothing's happening)
+    el(el(defs, "clipPath", { id: "below" }), "path", { d: wide + "L 3000 4000 L -3000 4000 Z" });
+    const nf = el(defs, "filter", { id: "neon", filterUnits: "userSpaceOnUse", x: -100, y: -100, width: 1000, height: 800, "color-interpolation-filters": "sRGB" });
+    P.neon = [];
+    const lit = (r, blur, to) => { el(nf, "feMorphology", { in: "SourceAlpha", operator: "dilate", radius: r, result: to + "a" }); if (blur) el(nf, "feGaussianBlur", { in: to + "a", stdDeviation: blur, result: to + "b" }); P.neon.push(el(nf, "feFlood", { result: to + "c" })); el(nf, "feComposite", { in: to + "c", in2: to + (blur ? "b" : "a"), operator: "in", result: to }); };
+    lit(12, 20, "far"); lit(8, 6, "near"); lit(7, 0, "tube"); lit(3.5, 1, "hot");
+    const mg = el(nf, "feMerge"); for (const x of ["far", "far", "near", "tube", "hot"]) el(mg, "feMergeNode", { in: x });
+    // (the light that goes around it: a bright head and a tail fading behind, over the rest of it dimmed)
+    const bm = el(defs, "mask", { id: "beam", maskUnits: "userSpaceOnUse", x: -3000, y: -3000, width: 6800, height: 6800 });
+    const dim = el(bm, "rect", { x: -3000, y: -3000, width: 6800, height: 6800, fill: "#ffffff" });
+    const slice = (to, a, b, op) => el(to, "path", { d: `M 0 0 L ${(3000 * Math.cos(a * Math.PI / 180)).toFixed(1)} ${(3000 * Math.sin(a * Math.PI / 180)).toFixed(1)} L ${(3000 * Math.cos(b * Math.PI / 180)).toFixed(1)} ${(3000 * Math.sin(b * Math.PI / 180)).toFixed(1)} Z`, fill: "#ffffff", "fill-opacity": op });
+    const runs = [1, -1].map((way) => { const g = el(bm, "g"); for (let k = 0; k < 24; k++) slice(g, -way * (k * 4 + 4.2), -way * k * 4, Math.pow(1 - k / 24, 1.1).toFixed(3)); slice(g, 0, way * 3, 0.5); return g; });
+    P.beam = { dim, runs, drawn: el(bm, "path", { fill: "#ffffff" }) };
+    const shape = (g, ids) => ids.forEach((id) => el(g, "use", { href: "#" + id }));
+    const glowBack = el(el(all, "g", { "clip-path": "url(#above)", class: "off" }), "g", { filter: "url(#neon)" });
+    shape(glowBack, ["pet", "arm0", "arm1", "worn"]);
+    const seen = el(all, "g", { "clip-path": "url(#above)", id: "pet" });
+    if (F.tail) {
+      const t = { fill: "none", "stroke-linecap": "round" };
+      P.tails = [el(seen, "path", Object.assign({}, t, { stroke: L, "stroke-width": 26 + W * 2 })), el(seen, "path", Object.assign({}, t, { stroke: F.base, "stroke-width": 26 }))];
+      if (F.tail === "pom") P.pom = el(seen, "circle", Object.assign({}, st, { r: 25, fill: F.base }));
+    }
+    P.cat = el(seen, "g");
+    const LOAF = "M 224 560 C 222 380 226 292 262 236 C 286 208 330 194 372 187 C 450 188 520 222 584 272 C 610 300 622 330 624 352 C 642 384 658 430 672 560 Z";
+    // (its ears: small ones, one near its middle and one at its far end, as it's turned; each about where it joins its head)
+    const EARS = {
+      point: ["M -46 10 C -24 -8 -10 -32 -1 -43 Q 7 -51 14 -41 C 23 -28 28 -12 34 8 L 28 44 L -38 44 Z", "M -36 -32 C -4 -46 12 -52 27 -60 Q 37 -65 38 -54 C 40 -20 34 14 22 44 L -20 40 Z"],
+      tuft: ["M -48 10 C -24 -8 -12 -34 -8 -66 L 8 -48 C 22 -32 28 -12 34 8 L 28 44 L -38 44 Z", "M -36 -32 C -4 -46 12 -56 36 -84 L 40 -58 C 42 -20 34 14 22 44 L -20 40 Z"],
+      big: ["M -52 14 C -44 -34 -30 -70 -6 -86 Q 6 -93 14 -80 C 30 -54 38 -20 40 10 L 28 48 L -38 48 Z", "M -40 -34 C -6 -66 24 -88 48 -96 Q 60 -98 60 -84 C 62 -36 46 14 22 48 L -20 40 Z"],
+      bat: ["M -50 14 C -58 -36 -34 -76 -4 -78 C 28 -78 42 -36 40 10 L 28 48 L -38 48 Z", "M -40 -34 C -20 -84 22 -106 48 -88 C 74 -66 58 0 22 48 L -20 40 Z"],
+      fold: ["M -46 12 C -40 -22 -10 -40 14 -34 C 38 -26 38 4 24 32 C 6 12 -18 6 -46 12 Z", "M -34 -34 C -4 -58 34 -50 40 -22 C 44 4 30 28 10 46 C 8 14 -8 -14 -34 -34 Z"],
+      tall: ["M -46 12 C -34 -30 -20 -66 -2 -84 Q 6 -92 12 -80 C 24 -50 32 -20 36 10 L 28 46 L -38 46 Z", "M -38 -34 C -4 -60 22 -82 44 -94 Q 56 -100 57 -86 C 56 -40 42 12 22 46 L -20 40 Z"],
+      tipped: ["M -46 12 C -36 -22 -24 -46 -8 -56 C 8 -62 30 -48 40 -24 C 42 -14 32 -12 26 -18 C 30 -6 34 2 36 10 L 28 46 L -38 46 Z", "M -38 -34 C -10 -54 10 -68 28 -72 C 50 -72 66 -48 68 -22 C 66 -12 58 -16 54 -24 C 50 4 38 26 22 46 L -20 40 Z"],
+      flop: ["M 8 -8 C -34 -28 -82 -6 -98 32 C -108 66 -104 92 -84 92 C -58 90 -44 56 -20 32 C -6 18 2 8 8 -8 Z", "M -22 -40 C 26 -46 66 -8 72 46 C 76 92 58 114 38 106 C 12 96 16 50 4 18 C -4 -4 -12 -22 -22 -40 Z"],
+      button: ["M -4 -8 C -44 -26 -86 -6 -90 26 C -92 48 -76 60 -60 50 C -36 36 -18 16 -4 -8 Z", "M -28 -42 C 14 -52 50 -26 52 8 C 52 32 36 42 20 32 C -2 18 -16 -10 -28 -42 Z"],
+      curls: ["M -30 -14 a 27 27 0 1 0 .1 0 Z M -66 12 a 29 29 0 1 0 .1 0 Z M -84 54 a 28 28 0 1 0 .1 0 Z", "M 0 -46 a 27 27 0 1 0 .1 0 Z M 30 -20 a 29 29 0 1 0 .1 0 Z M 42 24 a 28 28 0 1 0 .1 0 Z"],
+    };
+    const kind = F.ears || "point", over = ["fold", "flop", "button", "curls"].includes(kind);
+    P.over = over; P.ears = [[], []];
+    P.head = el(P.cat, "g");
+    const back = el(P.head, "g"), front = el(P.head, "g");
+    // (one line around all of it: every part first in the line's colour and bigger, then its fur on top)
+    const ear = (to, i, a) => { const g = el(to, "g"); P.ears[i].push(g); return el(g, "path", Object.assign({ d: EARS[kind][i] }, a)); };
+    const fat = { fill: L, stroke: L, "stroke-width": W * 2, "stroke-linejoin": "round" };
+    const top = kind === "curls" && (!o.hat || ["none", "party", "cone", "halo", "duck", "egg"].includes(o.hat)) ? "M 420 160 a 30 30 0 1 0 .1 0 Z M 466 154 a 36 36 0 1 0 .1 0 Z M 516 172 a 34 34 0 1 0 .1 0 Z M 556 204 a 28 28 0 1 0 .1 0 Z" : "";
+    if (!over) { ear(back, 0, fat); ear(back, 1, fat); }
+    if (top) el(back, "path", Object.assign({ d: top }, fat));
+    el(back, "path", Object.assign({ d: LOAF }, fat));
+    const earIn = (i) => F.three ? (i ? F.three : F.two) : F.tipped ? F.two : F.ear || F.base;
+    const twoTone = !over && [0, 1].some((i) => earIn(i) !== F.base) && !F.three;
+    if (twoTone) { ear(back, 0, { fill: earIn(0) }); ear(back, 1, { fill: earIn(1) }); }
+    el(back, "path", { d: LOAF, fill: F.base });
+    if (top) el(back, "path", { d: top, fill: F.ear });
+    if (!over && !twoTone) { ear(back, 0, { fill: earIn(0) }); ear(back, 1, { fill: earIn(1) }); }
+    el(body, "path", { d: LOAF });
+    // (its markings, flat)
+    const marks = P.marks = el(el(el(back, "g", { "clip-path": "url(#body)" }), "g"), "g"), two = F.two, add = (d, fill) => el(marks, "path", { d, fill: fill || two });
+    if (F.mark === "stripes") el(marks, "path", { d: "M 398 130 L 396 176 M 432 130 L 426 184 M 466 130 L 456 176 M 640 262 L 566 262 M 650 296 L 574 292 M 650 330 L 584 322", stroke: two, "stroke-width": 11, "stroke-linecap": "round", fill: "none" });
+    else if (F.mark === "patches") { add("M 200 330 C 200 160 300 120 372 130 C 372 200 350 226 304 230 C 274 236 262 270 250 330 Z"); add("M 720 460 C 560 420 536 350 556 300 C 506 260 476 190 500 120 L 700 170 Z", F.three); }
+    else if (F.mark === "mask") el(marks, "ellipse", { cx: 368, cy: 266, rx: 78, ry: 44, fill: two });
+    else if (F.mark === "blaze") add("M 392 120 C 384 180 364 210 336 236 C 304 266 312 318 372 318 C 440 318 440 262 412 236 C 398 212 408 180 420 120 Z");
+    else if (F.mark === "collie") { add("M 398 120 C 392 180 380 210 350 240 C 318 268 326 318 372 318 C 424 318 428 268 404 240 C 394 212 402 180 410 120 Z"); add("M 200 700 C 220 420 236 330 262 330 C 300 336 330 352 372 350 C 430 352 470 340 520 352 C 560 366 590 420 600 700 Z"); }
+    else if (F.mark === "saddle") { add("M 470 100 C 500 190 540 250 610 300 L 640 420 C 660 460 690 520 720 520 L 740 200 Z"); el(marks, "ellipse", { cx: 366, cy: 278 + gap, rx: 60, ry: 38, fill: two }); }
+    else if (F.mark === "cheeks") add("M 262 640 C 236 380 240 226 294 218 C 330 214 352 232 372 206 C 392 232 420 214 462 220 C 520 230 540 280 720 300 L 720 700 L 120 700 Z");
+    else if (F.mark === "spots") for (const [x, y, a, b] of [[330, 186, 14, 11], [410, 172, 11, 9], [500, 196, 15, 12], [536, 256, 11, 14], [270, 252, 10, 12], [560, 312, 15, 12]]) el(marks, "ellipse", { cx: x, cy: y, rx: a, ry: b, fill: two });
+    else if (F.mark === "muzzle") el(marks, "ellipse", { cx: 366, cy: (F.dog ? 276 : 266) + gap * 0.8, rx: F.dog ? 66 : 48, ry: (F.dog ? 36 : 25) + gap * 0.25, fill: two });
+    if (over) for (const i of [0, 1]) { ear(front, i, kind === "curls" ? fat : Object.assign({}, st, { fill: F.ear || F.base })); if (kind === "curls") ear(front, i, { fill: F.ear }); }
+
+    // its face: two dots and a little w
+    const face = P.face = el(P.head, "g"), ink = F.pale ? "#ffffff" : L, dark = F.darkMuzzle || F.mark === "mask", mInk = dark ? "#fff3e2" : F.pale && F.mark !== "muzzle" ? "#ffffff" : L;
+    const eyeBox = el(face, "g");
+    const eyesTo = (kind) => P.eyes = eyeAt.map((cx, i) => {
+      // (none at all behind what covers them, so nothing shows around it: both for these two, the far one for a patch)
+      const covered = o.glasses === "shades" || o.glasses === "3d" || (o.glasses === "patch" && i === 1);
+      const g = el(eyeBox, "g", { class: covered ? "off" : null }), open = el(g, "g"), cy = eyeY, e = { cx, cy, g, open }, line = { fill: "none", stroke: ink, "stroke-width": 6, "stroke-linecap": "round", "stroke-linejoin": "round" };
+      e.pupil = el(open, "g");
+      const p = e.pupil, k = kind, white = "#ffffff";
+      if (k === "big") { el(p, "ellipse", { cx, cy, rx: 15, ry: 17, fill: ink }); el(p, "circle", { cx: cx - 5, cy: cy - 6, r: 5, fill: F.pale ? F.base : white }); }
+      else if (k === "sparkly") { const hi = F.pale ? F.base : white; el(p, "ellipse", { cx, cy, rx: 18, ry: 20, fill: ink }); el(p, "circle", { cx: cx - 6, cy: cy - 7, r: 6.5, fill: hi }); el(p, "circle", { cx: cx + 7, cy: cy + 7, r: 3.5, fill: hi }); el(p, "path", { d: `M ${cx + 6} ${cy - 13} l 2 5 l 5 2 l -5 2 l -2 5 l -2 -5 l -5 -2 l 5 -2 Z`, fill: hi }); }
+      else if (k === "wide") { el(open, "ellipse", { cx, cy, rx: 20, ry: 22, fill: white, stroke: L, "stroke-width": 5 }); open.appendChild(p); el(p, "circle", { cx, cy, r: 8, fill: L }); e.far = 1.7; }
+      else if (k === "cat") { el(open, "ellipse", { cx, cy, rx: 18, ry: 18, fill: c1, stroke: L, "stroke-width": 5 }); open.appendChild(p); el(p, "ellipse", { cx, cy, rx: 4.5, ry: 13, fill: L }); e.far = 1.4; }
+      else if (k === "sleepy") { el(p, "path", { d: `M ${cx - 11} ${cy} A 11 12 0 0 0 ${cx + 11} ${cy} Z`, fill: ink }); el(open, "path", { d: `M ${cx - 14} ${cy - 1} L ${cx + 14} ${cy - 1}`, stroke: ink, "stroke-width": 5, "stroke-linecap": "round" }); }
+      else if (k === "happy") el(p, "path", Object.assign({}, line, { d: `M ${cx - 15} ${cy + 6} Q ${cx} ${cy - 18} ${cx + 15} ${cy + 6}` }));
+      else if (k === "angry") { const m = i ? -1 : 1; el(p, "ellipse", { cx, cy: cy + 2, rx: 9, ry: 9, fill: ink }); el(open, "path", Object.assign({}, line, { d: `M ${cx - 17 * m} ${cy - 20} L ${cx + 13 * m} ${cy - 9}` })); }
+      else if (k === "hearts") el(p, "path", { d: `M ${cx} ${cy + 17} C ${cx - 32} ${cy - 5} ${cx - 15} ${cy - 27} ${cx} ${cy - 8} C ${cx + 15} ${cy - 27} ${cx + 32} ${cy - 5} ${cx} ${cy + 17} Z`, fill: "#ff4f7b", stroke: L, "stroke-width": 4, "stroke-linejoin": "round" });
+      else if (k === "stars") el(p, "path", { d: "M " + [...Array(10)].map((_, j) => { const a = j * Math.PI / 5 - Math.PI / 2, q = j % 2 ? 9 : 20; return `${(cx + Math.cos(a) * q).toFixed(1)} ${(cy + Math.sin(a) * q).toFixed(1)}`; }).join(" L ") + " Z", fill: "#ffd24a", stroke: L, "stroke-width": 4, "stroke-linejoin": "round" });
+      else if (k === "dizzy") el(p, "path", Object.assign({}, line, { "stroke-width": 5, d: "M " + [...Array(26)].map((_, j) => { const a = j * 0.62, q = 1 + j * 0.74; return `${(cx + Math.cos(a) * q).toFixed(1)} ${(cy + Math.sin(a) * q).toFixed(1)}`; }).join(" L ") }));
+      else if (k === "cross") el(p, "path", Object.assign({}, line, { d: `M ${cx - 10} ${cy - 10} L ${cx + 10} ${cy + 10} M ${cx + 10} ${cy - 10} L ${cx - 10} ${cy + 10}` }));
+      else el(p, "ellipse", { cx, cy, rx: 9, ry: 10, fill: ink });
+      e.shut = el(g, "path", { fill: "none", stroke: ink, "stroke-width": 6, "stroke-linecap": "round" });
+      return e;
+    });
+    P.eyesTo = (kind) => { eyeBox.replaceChildren(); eyesTo(kind); P.eyeKind = kind; };
+    P.eyesTo(o.eyes);
+    const mouth = P.mouth = el(face, "g", { transform: `translate(${F.dog ? "-34" : "-38"} ${(F.dog ? -46 : -66) + gap})` });
+    P.mouthOpen = el(mouth, "path", { fill: "#ff8fa8", stroke: mInk, "stroke-width": 5.5, "stroke-linejoin": "round" });
+    if (F.dog) P.pant = el(mouth, "path", { d: "M 388 324 L 388 340 A 12 12 0 0 0 412 340 L 412 324 Z", fill: "#ff8fa8", stroke: mInk, "stroke-width": 5.5, "stroke-linejoin": "round" });
+    // (what it holds goes behind its top lip, and moves with its jaw)
+    el(el(defs, "clipPath", { id: "lips" }), "path", { d: "M -2000 -2000 L 380 -2000 L 380 314 Q 390 330 400 316 Q 410 330 420 314 L 420 -2000 L 2000 -2000 L 2000 2000 L -2000 2000 Z" });
+    P.jaw = el(el(mouth, "g", { "clip-path": "url(#lips)" }), "g");
+    P.lip = el(mouth, "path", { d: "M 380 314 Q 390 330 400 316 Q 410 330 420 314", fill: "none", stroke: mInk, "stroke-width": 5.5, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    if (F.dog) el(face, "ellipse", { cx: 366, cy: 257 + gap, rx: 16, ry: 11, fill: L, stroke: dark ? "#8b7568" : null, "stroke-width": 3 });
+
+    // (its paws held up, pads showing: behind the table's edge too)
+    const sock = F.socks || (F.tipped && F.two) || F.base, pads = "#f07f86";
+    const UP = "M 501 480 L 501 424 C 490 370 500 304 540 299 C 572 296 590 340 598 380";
+    P.up = [0, 1].map((s) => {
+      const g = el(el(seen, "g", { transform: s ? null : "translate(-324 -58)" }), "g");
+      el(g, "path", { d: UP + " L 604 500 L 501 500 Z", fill: F.base });
+      el(g, "path", { d: "M 499 392 C 494 356 506 304 540 299 C 570 296 587 332 596 372 Q 548 404 499 392 Z", fill: sock });
+      el(g, "path", { d: UP, fill: "none", stroke: L, "stroke-width": W, "stroke-linecap": "round" });
+      el(g, "ellipse", { cx: 544, cy: 385, rx: 14, ry: 18, fill: pads, transform: "rotate(-12 544 385)" });
+      for (const [x, y, a] of [[517, 361, -20], [531, 339, -8], [553, 339, 10], [566, 360, 20]]) el(g, "ellipse", { cx: x, cy: y, rx: 6.5, ry: 8.5, fill: pads, transform: `rotate(${a} ${x} ${y})` });
+      return g;
+    });
+
+    // what it does while you're away: a phone or a cookie held in both paws, or a smoke with its back to you
+    const held = (draw) => { const g = el(seen, "g", { class: "off" }), in2 = el(g, "g"); draw(in2); for (const x of [-1, 1]) el(in2, "ellipse", { cx: 40 * x, cy: 12, rx: 21, ry: 25, fill: sock, stroke: L, "stroke-width": W, transform: `rotate(${-18 * x} ${40 * x} 12)` }); return g; };
+    P.phone = held((g) => { el(g, "rect", { x: -37, y: -58, width: 74, height: 124, rx: 13, fill: mix(c1, INK, 0.25), stroke: L, "stroke-width": W }); el(g, "rect", { x: -25, y: -47, width: 25, height: 32, rx: 8, fill: L }); for (const y of [-39, -24]) el(g, "circle", { cx: -12.5, cy: y, r: 4.5, fill: "#8fd8ff" }); });
+    P.cookie = held((g) => { el(g, "circle", { cx: 0, cy: 0, r: 39, fill: "#d9a05b", stroke: L, "stroke-width": W }); for (const [x, y] of [[-14, -16], [12, -20], [2, 2], [-16, 14], [18, 12]]) el(g, "circle", { cx: x, cy: y, r: 5.5, fill: "#5b371d" }); });
+    // (a book, open: its cover to you, its pages just over the top)
+    const print = (to, words, x, y, w, size, fill) => { const t = el(el(to, "g", { transform: o.flip ? `translate(${2 * x} 0) scale(-1 1)` : null }), "text", { "text-anchor": "middle", "font-weight": 800, fill }), n = words.length, big = Math.min(size, w / (Math.max(...words.map((l) => l.length)) * 0.6)); t.style.fontFamily = '"Segoe UI", system-ui, sans-serif'; words.forEach((l, i) => { el(t, "tspan", { x, y: (y + (i - (n - 1) / 2) * big * 1.12 + big * 0.35).toFixed(1), "font-size": big.toFixed(1) }).textContent = l; }); return t; };
+    P.book = held((g) => {
+      const s = { stroke: L, "stroke-width": W, "stroke-linejoin": "round" }, skin = mix(c2, INK, 0.2);
+      el(g, "path", Object.assign({}, s, { d: "M -60 -44 Q -30 -62 0 -46 Q 30 -62 60 -44 L 60 40 L -60 40 Z", fill: "#fffaf0" }));
+      P.leaf = el(g, "path", Object.assign({}, s, { "stroke-width": 6, fill: "#fffaf0" }));
+      el(g, "path", Object.assign({}, s, { d: "M -68 -34 L 0 -28 L 68 -34 L 68 58 L 0 64 L -68 58 Z", fill: skin })); el(g, "path", { d: "M 0 -28 L 0 64", stroke: L, "stroke-width": 6 });
+      print(g, ["HOW TO", F.dog ? "CAT" : "HUMAN"], 33, -5, 48, 15, "#ffffff"); el(g, "path", { d: "M -50 -12 L -22 -10 M -50 2 L -28 4", stroke: "#ffffff", "stroke-opacity": 0.7, "stroke-width": 5, "stroke-linecap": "round" });
+    });
+    for (const [i, x] of [[1, -72], [2, 74]]) { const p = P.book.firstChild.children[P.book.firstChild.children.length - 3 + i]; set(p, { cx: x, cy: 36, transform: null }); }
+    // (its chair, seen once it's turned its back)
+    // (the same chair behind it and, once it's turned around, over it: which is seen goes by which way it's facing)
+    const seat = (g) => {
+      const s = { stroke: L, "stroke-width": W, "stroke-linejoin": "round" }, C = "M 268 660 L 226 330 Q 214 238 300 226 Q 450 196 606 232 Q 684 252 676 340 L 640 660 Z";
+      el(g, "path", Object.assign({}, s, { d: C, fill: "#2f2b39" }));
+      el(g, "path", { d: "M 292 660 L 254 336 Q 248 280 288 262 M 614 660 L 650 350 Q 654 294 612 268", fill: "none", stroke: c1, "stroke-width": 17, "stroke-linecap": "round" });
+      return s;
+    };
+    P.chairBack = el(seen, "g", { class: "off" }); seen.insertBefore(P.chairBack, P.cat); seat(P.chairBack);
+    P.chair = el(seen, "g", { class: "off" });
+    { const s = seat(P.chair); el(P.chair, "path", Object.assign({}, s, { d: "M 352 262 Q 450 244 548 268 L 544 322 Q 450 300 354 316 Z", fill: c1 })); el(P.chair, "path", { d: "M 450 330 L 450 660", stroke: "#1f1c27", "stroke-width": 7, "stroke-linecap": "round" }); }
+    // (air rushing around it, and the stars after)
+    P.whoosh = el(all, "g", { class: "off" });
+    P.wind = [[262, 372, 30], [270, 196, 30]].map(([rx, cy, ry]) => { const d = `M ${444 - rx} ${cy} A ${rx} ${ry} 0 0 0 ${444 + rx} ${cy}`; return [[L, 17], ["#ffffff", 7]].map(([c, w]) => el(P.whoosh, "path", { d, fill: "none", stroke: c, "stroke-width": w, "stroke-linecap": "round", "stroke-dasharray": `${rx * 0.5} ${rx * 1.1}` })); });
+    P.daze = el(all, "g", { class: "off" });
+    P.dazed = [0, 1, 2, 3].map((i) => el(P.daze, "path", { d: "M " + [...Array(10)].map((_, j) => { const a = j * Math.PI / 5 - Math.PI / 2, q = j % 2 ? 9 : 20; return `${(Math.cos(a) * q).toFixed(1)} ${(Math.sin(a) * q).toFixed(1)}`; }).join(" L ") + " Z", fill: i % 2 ? c2 : "#ffd24a", stroke: L, "stroke-width": 5, "stroke-linejoin": "round" }));
+    P.back = el(seen, "g", { class: "off" }); seen.insertBefore(P.back, P.cat);
+    el(P.back, "path", { d: "M 286 262 L 206 230 L 200 246 L 280 282 Z", fill: "#fffaf0", stroke: L, "stroke-width": 6, "stroke-linejoin": "round" });
+    P.tip = el(P.back, "path", { d: "M 212 230 L 194 222 Q 184 230 187 241 L 205 250 Z", fill: "#ff7a2f", stroke: L, "stroke-width": 6, "stroke-linejoin": "round" });
+    P.faceMarks = ["mask", "muzzle", "blaze", "cheeks", "collie"].includes(F.mark);
+    if (o.drool !== false) P.drool = [el(mouth, "path", { fill: "#9fdcff", stroke: L, "stroke-width": 4, "stroke-linejoin": "round", class: "off" })];
+
+    // (the table's edge, over it)
+    el(all, "path", { d: wide, stroke: own ? T.edge : L, "stroke-opacity": own ? T.eop : 1, "stroke-width": own ? Math.max(6, T.w * 1.6) : W + 1.5, fill: "none" });
+    if (o.words) {
+      // (their letters: one colour, your two blended or in turn, or a rainbow)
+      const ink = own ? T.ink : L, look = o.wordsLook, own2 = /^#[0-9a-f]{6}$/i.test(o.wordsColour || "") ? o.wordsColour : ink, RGB = ["#ff4d6d", "#ff9f43", "#ffd23d", "#3ddc78", "#35b8ff", "#8a6bff", "#ff5fd2"];
+      const t = el(all, "text", { x: 0, y: 0, "text-anchor": "middle", "font-weight": 800, fill: look === "own" ? own2 : ink, transform: "matrix(.976 .221 -.746 .667 118 572)" + (o.flip ? " scale(-1 1)" : "") });
+      if (o.wordsLine) set(t, { stroke: light(look === "own" ? own2 : look && look !== "plain" ? c1 : ink) > 0.6 || (look && look !== "plain" && look !== "own") ? INK : "#ffffff", "stroke-width": 7, "stroke-linejoin": "round", "paint-order": "stroke" });
+      const font = o.wordsFont || o.font, words = [...String(o.words).slice(0, 40)];
+      t.style.fontFamily = font ? `"${font}", "Segoe UI", sans-serif` : own && T.font || '"Segoe UI", system-ui, sans-serif';
+      if (look && !["plain", "own"].includes(look)) words.forEach((l, i) => { set(el(t, "tspan"), { fill: look === "blend" ? mix(c1, c2, words.length > 1 ? i / (words.length - 1) : 0) : look === "turns" ? (i % 2 ? c2 : c1) : RGB[i % 7] }); t.lastChild.textContent = l; });
+      else t.textContent = words.join("");
+      t.style.whiteSpace = "pre";
+      // (as big as fits; measured again once its font's here)
+      const fit = () => { set(t, { "font-size": 30 }); const w = t.getComputedTextLength ? t.getComputedTextLength() : 0; if (w > 225) set(t, { "font-size": (30 * 225 / w).toFixed(2) }); };
+      fit(); P.fit = fit;
+    }
+    const kit = P.kit = { keyboard: el(all, "g"), slab: el(all, "g"), mat: el(all, "g"), mouse: el(all, "g"), pad: el(all, "g"), bongos: el(all, "g") };
+    const B = P.board = boardOf(o);
+    keyboard(kit.keyboard, o.flip, L, B); big(kit.slab, L); mousepad(SW ? el(el(kit.mat, "g", { "clip-path": "url(#below)" }), "g", { transform: "matrix(0.6940 -0.0175 0.4013 0.7151 345.3192 189.8769)" }) : kit.mat, o, defs); mouse(kit.mouse, o, c1, c2, L); pad(kit.pad, o, c1, c2, L); bongos(kit.bongos, c1, L);
+
+    const glowOn = el(el(all, "g", { "clip-path": "url(#below)", class: "off" }), "g", { filter: "url(#neon)" });
+    shape(glowOn, ["arm0", "arm1"]);
+    P.glow = [glowBack, glowOn];
+    // its arms, down on the table: over what they're on
+    P.arms = [0, 1].map((s) => {
+      const g = el(all, "g", { id: "arm" + s }), a = { g, fill: el(g, "path", { fill: F.base }) };
+      a.sock = sock !== F.base ? el(g, "path", { fill: sock }) : null;
+      a.line = el(g, "path", { fill: "none", stroke: L, "stroke-width": W, "stroke-linecap": "round", "stroke-linejoin": "round" });
+      return a;
+    });
+    // (what it's wearing goes with its head; glasses with its face)
+    P.on = el(all, "g", { id: "worn" });
+    P.earOf = { kind, over, d: EARS[kind], fill: (i) => over ? F.ear || F.base : earIn(i) };
+    wear(o, c1, c2, L, eyeAt, eyeY);
+    // (what it knocks off the desk, one at a time: under its paw)
+    P.shove = el(all, "g", { class: "off" }); all.insertBefore(P.shove, P.arms[0].g);
+    P.things = [
+      (g) => { el(g, "path", { d: "M 26 -46 C 58 -50 58 -8 24 -12", fill: "none", stroke: L, "stroke-width": 21 }); el(g, "path", { d: "M 26 -46 C 58 -50 58 -8 24 -12", fill: "none", stroke: c1, "stroke-width": 7 }); el(g, "path", { d: "M -32 -64 L 32 -64 L 28 0 Q 0 8 -28 0 Z", fill: c1 }); el(g, "ellipse", { cx: 0, cy: -64, rx: 32, ry: 9, fill: "#5b371d" }); },
+      (g) => { el(g, "path", { d: "M 0 -44 C -44 -56 -50 -88 -42 -102 C -18 -98 -4 -76 0 -50 C 0 -86 12 -112 30 -118 C 40 -92 26 -62 0 -44 Z", fill: "#4fbf5b" }); el(g, "path", { d: "M -34 -46 L 34 -46 L 26 0 Q 0 8 -26 0 Z", fill: "#d9764a" }); },
+      (g) => { el(g, "path", { d: "M -34 -12 C -50 -50 -20 -58 -8 -46 C -20 -92 38 -98 38 -62 C 38 -46 26 -42 32 -30 C 36 0 -20 10 -34 -12 Z", fill: "#ffd83d" }); el(g, "path", { d: "M -14 -66 Q -42 -70 -40 -56 Q -28 -48 -13 -52 Z", fill: "#ff8a3c" }); el(g, "circle", { cx: 6, cy: -68, r: 3, fill: L }); },
+      (g) => { el(g, "path", { d: "M -24 -80 L 24 -80 C 24 -46 14 -34 6 -32 L 6 -14 L 22 -8 L 22 2 L -22 2 L -22 -8 L -6 -14 L -6 -32 C -14 -34 -24 -46 -24 -80 Z", fill: "#ffd24a" }); el(g, "path", { d: "M 0 -72 L 4 -62 L 14 -62 L 6 -55 L 9 -45 L 0 -51 L -9 -45 L -6 -55 L -14 -62 L -4 -62 Z", fill: "#fff3c4" }); },
+    ].map((draw) => { const g = el(P.shove, "g", { class: "off", stroke: L, "stroke-width": 8, "stroke-linejoin": "round" }); draw(g); return g; });
+    // (a sign held up: words of yours, or one of these, another each time)
+    P.sign = el(el(all, "g", { "clip-path": "url(#above)" }), "g", { class: "off" });
+    el(P.sign, "path", { d: "M 556 430 L 520 130", stroke: L, "stroke-width": 27, "stroke-linecap": "round" }); el(P.sign, "path", { d: "M 556 430 L 520 130", stroke: "#c98d52", "stroke-width": 11, "stroke-linecap": "round" });
+    el(P.sign, "path", { d: "M 322 48 L 706 38 L 712 166 L 328 178 Z", fill: "#e9c48c", stroke: L, "stroke-width": W, "stroke-linejoin": "round" }); el(P.sign, "path", { d: "M 344 66 L 392 64 M 640 152 L 690 150", stroke: "#c98d52", "stroke-width": 5, "stroke-linecap": "round" });
+    P.signText = el(P.sign, "g", { transform: "rotate(-1.5 517 108)" });
+    el(P.sign, "path", { d: "M 510 470 C 498 380 506 330 542 326 C 582 324 596 372 594 470 Z", fill: F.base, stroke: L, "stroke-width": W }); if (sock !== F.base) el(P.sign, "path", { d: "M 507 382 C 508 346 520 331 542 330 C 568 330 582 350 588 382 Z", fill: sock });
+    el(P.sign, "path", { d: "M 530 332 L 532 352 M 552 330 L 554 351", stroke: L, "stroke-width": 5, "stroke-linecap": "round" });
+    P.say = (text) => {
+      P.signText.replaceChildren();
+      const words = String(text).trim().slice(0, 60).split(/\s+/), all2 = words.join(" "), rows = all2.length > 30 ? 3 : all2.length > 13 ? 2 : 1, lines = [];
+      // (over as many lines as it needs, as even as they'll go)
+      let left = words, k = rows;
+      while (k > 1 && left.length > 1) { const aim = left.join(" ").length / k; let n = 1; while (n < left.length - (k - 2) - 1 && Math.abs(left.slice(0, n + 1).join(" ").length - aim) <= Math.abs(left.slice(0, n).join(" ").length - aim)) n++; lines.push(left.slice(0, n).join(" ")); left = left.slice(n); k--; }
+      lines.push(left.join(" "));
+      print(P.signText, lines, 517, 108, 350, lines.length > 2 ? 36 : lines.length > 1 ? 48 : 62, "#2b1d10");
+    };
+
+    // (what it's thinking while it makes up its mind about a song: a note, some dots, a question, and then a heart)
+    P.think = el(all, "g", { class: "off" });
+    P.puffs = [[268, 186, 7], [244, 160, 11]].map(([cx, cy, r]) => el(P.think, "circle", { cx, cy, r, fill: "#ffffff", stroke: L, "stroke-width": 6 }));
+    P.cloud = el(P.think, "g");
+    el(P.cloud, "path", { d: "M -34 26 C -62 30 -70 -2 -46 -12 C -46 -40 -10 -48 4 -30 C 24 -46 54 -30 46 -8 C 66 4 54 32 30 26 C 16 40 -18 40 -34 26 Z", fill: "#ffffff", stroke: L, "stroke-width": 7, "stroke-linejoin": "round" });
+    { const k = el(P.cloud, "g", { transform: o.flip ? "scale(-1 1)" : null }), ln = { fill: "none", stroke: L, "stroke-width": 7, "stroke-linecap": "round", "stroke-linejoin": "round" };
+      const note = el(k, "path", { d: "M -2 12 L -2 -16 L 14 -20 L 14 -10 L 3 -7 L 3 12 A 8 6 0 1 1 -2 7 Z", fill: c1, stroke: L, "stroke-width": 3, "stroke-linejoin": "round", transform: "scale(1.15)" });
+      const dots = el(k, "g"); P.dots = [-19, 0, 19].map((cx) => el(dots, "circle", { cx, cy: 0, r: 6, fill: L }));
+      const ask = el(k, "g"); el(ask, "path", Object.assign({}, ln, { d: "M -9 -11 C -8 -24 12 -23 10 -9 C 9 -2 0 -1 0 7" })); el(ask, "circle", { cx: 0, cy: 19, r: 4.5, fill: L });
+      const yes = el(k, "path", { d: "M 0 20 C -40 -6 -18 -32 0 -11 C 18 -32 40 -6 0 20 Z", fill: "#ff4f7b", stroke: L, "stroke-width": 5, "stroke-linejoin": "round" });
+      P.thought = [note, dots, ask, yes]; }
+
+    P.bits = el(all, "g");
+    const faces = [...new Set([o.font, o.words && o.wordsFont].filter(Boolean))];
+    if (faces.length && !document.getElementById("gf")) { const l = document.createElement("link"); l.id = "gf"; l.rel = "stylesheet"; document.head.appendChild(l); }
+    const gf = document.getElementById("gf");
+    if (gf) {
+      gf.onload = () => { if (P.fit && document.fonts) Promise.all(faces.map((f) => document.fonts.load(`800 30px "${f}"`))).then(() => P.fit && P.fit(), () => {}); };
+      const href = faces.length ? "https://fonts.googleapis.com/css2?" + faces.map((f) => "family=" + encodeURIComponent(f).replace(/%20/g, "+") + (ONE.includes(f) ? "" : ":wght@400;700;800")).join("&") + "&display=swap" : "";
+      if (gf.getAttribute("href") !== href) gf.href = href; else gf.onload();
+    }
+  }
+
+  // (each its own: a hat, glasses, something in its mouth, something by its ear, headphones)
+  function wear(o, c1, c2, L, eyeAt, eyeY) {
+    const st = { stroke: L, "stroke-width": W, "stroke-linejoin": "round", "stroke-linecap": "round" }, pale = (c, k) => mix(c, "#ffffff", k);
+    const worn = P.on;
+    P.on = P.dayHat = el(worn, "g"); hat(o.hat, c1, c2, L, st, pale);
+    if (o.nightwear === "cap" || o.nightwear === "both") { P.on = P.nightHat = el(worn, "g", { class: "off" }); hat("nightcap", c1, c2, L, st, pale); }
+    P.on = worn;
+    if (o.phones) {
+      const g = el(P.on, "g"), band = o.hat && o.hat !== "none" ? "M 250 262 C 262 76 640 118 642 366" : "M 254 262 C 272 108 606 150 640 366";
+      el(g, "path", { d: band, fill: "none", stroke: L, "stroke-width": 32, "stroke-linecap": "round" });
+      el(g, "path", { d: band, fill: "none", stroke: "#4a4458", "stroke-width": 15, "stroke-linecap": "round" });
+      P.cups = [[256, 270, 20, 44], [636, 366, 14, 50]].map(([x, y, a, wide]) => { const c = el(g, "g", { transform: `rotate(${a} ${x} ${y})` }); el(c, "rect", Object.assign({}, st, { x: x - wide / 2, y: y - 42, width: wide, height: 84, rx: wide / 2.2, fill: "#4a4458" })); return el(c, "rect", { x: x - wide / 4, y: y - 25, width: wide / 2, height: 50, rx: wide / 4, fill: c1 }); });
+    }
+    // glasses, on its eyes wherever they are
+    const w = o.glasses, [a, b] = eyeAt, y = eyeY, mid = (a + b) / 2, sz = big3(o.specSize), thin = { stroke: L, "stroke-width": 6, "stroke-linecap": "round", "stroke-linejoin": "round" };
+    if (w && w !== "none") {
+      const g = P.specs = el(P.face, "g"), R = 29 * sz, arms = (mid - a > R + 3 ? `M ${a + R} ${y - 2} Q ${mid} ${y - 14} ${b - R} ${y - 2}` : "") + (R < 56 ? ` M ${a - R} ${y - 4} L ${a - 62} ${y - 12}` : "") + (R < 60 ? ` M ${b + R} ${y - 2} L ${b + 66} ${y - 4}` : "");
+      if (w === "glasses") {
+        for (const x of [a, b]) el(g, "circle", Object.assign({}, thin, { cx: x, cy: y, r: R, fill: c1, "fill-opacity": 0.2 }));
+        el(g, "path", Object.assign({}, thin, { d: arms, fill: "none" }));
+      } else if (w === "hearts") {
+        el(g, "path", Object.assign({}, thin, { d: arms, fill: "none" }));
+        for (const x of [a, b]) el(g, "path", Object.assign({}, thin, { d: `M ${x} ${y + 33} C ${x - 62} ${y - 6} ${x - 32} ${y - 52} ${x} ${y - 17} C ${x + 32} ${y - 52} ${x + 62} ${y - 6} ${x} ${y + 33} Z`, fill: "#ff5f8f", "fill-opacity": 0.88, transform: `translate(${x} ${y}) scale(${sz}) translate(${-x} ${-y})` }));
+      } else if (w === "3d") {
+        el(g, "path", Object.assign({}, thin, { d: `M ${a - 38} ${y - 27} L ${b + 38} ${y - 27} L ${b + 38} ${y + 25} L ${b - 26} ${y + 25} Q ${mid} ${y - 18} ${a + 26} ${y + 25} L ${a - 38} ${y + 25} Z${sz < 1.4 ? ` M ${b + 38} ${y - 10} L ${b + 66} ${y - 7}` : ""}`, fill: "#ffffff" }));
+        [[a, "#ff3b4e"], [b, "#2f9bff"]].forEach(([x, c]) => el(g, "rect", { x: x - 27, y: y - 17, width: 52, height: 33, rx: 4, fill: c, stroke: L, "stroke-width": 4 }));
+      } else if (w === "patch") {
+        el(g, "path", Object.assign({}, thin, { d: `M ${b - (b - a + 58) / sz} ${y - 46 / sz} L ${b + 100 / sz} ${y + 22 / sz}`, fill: "none" }));
+        el(g, "path", { d: `M ${b - 32} ${y - 24} Q ${b} ${y - 34} ${b + 32} ${y - 14} C ${b + 30} ${y + 22} ${b + 10} ${y + 34} ${b - 4} ${y + 32} C ${b - 24} ${y + 24} ${b - 34} ${y + 4} ${b - 32} ${y - 24} Z`, fill: "#17141d", stroke: L, "stroke-width": 5, "stroke-linejoin": "round" });
+        if (F.pale) g.style.filter = "drop-shadow(0 0 1.5px #ffffff)";
+      } else if (w === "monocle") {
+        el(g, "path", { d: `M ${b + 24} ${y + 18} C ${b + 52} ${y + 58} ${b + 30} ${y + 84} ${b + 62} ${y + 104}`, fill: "none", stroke: "#d9a92c", "stroke-width": 5, "stroke-linecap": "round" });
+        el(g, "circle", { cx: b, cy: y, r: 29, fill: "#dff4ff", "fill-opacity": 0.35, stroke: L, "stroke-width": 13 });
+        el(g, "circle", { cx: b, cy: y, r: 29, fill: "none", stroke: "#ffcf4a", "stroke-width": 6 });
+      } else if (w === "shades") {
+        // (pixel shades: # black, o a glint)
+        const row = ["######################", ".#########..#########.", ".##o#o####..##o#o####.", ".###o#o###..###o#o###.", "..#######....#######.."], u = 8.4 * (b - a + 20) / 152, v = 6.6;
+        const all = (c) => row.map((l, r) => [...l].map((k, x) => k === "." || (c === "o" && k !== "o") ? "" : `M ${(mid - u * 11 + x * u).toFixed(1)} ${(y - 17 - (F.dog && !gap ? 13 : 0) + r * v).toFixed(1)} h ${u.toFixed(2)} v ${v} h ${(-u).toFixed(2)} Z`).join(" ")).join(" ");
+        el(g, "path", { d: all("#"), fill: "#08070a", stroke: "#08070a", "stroke-width": 1 }); el(g, "path", { d: all("o"), fill: "#ffffff" });
+        if (F.pale) g.style.filter = "drop-shadow(0 0 1.5px #ffffff)";
+      }
+    }
+    // (a pair's lenses each grow around their own eye; the rest, more up and down than across, or around the one eye)
+    if (P.specs && ["3d", "shades", "monocle", "patch"].includes(w)) { const one = w === "monocle" || w === "patch", x = one ? b : mid; set(P.specs, { transform: `translate(${x} ${y}) scale(${(one ? sz : 1 + (sz - 1) * 0.38).toFixed(3)} ${sz}) translate(${-x} ${-y})` }); }
+    if (o.nightwear === "mask" || o.nightwear === "both") {
+      const g = P.mask = el(P.face, "g", { class: "off" }), d = `M ${a - 44} ${y - 20} Q ${mid} ${y - 38} ${b + 44} ${y - 20} C ${b + 52} ${y + 14} ${b + 24} ${y + 36} ${b - 6} ${y + 32} C ${b - 30} ${y + 30} ${mid + 18} ${y + 6} ${mid} ${y + 6} C ${mid - 18} ${y + 6} ${a + 30} ${y + 30} ${a + 6} ${y + 32} C ${a - 24} ${y + 36} ${a - 52} ${y + 14} ${a - 44} ${y - 20} Z`;
+      el(g, "path", { d: `M ${a - 42} ${y - 4} L ${a - 74} ${y - 14} M ${b + 42} ${y - 4} L ${b + 112} ${y - 12}`, fill: "none", stroke: L, "stroke-width": 11, "stroke-linecap": "round" });
+      el(g, "path", { d, fill: c1, stroke: L, "stroke-width": 7, "stroke-linejoin": "round" });
+      for (const x of [a, b]) el(g, "path", { d: `M ${x - 18} ${y - 2} Q ${x} ${y + 15} ${x + 18} ${y - 2} M ${x - 13} ${y + 6} L ${x - 18} ${y + 13} M ${x} ${y + 8} L ${x} ${y + 17} M ${x + 13} ${y + 6} L ${x + 18} ${y + 13}`, fill: "none", stroke: L, "stroke-width": 5, "stroke-linecap": "round" });
+    }
+    // in its mouth: held behind its top lip, sticking out at the corner away from its raised paw
+    const bite = o.bite;
+    if (bite && bite !== "none") {
+      const k = big3(o.biteSize), t5 = Object.assign({}, st, { "stroke-width": 5 }), at = el(P.jaw, "g", { transform: `translate(400 322) scale(${k}) translate(-400 -322)` });
+      const g = el(at, "g", { transform: "translate(394 326) scale(-1.2 1.2) rotate(36)" }), line = (to, d, c, w) => { el(to, "path", { d, fill: "none", stroke: L, "stroke-width": w + 8, "stroke-linecap": "round" }); el(to, "path", { d, fill: "none", stroke: c, "stroke-width": w, "stroke-linecap": "round" }); };
+      if (bite === "joint" || bite === "cigar") {
+        const fat = bite === "cigar";
+        el(g, "path", Object.assign({}, t5, { d: fat ? "M -10 -8 Q 32 -14 66 -10 L 66 10 Q 32 14 -10 8 Z" : "M -10 -4 L 60 -9 L 62 9 L -10 4 Z", fill: fat ? "#8a5a36" : "#fffaf0" }));
+        el(g, "path", fat ? { d: "M 20 -10 L 33 -11 L 33 11 L 20 10 Z", fill: "#e0a93b" } : { d: "M -8 -2 L 14 -4 L 14 4 L -8 2 Z", fill: "#d9c39a" });
+        P.ember = el(g, "path", Object.assign({}, t5, { d: fat ? "M 62 -10 L 74 -9 Q 78 0 74 9 L 62 10 Z" : "M 58 -9 L 70 -8 Q 74 0 70 8 L 59 9 Z", fill: "#ff7a2f" }));
+        const up = el(g, "g", { transform: `translate(${fat ? 76 : 72} -4) rotate(-18)` });
+        P.smoke = [5, 4].map((k, i) => ({ i, line: el(up, "path", { fill: "none", stroke: L, "stroke-opacity": 0.5, "stroke-width": k + 5, "stroke-linecap": "round" }), e: el(up, "path", { fill: "none", stroke: "#ffffff", "stroke-width": k, "stroke-linecap": "round" }) }));
+      } else if (bite === "lolly") {
+        // (the sweet's in its mouth, and the stick's out)
+        line(at, "M 392 334 L 338 366", "#ffffff", 5);
+        el(at, "circle", Object.assign({}, t5, { cx: 400, cy: 330, r: 19, fill: c2 }));
+        el(at, "path", { d: "M 400 330 C 404 323 413 327 411 335 C 408 345 393 344 390 334 C 388 322 400 315 409 319", fill: "none", stroke: "#ffffff", "stroke-width": 4, "stroke-linecap": "round" });
+      } else if (bite === "gum") {
+        P.gum = el(at, "g"); el(P.gum, "circle", Object.assign({}, t5, { cx: 0, cy: 0, r: 24, fill: "#ff8fc4" })); el(P.gum, "path", { d: "M -13 -5 Q -11 -14 -3 -15", fill: "none", stroke: "#ffffff", "stroke-width": 5, "stroke-linecap": "round" });
+      } else if (bite === "rose") {
+        // (its stem right across, in its teeth)
+        line(at, "M 442 332 Q 398 320 346 336", "#4caf50", 5);
+        el(at, "path", Object.assign({}, t5, { d: "M 428 330 Q 436 350 456 346 Q 450 328 428 330 Z", fill: "#4caf50" }));
+        const f = el(at, "g", { transform: "translate(334 338) rotate(-20)" });
+        el(f, "path", Object.assign({}, t5, { d: "M 14 0 C 22 -10 18 -22 6 -22 C -2 -30 -18 -26 -20 -14 C -30 -8 -28 8 -18 12 C -14 24 4 24 8 16 C 18 16 22 8 14 0 Z", fill: "#e8364f" }));
+        el(f, "path", { d: "M -2 -1 C 2 -8 10 -4 7 3 C 3 11 -11 8 -12 -3 C -12 -13 0 -17 8 -12", fill: "none", stroke: L, "stroke-width": 3.5, "stroke-linecap": "round" });
+      } else if (bite === "fish") {
+        // (held across, by its middle)
+        const f = el(at, "g", { transform: "translate(400 334) rotate(-3) scale(1.25)" });
+        el(f, "path", Object.assign({}, t5, { d: "M -52 2 C -40 -20 12 -24 36 -3 L 58 -18 L 54 18 L 36 5 C 12 24 -40 22 -52 2 Z", fill: "#7fc4e8" })); el(f, "path", { d: "M -34 -8 L -26 0 M -26 -8 L -34 0", stroke: L, "stroke-width": 3.5, "stroke-linecap": "round" }); el(f, "path", { d: "M -15 -11 Q -7 1 -15 12 M 20 -6 L 26 0 L 20 6", fill: "none", stroke: L, "stroke-width": 3.5, "stroke-linecap": "round", "stroke-linejoin": "round" });
+      } else if (bite === "bone") {
+        const f = el(at, "g", { transform: "translate(400 331) rotate(-3) scale(1.1)" });
+        el(f, "path", Object.assign({}, t5, { d: "M -34 -8 L 34 -8 C 34 -24 54 -24 54 -10 C 66 -6 66 8 54 10 C 54 24 34 24 34 8 L -34 8 C -34 24 -54 24 -54 10 C -66 8 -66 -6 -54 -10 C -54 -24 -34 -24 -34 -8 Z", fill: "#fff8e8" }));
+      }
+    }
+    // by its far ear
+    const ear = o.ear;
+    if (ear && ear !== "none") {
+      const g = el(el(P.on, "g", { transform: `translate(562 248) scale(${big3(o.earSize)}) translate(-562 -248)` }), "g", { transform: "translate(560 246) translate(-500 -176)" });
+      if (ear === "bow") {
+        set(g, { transform: "translate(566 250) rotate(38) scale(.92) translate(-500 -176)" });
+        el(g, "path", Object.assign({}, st, { d: "M 500 172 C 466 128 442 134 446 172 C 444 206 468 210 500 182 C 532 210 556 206 554 172 C 558 134 534 128 500 172 Z", fill: c2 }));
+        el(g, "circle", Object.assign({}, st, { cx: 500, cy: 176, r: 13, fill: c2 }));
+      } else if (ear === "flower") {
+        for (let k = 0; k < 5; k++) { const a = k * Math.PI * 0.4 - 1.57; el(g, "circle", Object.assign({}, st, { cx: 500 + Math.cos(a) * 21, cy: 176 + Math.sin(a) * 21, r: 15, fill: c2 })); }
+        el(g, "circle", Object.assign({}, st, { cx: 500, cy: 176, r: 12, fill: "#ffd24a" }));
+      } else if (ear === "star") el(g, "path", Object.assign({}, st, { d: "M " + [...Array(10)].map((_, j) => { const a = j * Math.PI / 5 - 1.2, q = j % 2 ? 15 : 33; return `${(500 + Math.cos(a) * q).toFixed(1)} ${(176 + Math.sin(a) * q).toFixed(1)}`; }).join(" L ") + " Z", fill: "#ffd24a" }));
+      else if (ear === "leaf") {
+        const l = el(g, "g", { transform: "translate(500 190) rotate(22)" }), d = "M 0 0 C -9 -14 -8 -34 0 -48 C 8 -34 9 -14 0 0 Z";
+        for (const pass of [0, 1]) for (const [a, k] of [[-108, 0.62], [108, 0.62], [-68, 0.86], [68, 0.86], [-32, 1], [32, 1], [0, 1.16]]) el(l, "path", Object.assign({ d, transform: `rotate(${a}) scale(${k})` }, pass ? { fill: "#4fbf5b" } : { fill: L, stroke: L, "stroke-width": 13, "stroke-linejoin": "round" }));
+        el(l, "path", { d: "M 0 0 L 0 -46 M 0 0 L -22 -34 M 0 0 L 22 -34", stroke: "#2c7d38", "stroke-width": 3, "stroke-linecap": "round" });
+      }
+    }
+  }
+  // (hats: drawn level, then turned to sit across the top of its head, down over it from ear to ear; its ears come out
+  // through holes in them)
+  function hat(w, c1, c2, L, st, pale) {
+    if (!w || w === "none") return;
+    // (how big each is, across and up: they sit on top of its head, between its ears. Only the beanie's pulled down over it)
+    const [sx, sy, up] = { beanie: [0.84, 0.76, 6], santa: [1, 1, 0], nightcap: [1, 1, 0], crown: [0.46, 0.56, -20], cowboy: [0.52, 0.6, -30], wizard: [0.5, 0.6, -30], tophat: [0.5, 0.56, -28], chef: [0.52, 0.6, -24], propeller: [0.5, 0.62, -24] }[w] || [0.84, 0.84, -4];
+    st = Object.assign({}, st, { "stroke-width": +(W / Math.sqrt(sx * sy)).toFixed(1) });
+    const g = el(P.on, "g", { transform: `translate(497 235) rotate(26) translate(0 ${up}) scale(${sx} ${sy})` }), add = (d, fill, more) => el(g, "path", Object.assign({}, st, { d, fill }, more)), ball = (cx, cy, r, fill) => el(g, "circle", Object.assign({}, st, { cx, cy, r, fill }));
+    const line = (d, c, wd) => el(g, "path", { d, fill: "none", stroke: c, "stroke-width": wd, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    const DOME = "M -206 66 C -214 -34 -116 -74 -12 -74 C 94 -74 188 -36 180 60 Z", BAND = "M -218 50 Q -14 2 190 42 L 188 84 Q -14 46 -214 94 Z", BRIM = "M -268 34 C -190 52 -90 44 -14 40 C 70 44 160 50 238 26 C 226 78 120 78 -14 70 C -140 80 -250 88 -268 34 Z";
+    let inside = c1, holes = w === "beanie";
+    if (w === "beanie") { add(DOME, c1); line("M -120 -36 Q -142 0 -146 36 M -52 -58 Q -62 -14 -62 22 M 28 -58 Q 36 -14 36 20 M 96 -38 Q 118 0 120 28", mix(c1, INK, 0.25), 6); add(BAND, pale(c1, 0.45)); ball(-10, -88, 25, c2); }
+    else if (w === "santa") { add("M -84 6 C -66 -52 -30 -122 28 -148 C 78 -152 118 -106 122 -40 C 110 -64 94 -78 72 -80 C 82 -52 83 -22 80 6 Z", "#e8485a"); add("M -96 -10 Q -4 -36 90 -12 Q 104 6 92 24 Q -4 0 -96 26 Q -110 8 -96 -10 Z", "#ffffff"); ball(122, -30, 18, "#ffffff"); }
+    else if (w === "nightcap") { add("M -84 6 C -66 -52 -30 -122 28 -148 C 78 -152 118 -106 122 -40 C 110 -64 94 -78 72 -80 C 82 -52 83 -22 80 6 Z", mix(c1, "#ffffff", 0.35)); line("M -36 -72 Q -14 -56 -4 -24 M 4 -122 Q 30 -92 46 -30 M 50 -130 Q 78 -108 84 -76", c2, 13); add("M -84 6 C -66 -52 -30 -122 28 -148 C 78 -152 118 -106 122 -40 C 110 -64 94 -78 72 -80 C 82 -52 83 -22 80 6 Z", "none"); add("M -96 -10 Q -4 -36 90 -12 Q 104 6 92 24 Q -4 0 -96 26 Q -110 8 -96 -10 Z", "#ffffff"); ball(122, -30, 18, c2); }
+    else if (w === "cowboy") { inside = "#a86a3a"; add("M -122 48 C -128 -40 -104 -112 -62 -116 C -40 -118 -30 -98 -12 -98 C 6 -98 16 -118 38 -116 C 80 -112 104 -40 98 48 Z", inside); line("M -120 26 Q -12 8 96 26", "#5b371d", 17); add(BRIM, "#bb7a46"); }
+    else if (w === "wizard") { inside = "#5a49b8"; add("M -118 48 C -96 -40 -66 -128 -10 -178 C 22 -204 78 -196 96 -162 C 66 -168 40 -152 44 -126 C 60 -70 82 -10 94 48 Z", inside); for (const [x, y, k] of [[-34, -44, 1], [30, -16, 0.8], [6, -110, 0.7]]) el(g, "path", { d: "M 0 -16 L 4 -5 L 16 -4 L 7 4 L 10 15 L 0 9 L -10 15 L -7 4 L -16 -4 L -4 -5 Z", fill: "#ffd24a", transform: `translate(${x} ${y}) scale(${k})` }); add(BRIM, "#6d5bd0"); }
+    else if (w === "tophat") { inside = "#2b2833"; add("M -112 48 L -122 -118 Q -12 -142 98 -118 L 88 48 Z", inside); line("M -112 12 Q -12 -6 90 12", c1, 24); add(BRIM, "#35313f"); }
+    else if (w === "chef") { inside = "#ffffff"; add("M -158 40 C -238 -10 -204 -106 -126 -98 C -104 -152 -34 -158 -8 -122 C 24 -158 92 -148 108 -96 C 160 -98 172 -14 122 36 Z", "#ffffff"); add("M -176 34 Q -14 -6 148 28 L 152 76 Q -14 44 -182 84 Z", "#ffffff"); line("M -70 -50 Q -76 -20 -70 -2 M 40 -50 Q 46 -22 42 -4", "#c9c5d6", 6); }
+    else if (w === "propeller") {
+      inside = "#e8485a"; add(DOME, "#ffd24a"); add("M -72 -66 C -96 -20 -100 20 -98 48 L 74 44 C 76 16 70 -24 48 -66 Q -12 -80 -72 -66 Z", "#4d8dff"); add("M -206 66 C -212 -20 -150 -56 -72 -66 C -96 -20 -100 20 -98 48 Z", "#e8485a"); add(BAND, "#e8485a");
+      line("M -12 -74 L -12 -100", L, 9); const p = el(g, "g", { transform: "translate(-12 -104)" }); P.prop = el(p, "g"); el(P.prop, "path", Object.assign({}, st, { d: "M 0 0 C 26 -18 70 -16 72 0 C 70 14 26 12 0 0 C -26 -18 -70 -16 -72 0 C -70 14 -26 12 0 0 Z", fill: "#5ef28b" })); el(p, "circle", Object.assign({}, st, { cx: 0, cy: 0, r: 8, fill: "#ffffff" }));
+    }
+    else if (w === "crown") { inside = "#ffd24a"; add("M -178 68 L -200 -62 L -124 -4 L -72 -90 L -14 -18 L 46 -90 L 98 -6 L 170 -62 L 154 62 Q -12 26 -178 68 Z", inside); for (const [x, y, c] of [[-74, 24, c1], [-12, 14, c2], [52, 22, c1]]) el(g, "circle", { cx: x, cy: y, r: 11, fill: c, stroke: L, "stroke-width": 5 }); }
+    else if (w === "party") { holes = false; add("M -74 -2 L -6 -176 L 62 -2 Q -8 -28 -74 -2 Z", c1); line("M -44 -70 Q -8 -88 30 -74 M -60 -32 Q -8 -54 46 -34", c2, 12); ball(-6, -176, 19, c2); }
+    else if (w === "cone") { holes = false; add("M -92 -6 L -96 14 Q -10 -10 80 12 L 78 -10 Z", "#ff8a3c"); add("M -58 -6 L -22 -160 Q -8 -170 8 -160 L 44 -8 Q -8 -28 -58 -6 Z", "#ff8a3c"); line("M -40 -64 Q -8 -78 26 -66", "#ffffff", 22); }
+    else if (w === "halo") { holes = false; for (const [c, k] of [[L, 26], ["#ffe066", 11]]) P.halo = el(P.halo || (P.halo = el(g, "g")), "ellipse", { cx: -10, cy: -104, rx: 84, ry: 22, fill: "none", stroke: c, "stroke-width": k }).parentNode; }
+    else if (w === "duck") { holes = false; const d = el(g, "g", { transform: "translate(-8 -18) rotate(-20)" }); el(d, "path", Object.assign({}, st, { d: "M -62 -22 C -66 -58 -34 -62 -20 -44 C -30 -92 34 -104 46 -62 C 52 -40 36 -32 44 -16 C 40 18 -56 20 -62 -22 Z", fill: "#ffd83d" })); el(d, "path", Object.assign({}, st, { d: "M 44 -66 Q 74 -70 72 -56 Q 60 -46 45 -50 Z", fill: "#ff8a3c" })); el(d, "circle", { cx: 22, cy: -68, r: 5.5, fill: L }); el(d, "path", { d: "M -36 -20 Q -18 0 8 -18", fill: "none", stroke: L, "stroke-width": 6, "stroke-linecap": "round" }); }
+    else if (w === "egg") { holes = false; add("M -96 12 C -120 -26 -76 -50 -44 -36 C -20 -66 40 -60 48 -32 C 88 -34 104 6 76 22 C 40 6 -40 2 -60 24 C -72 40 -92 34 -96 12 Z", "#ffffff"); add("M -36 -16 C -36 -54 28 -54 28 -16 Q -4 -2 -36 -16 Z", "#ffc22e"); line("M -20 -28 Q -17 -36 -9 -38", "#fff3c4", 6); }
+    if (!holes) return;
+    // its ears, out through it (ones that hang down lie over it)
+    const E = P.earOf, defs = svg.querySelector("defs");
+    for (const i of [0, 1]) {
+      const to = el(P.on, "g"); P.ears[i].push(to);
+      if (E.over) { el(to, "path", Object.assign({}, st, { d: E.d[i], fill: E.fill(i) })); if (E.kind === "curls") { set(to.firstChild, { fill: L, "stroke-width": W * 2 }); el(to, "path", { d: E.d[i], fill: E.fill(i) }); } continue; }
+      const up = el(to, "g", { transform: i ? "translate(7 -10)" : "translate(-3 -14)" }), at = i ? "translate(-7 6) rotate(52.6)" : "translate(-6 12) rotate(2)", rx = i ? 49 : 45, hole = el(defs, "clipPath", { id: "hole" + i });
+      el(hole, "rect", { x: -200, y: -200, width: 400, height: 200, transform: at }); el(hole, "ellipse", { cx: 0, cy: 0, rx: rx - 2, ry: 13, transform: at });
+      el(up, "ellipse", { cx: 0, cy: 0, rx, ry: 14, fill: mix(inside, INK, 0.55), stroke: L, "stroke-width": 6, transform: at });
+      el(el(up, "g", { "clip-path": `url(#hole${i})` }), "path", Object.assign({}, st, { d: E.d[i], fill: E.fill(i) }));
+      el(up, "path", { d: `M ${-rx} 0 A ${rx} 14 0 0 0 ${rx} 0`, fill: "none", stroke: L, "stroke-width": 6, "stroke-linecap": "round", transform: at });
+    }
+  }
+
+  // (the keys, the way the pet sees them: upside down to you, its left-hand ones on its left)
+  function keyboard(g, flip, L, B) {
+    P.keys = {};
+    let i = 0;
+    for (const n in KEYS) {
+      const fill = B.key(i, n), inkOf = B.ink(i++);
+      const [x, y] = keyAt(n), [, , w, h] = KEYS[n], k = el(g, "g", { transform: `matrix(1 .24 -.2 1 ${x} ${y})` });
+      const box = el(k, "rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: Math.min(B.rx, h / 2), fill, stroke: L, "stroke-width": 5 });
+      const s = +n ? 0.86 : 1.12;
+      const t = GLYPH[n] ? el(k, "path", { d: GLYPH[n], fill: "none", stroke: inkOf, "stroke-width": +n ? 4 : 5, "stroke-linecap": "round", "stroke-linejoin": "round", transform: `rotate(180) scale(${flip ? -s : s} ${s})` }) : null;
+      P.keys[n] = [box, t, fill, inkOf];
+    }
+  }
+  function big(g, L) {
+    const st = { stroke: L, "stroke-width": 7, "stroke-linejoin": "round", fill: P.board.body, transform: "translate(44 8)" };
+    el(g, "path", Object.assign({}, st, { d: "M 126 478 L 520 551 L 558 452 L 558 494 L 522 592 L 111 516 Z" }));
+    P.slab = [0, 1, 2, 3].map((z) => {
+      const a = 157 + z * 100.25, b = 378 + z * 18.5, c = 126 + z * 98.5, d = 478 + z * 18.25;
+      return el(g, "path", Object.assign({}, st, { d: `M ${a} ${b} L ${a + 100.25} ${b + 18.5} L ${c + 98.5} ${d + 18.25} L ${c} ${d} Z` }));
+    });
+  }
+  // (a picture of yours, filling w by h, turned by quarters)
+  function picture(to, href, x, y, w, h, turn, flip) {
+    const side = turn % 180 !== 0, a = side ? h : w, b = side ? w : h;
+    el(el(to, "g", { transform: `translate(${x + w / 2} ${y + h / 2})${flip ? " scale(-1 1)" : ""} rotate(${turn || 0})` }), "image", { href, x: -a / 2, y: -b / 2, width: a, height: b, preserveAspectRatio: "xMidYMid slice" });
+  }
+  // (the mouse pad: grey, your two colours, a pattern in them, or a picture of yours, the right way up for your viewers)
+  const PAD = "M 118 377 L 334 424 Q 354 430 342 446 L 244 546 Q 232 558 214 552 L -4 480 Q -20 472 -8 460 L 86 384 Q 100 374 118 377 Z";
+  function mousepad(g, o, defs) {
+    const [c1, c2] = o.colours, grey = !["colours", "paws", "check", "own"].includes(o.pad) || (o.pad === "own" && !/^\/overlay\/[\w.]+$/.test(o.padPic || ""));
+    const gp = el(defs, "linearGradient", { id: "matg", x1: 0, y1: 0, x2: 1, y2: 1 });
+    el(gp, "stop", { offset: 0, "stop-color": grey ? "#8f8f8f" : c1 }); el(gp, "stop", { offset: 1, "stop-color": grey ? "#c4c4c4" : c2 });
+    el(g, "path", { d: PAD, fill: "url(#matg)" });
+    if (grey || o.pad === "colours") return;
+    el(el(defs, "clipPath", { id: "padclip" }), "path", { d: PAD });
+    // (laid flat on it: 289 by 201, turned with the table)
+    const on = el(el(g, "g", { "clip-path": "url(#padclip)" }), "g", { transform: "matrix(.976 .221 -.746 .667 100 362)" + (o.flip ? " translate(289 0) scale(-1 1)" : "") });
+    if (o.pad === "own") picture(on, o.padPic, 0, 0, 289, 201, o.padTurn, false);
+    else if (o.pad === "check") { for (let y = 0; y < 8; y++) for (let x = y % 2; x < 11; x += 2) el(on, "rect", { x: x * 27, y: y * 27, width: 27, height: 27, fill: "#ffffff", opacity: 0.55 }); }
+    else for (const [x, y, a] of [[42, 44, -14], [118, 30, 10], [204, 48, -8], [74, 112, 12], [156, 98, -10], [240, 122, 14], [40, 168, -6], [122, 166, 8], [204, 172, -14]]) {
+      const w = el(on, "g", { transform: `translate(${x} ${y}) rotate(${a}) scale(.9)`, fill: "#ffffff", opacity: 0.85 });
+      el(w, "ellipse", { cx: 0, cy: 8, rx: 12, ry: 10 });
+      for (const [u, v] of [[-15, -5], [-6, -13], [6, -13], [15, -5]]) el(w, "ellipse", { cx: u, cy: v, rx: 4.5, ry: 6 });
+    }
+  }
+  function mouse(g, o, c1, c2, L) {
+    // (its buttons away from the pet, so nearest to you; the other way around for its other paw, its left button still its left)
+    P.mouse = el(g, "g");
+    const m = el(P.mouse, "g", { transform: SW ? "scale(-1 1)" : null }), s = { stroke: L, "stroke-width": 6, "stroke-linejoin": "round" }, two = o.left ? [-1, 1] : [1, -1];
+    const at = (d) => (x) => d.replace(/(-?[\d.]+) (-?[\d.]+)/g, (_, a, b) => `${a * x} ${b}`);
+    P.thumb = []; P.mkey = KEY;
+    if (o.mouse === "simple" || o.mouse === "rodent") {
+      if (o.mouse === "rodent") {
+        // (a real one: its ears are the buttons)
+        el(m, "path", { d: "M 6 -34 C 40 -70 84 -40 62 -8 C 52 10 74 22 88 6", fill: "none", stroke: L, "stroke-width": 13, "stroke-linecap": "round" });
+        el(m, "path", { d: "M 6 -34 C 40 -70 84 -40 62 -8 C 52 10 74 22 88 6", fill: "none", stroke: "#f2a0ad", "stroke-width": 5, "stroke-linecap": "round" });
+        el(m, "path", Object.assign({}, s, { fill: "#a9adba", d: "M 0 -42 C 34 -42 42 -10 36 14 C 30 40 12 58 0 60 C -12 58 -30 40 -36 14 C -42 -10 -34 -42 0 -42 Z" }));
+        P.mbtn = two.map((x) => el(m, "circle", Object.assign({}, s, { cx: 25 * x, cy: 14, r: 15, "stroke-width": 5 })));
+        P.mkey = "#f7b9c3";
+        for (const x of [-11, 11]) el(m, "circle", { cx: x, cy: 39, r: 4.5, fill: L });
+        el(m, "path", { d: "M 12 50 L 32 46 M 12 54 L 32 57 M -12 50 L -32 46 M -12 54 L -32 57", stroke: L, "stroke-width": 3, "stroke-linecap": "round" });
+        P.wheel = el(m, "circle", Object.assign({}, s, { cx: 0, cy: 58, r: 6.5, "stroke-width": 4 })); P.wkey = "#f2a0ad";
+        return;
+      }
+      el(m, "ellipse", Object.assign({}, s, { cx: 0, cy: 6, rx: 42, ry: 40, fill: "#ffffff" }));
+      P.mbtn = two.map((x) => el(m, "path", Object.assign({}, s, { d: at("M 0 10 L 0 46 A 42 40 0 0 0 42 6 Q 22 12 0 10 Z")(x).replace(/A [^Q]+/, `A 42 40 0 0 ${x > 0 ? 0 : 1} ${42 * x} 6 `) })));
+      P.wheel = el(m, "rect", { x: -5, y: 20, width: 10, height: 15, rx: 5, stroke: L, "stroke-width": 4 }); P.wkey = KEY;
+      return;
+    }
+    if (o.mouse === "retro") {
+      el(m, "path", Object.assign({}, s, { fill: "#efe5cb", d: "M -34 -40 L 34 -40 L 37 50 Q 36 58 28 58 L -28 58 Q -36 58 -37 50 Z" }));
+      P.mbtn = two.map((x) => el(m, "path", Object.assign({}, s, { "stroke-width": 5, d: at("M 3 14 L 35 14 L 37 50 Q 36 58 28 58 L 3 58 Z")(x) })));
+      P.mkey = "#d3c7a8";
+      P.wheel = el(m, "rect", { x: -1, y: 20, width: 2, height: 2 }); P.wkey = L;
+      return;
+    }
+    // (a gaming one, long and soft, its buttons away from the pet and its two thumb buttons on the thumb's side)
+    const dark = o.mouse === "dark", skin = dark ? "#35313f" : "#ffffff";
+    P.mkey = skin;
+    el(m, "path", Object.assign({}, s, { fill: skin, d: "M 0 -44 C 25 -44 37 -24 35 0 C 34 14 36 26 33 38 C 29 54 14 60 0 60 C -14 60 -29 54 -33 38 C -36 26 -34 14 -35 0 C -37 -24 -25 -44 0 -44 Z" }));
+    P.mbtn = two.map((x) => el(m, "path", Object.assign({}, s, { "stroke-width": 5, d: at("M 0 17 Q 19 16 34 8 C 34 20 36 28 33 38 C 29 54 14 60 0 60 Z")(x) })));
+    // (the thumb's two: set into its side, along its outline)
+    P.thumb = ["M 26 -11 L 35 -11 Q 38 -3 37 8 L 27 9 Q 28 -1 26 -11 Z", "M 27 12 L 37 11 Q 38 22 36 32 L 28 30 Q 25 21 27 12 Z"].map((d) => el(m, "path", Object.assign({}, s, { "stroke-width": 4, d })));
+    // (its light)
+    el(m, "path", { d: "M -30 9 Q -18 15 0 15 Q 13 15 23 12", fill: "none", stroke: c1, "stroke-width": 5, "stroke-linecap": "round" });
+    P.wheel = el(m, "rect", { x: -5, y: 26, width: 10, height: 20, rx: 5, stroke: L, "stroke-width": 4 }); P.wkey = dark ? "#8d88a0" : KEY;
+  }
+  // (made to match the mouse: its body, its buttons, and its light if it has one. The desk under it stays as it is)
+  function padOf(o, c1) {
+    const B = P.board;
+    return o.padLook === "board" ? { body: B.body, key: B.key(0, "space"), stick: B.key(0, "space") } : { dark: { body: "#35313f", key: "#5a5468", stick: "#4a4458", lamp: c1 }, simple: { body: "#ffffff", key: "#ffffff", stick: "#ffffff" }, retro: { body: "#efe5cb", key: "#d3c7a8", stick: "#b8ab8e" }, rodent: { body: "#a9adba", key: "#f7b9c3", stick: "#f7b9c3" } }[o.mouse] || { body: "#ffffff", key: "#ffffff", stick: "#ffffff", lamp: c1 };
+  }
+  function pad(g, o, c1, c2, L) {
+    P.pad = g; const K = P.pk = padOf(o, c1), KEY = K.key;
+    P.trig = [288, 512].map((x) => el(g, "rect", { x: x - 27, y: 394, width: 54, height: 26, rx: 10, fill: KEY, stroke: L, "stroke-width": 7 }));
+    el(g, "path", { d: "M 268 412 C 300 396 340 410 400 410 C 460 410 500 396 532 412 C 566 430 584 496 566 520 C 548 540 520 520 498 494 L 302 494 C 280 520 252 540 234 520 C 216 496 234 430 268 412 Z", fill: K.body, stroke: L, "stroke-width": 8, "stroke-linejoin": "round" });
+    if (K.lamp) el(g, "path", { d: "M 376 476 Q 400 481 424 476", fill: "none", stroke: K.lamp, "stroke-width": 5, "stroke-linecap": "round" });
+    P.sticks = [[340, 474], [460, 474]].map(([x, y]) => { el(g, "circle", { cx: x, cy: y, r: 20, fill: L }); return [el(g, "circle", { cx: x, cy: y, r: 14, fill: K.stick, stroke: L, "stroke-width": 4 }), x, y]; });
+    const btn = (x, y, c) => [el(g, "circle", { cx: x, cy: y, r: 8.5, fill: KEY, stroke: L, "stroke-width": 3.5 }), c];
+    // (each button's bit, as Windows has them: the pad on the left, A B X Y on the right, Back and Start)
+    P.pbtn = { 1: btn(296, 427, c1), 2: btn(296, 461, c1), 4: btn(279, 444, c1), 8: btn(313, 444, c1), 4096: btn(504, 461, "#5ef28b"), 8192: btn(521, 444, "#ff6b6b"), 16384: btn(487, 444, "#5aa9ff"), 32768: btn(504, 427, "#ffd24a"), 32: btn(382, 436, c2), 16: btn(418, 436, c2) };
+  }
+  // (upright, each on its own spot along the table)
+  function bongos(to, c1, L) {
+    P.drums = DRUM.map(([x, r]) => {
+      const g = el(to, "g", { transform: `translate(0 ${drumY(x) - 448})` });
+      el(g, "path", { d: `M ${x - r} 448 L ${x - r * 0.84} 512 Q ${x} 536 ${x + r * 0.84} 512 L ${x + r} 448 Z`, fill: mix(c1, "#ffffff", 0.15), stroke: L, "stroke-width": W, "stroke-linejoin": "round" });
+      el(g, "path", { d: `M ${x - r * 0.95} 474 Q ${x} 500 ${x + r * 0.95} 474`, fill: "none", stroke: L, "stroke-width": 6 });
+      return el(g, "ellipse", { cx: x, cy: 448, rx: r, ry: 24, fill: "#ffffff", stroke: L, "stroke-width": W });
+    });
+  }
+
+  // ---------- how things are now ----------
+  let D = null, off = false, playing = false, beats = 0, kick = 0, music = 0, optsSig = "", cheer = 0, seen = null, moment = null, event = null, lights = [];
+  let hits = null, wheelN = null, mPow = 0, floor = 0.004;
+  // (the song's beat, as OmniPulse measured it: how many beats in, counted from a bar's first, and how long one is)
+  let trail = [], apart = null;
+  let song = null, songAt = 0, beat = 0, lastN = null, dance = 0;
+  const tap = [0, 0], tapSide = [0, 0], zone = [1, 2];
+  let mode = "desk", drumSide = 0;
+  async function poll() {
+    const began = performance.now();
+    try {
+      const r = await (await fetch("/pet.json" + (LIVE ? "?live=1" : ""), { cache: "no-store" })).json();
+      if (r.o && r.o.colours) {
+        const sig = JSON.stringify(r.o);
+        if (sig !== optsSig) { optsSig = sig; build(r.o); }
+        // (it faces you, so its left is your right: your left-hand keys are at its left, and the mouse goes its way)
+        r.raw = r.p;
+        if (!r.o.flip) {
+          const k = r.k; k.n = [k.n[1], k.n[0]]; k.h = [k.h[1], k.h[0]]; k.z = [3 - k.z[1], 3 - k.z[0]]; r.m.x = -r.m.x;
+          if (r.p) { const q = r.p.s; r.p = { s: [-q[2], q[3], -q[0], q[1]], t: [r.p.t[1], r.p.t[0]], b: r.p.b }; }
+        }
+        D = r;
+        // (where the mouse was, and when, by the app's clock: the page's own, less how far apart they are)
+        const got = performance.now(), t = r.t === undefined ? got : r.t;
+        apart = apart === null || Math.abs(got - t - apart) > 1000 ? got - t : Math.min(apart + 0.2, got - t);
+        trail.push({ t, x: r.m.x, y: r.m.y }); if (trail.length > 8) trail.shift();
+        song = r.s && r.s.b !== undefined ? r.s : null; songAt = performance.now();
+        if (r.s) playing = r.s.on;
+        const n = r.k.n;
+        if (hits) for (const s of [0, 1]) if (n[s] > hits[s]) { tap[s] = performance.now(); zone[s] = r.k.z[s]; }
+        hits = n;
+      }
+    } catch (e) { D = D && Object.assign({}, D, { k: { n: [0, 0], h: [0, 0], z: [0, 3] }, v: null, p: null }); hits = null; }
+    // (about 30 a second: what's drawn glides between them)
+    setTimeout(poll, off ? 1000 : Math.max(1, 32 - (performance.now() - began)));
+  }
+  // (the music: only asked for when the cat does something with it)
+  let lastBeat = null;
+  async function hear() {
+    let wait = 500;
+    // (not while the song's own beat is known: that's better than listening for one)
+    if (O && !off && !song && (O.music !== "off" || O.phones)) {
+      try {
+        const r = await (await fetch("/vis/frame.json", { cache: "no-store" })).json();
+        playing = !!r.playing;
+        const a = r.frame && r.frame.a;
+        if (playing && a) {
+          kick = a[4]; music = a[3];
+          if (lastBeat !== null && a[7] !== lastBeat) { beats++; if (O.music === "drum" && unsure && performance.now() - unsure > 45000) { drumSide = 1 - drumSide; tapSide[drumSide] = performance.now(); } }
+          lastBeat = a[7];
+        }
+        wait = playing ? 33 : 400;
+      } catch (e) { playing = false; }
+    } else { if (!D || !D.s) playing = false; kick = 0; lastBeat = null; }
+    setTimeout(hear, wait);
+  }
+  // (a new follower, sub or raid: a cheer; and whether it's switched off on the Widgets page)
+  async function look() {
+    try {
+      const s = (await (await fetch("/now.json", { cache: "no-store" })).json()).suite || {};
+      off = !LIVE && Array.isArray(s.off) && s.off.includes("cat");
+      document.documentElement.style.display = off ? "none" : "";
+      const at = [s.latest && s.latest.follow, s.latest && s.latest.sub, s.raid].map((x) => (x && Number(x.at)) || 0);
+      if (seen && O && O.react && at.some((t, i) => t > seen[i])) { cheer = performance.now(); bits("heart", 9); }
+      seen = at;
+      // (what lights it up: each in turn, three waiting at most)
+      const now = s.moment ? Number(s.moment.at) || 0 : 0;
+      if (moment !== null && now > moment) event = { kind: s.moment.kind, at: performance.now() };
+      if (moment !== null && now > moment && O && O.glow !== "off" && lights.length < 3) lights.push({ kind: s.moment.kind, at: 0 });
+      moment = now;
+    } catch (e) {}
+    setTimeout(look, 1000);
+  }
+
+  // hearts and Zs: each floats up and goes
+  function bits(what, n, px, py) {
+    for (let i = 0; i < n; i++) {
+      const e = what === "heart" ? el(P.bits, "path", { d: "M 0 6 C -18 -8 -8 -22 0 -11 C 8 -22 18 -8 0 6 Z", fill: O.colours[i % 2], stroke: INK, "stroke-width": 2.5 })
+        : what === "crumb" ? el(P.bits, "circle", { cx: 0, cy: 0, r: 5, fill: "#d9a05b", stroke: INK, "stroke-width": 3 })
+        : what === "cloud" ? el(P.bits, "path", { d: "M -24 10 A 14 14 0 0 1 -20 -14 A 18 18 0 0 1 12 -18 A 15 15 0 0 1 24 10 Z", fill: "#ffffff", stroke: INK, "stroke-width": 4, "stroke-opacity": 0.55 })
+        : what === "wisp" ? el(P.bits, "circle", { cx: 0, cy: 0, r: 6, fill: "#ffffff", stroke: INK, "stroke-width": 3, "stroke-opacity": 0.45 })
+        : what === "note" ? el(P.bits, "path", { d: "M -2 12 L -2 -16 L 14 -20 L 14 -10 L 3 -7 L 3 12 A 8 6 0 1 1 -2 7 Z", fill: O.colours[Math.floor(beat / 4) % 2 ? 1 : 0], stroke: INK, "stroke-width": 2.5, "stroke-linejoin": "round" })
+        : el(P.bits, "path", { d: "M -8 -9 L 8 -9 L -8 9 L 8 9", fill: "none", stroke: "#ffffff", "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round" });
+      if (what === "z") e.style.filter = "drop-shadow(0 1px 3px rgba(0,0,0,.8))";
+      float.push({ e, at: performance.now() + i * 90, x: px !== undefined ? px : what === "heart" ? 180 + Math.random() * 440 : 600, y: py !== undefined ? py : what === "heart" ? 230 - Math.random() * 90 : 210, k: 0.8 + Math.random() * 0.8, w: Math.random() * 6, fall: what === "crumb", life: what === "crumb" ? 700 : what === "heart" ? 1900 : 2800 });
+    }
+  }
+
+  // ---------- its drums, heard ----------
+  // (made here, not recorded: a skin's note dropping a little as it rings, and the tap of a paw on it. s: which drum)
+  function thump(ac, to, at, s, vol) {
+    const hz = (s ? 208 : 322) * (0.985 + Math.random() * 0.03), long = s ? 0.3 : 0.2;
+    for (const [k, v, l] of [[1, 0.8, long], [1.58, 0.28, long * 0.5], [2.24, 0.12, long * 0.3]]) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.setValueAtTime(hz * k * 1.35, at); o.frequency.exponentialRampToValueAtTime(hz * k, at + 0.028);
+      g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(v * vol, at + 0.003); g.gain.exponentialRampToValueAtTime(0.0001, at + l);
+      o.connect(g).connect(to); o.start(at); o.stop(at + l + 0.02);
+    }
+    const n = Math.floor(ac.sampleRate * 0.03), b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    const e = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    e.buffer = b; f.type = "bandpass"; f.frequency.value = s ? 900 : 1500; f.Q.value = 0.8; g.gain.value = 0.5 * vol;
+    e.connect(f).connect(g).connect(to); e.start(at);
+  }
+  // (only on your stream: the preview in the app is silent)
+  let ac = null, rang = [0, 0];
+  function ring(s, when) {
+    if (LIVE || when <= rang[s]) return;
+    rang[s] = when;
+    if (!O.drumSound || performance.now() - when > 200) return;
+    try { ac = ac || new AudioContext({ latencyHint: "interactive" }); if (ac.state === "suspended") ac.resume(); thump(ac, ac.destination, ac.currentTime, s, 0.55 * cl(O.drumVol / 100, 0, 1)); } catch (e) {}
+  }
+
+  // ---------- drawn, every frame ----------
+  // (an arm out over the desk, from where it comes over the edge, c, to its paw)
+  function reachTo(a, x, y, c, full) {
+    const n1 = (v) => v.toFixed(2), a0 = c - 52, b0 = c + 50, ay = edge(a0) - 7, by = edge(b0) - 10, h = y - ay;
+    const d = full ? `M ${n1(a0)} ${n1(ay)} C ${n1(lerp(a0, x - 34, 0.35))} ${n1(ay + h * 0.4)} ${n1(x - 39)} ${n1(y - h * 0.42)} ${n1(x - 37)} ${n1(y - 26)} C ${n1(x - 34)} ${n1(y + 9)} ${n1(x + 31)} ${n1(y + 9)} ${n1(x + 36)} ${n1(y - 24)} C ${n1(x + 42)} ${n1(y - h * 0.4)} ${n1(lerp(b0, x + 40, 0.25))} ${n1(by + h * 0.3)} ${n1(b0)} ${n1(by)}`
+      : `M ${n1(a0)} ${n1(ay)} C ${n1(a0 + 4)} ${n1(ay + h * 0.55)} ${n1(x - 34)} ${n1(y)} ${n1(x)} ${n1(y)} C ${n1(x + 32)} ${n1(y)} ${n1(b0 - 1)} ${n1(by + h * 0.5)} ${n1(b0)} ${n1(by)}`;
+    set(a.fill, { d: d + " Z" }); set(a.line, { d });
+    if (!a.sock) return;
+    const k = 0.42, ly = y - h * k;
+    set(a.sock, { d: full ? `M ${n1(x - 37)} ${n1(y - 30)} L ${n1(x - 37)} ${n1(y - 26)} C ${n1(x - 34)} ${n1(y + 9)} ${n1(x + 31)} ${n1(y + 9)} ${n1(x + 36)} ${n1(y - 24)} L ${n1(x + 37)} ${n1(y - 30)} Q ${n1(x)} ${n1(y - 44)} ${n1(x - 37)} ${n1(y - 30)} Z` : `M ${n1(lerp(x - 38, a0 + 3, k))} ${n1(ly)} C ${n1(x - 34)} ${n1(y - h * 0.14)} ${n1(x - 20)} ${n1(y)} ${n1(x)} ${n1(y)} C ${n1(x + 18)} ${n1(y)} ${n1(x + 32)} ${n1(y - h * 0.14)} ${n1(lerp(x + 36, b0 - 2, k))} ${n1(ly)} Z` });
+  }
+  const paw = [{ x: 172, y: 458 }, { x: 590, y: 480 }];
+  let blinkAt = 2000, lookX = 0, lookY = 0, sway = 0, wag = 0, wake = 1, talk = 0, zAt = 0, last = 0, bob = 0, mX = 0, mY = 0, pose = 0, poseAt = 0, peak = 0.02, lips = [0, 0, 0], hiss = 0, side = 0, loud = 0.6, spin = 0, rest = "", lastRest = "", restAt = 0, busy = 0, actAt = 0, dripAt = 0, ducked = 0, nibble = 0, swapAt = 0, eyes = "", typed = 0, rate = 0, hotAt = 0, wokeAt = 0, sleptAt = 0, signed = "", dizzy = false, unsure = 0, think = 0, liked = -9999;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (!O || !D || off) return;
+    const dt = Math.min(0.1, (now - last) / 1000 || 0.016); last = now;
+    const ease = (s) => 1 - Math.exp(-dt * s);
+    // (the mouse, a moment ago: evenly from one place it was to the next, however often the page draws)
+    const then = performance.now() - apart - 45, i1 = trail.findIndex((p) => p.t > then), p1 = trail[i1 < 0 ? trail.length - 1 : i1], p0 = i1 > 0 ? trail[i1 - 1] : p1;
+    const kk = p1.t > p0.t ? cl((then - p0.t) / (p1.t - p0.t), 0, 1) : 1;
+    mX += (lerp(p0.x, p1.x, kk) - mX) * ease(60); mY += (lerp(p0.y, p1.y, kk) - mY) * ease(60);
+    // the beat: its own clock, kept to the song's
+    const moves = O.music !== "off" && playing, size = O.move === "small" ? 0.55 : O.move === "big" ? 1.5 : O.move === "song" ? 0.35 + 1.1 * loud : 1;
+    // (how loud the song is just here, next to its loudest: a quiet part's a lighter nod)
+    loud += ((song && song.l !== undefined ? song.l : 0.6) - loud) * ease(2.5);
+    if (song && playing) {
+      const should = song.b + (now - songAt) / song.p;
+      beat += dt * 1000 / song.p;
+      beat = Math.abs(should - beat) > 0.5 ? should : lerp(beat, should, ease(6));
+      const n = Math.floor(beat * 2 + 0.06);
+      if (lastN !== null && n !== lastN && Math.abs(n - lastN) < 3) {
+        // (drumming: a paw a beat, one then the other, and one more to finish the bar)
+        if (O.music === "drum" && (n % 2 === 0 || n % 8 === 7)) { drumSide = n % 2 ? 1 - drumSide : (n / 2) % 2; tapSide[drumSide] = now; }
+        if (moves && O.notes !== false && n % 8 === 0 && wake > 0.5) bits("note", 1);
+      }
+      lastN = n;
+    } else lastN = null;
+    // (hit: 1 on the beat, 0 between; late: the same, just after, for what trails behind; turn: one way, then the other)
+    const wave = (b) => Math.pow((1 + Math.cos(b * Math.PI * 2)) / 2, 1.5);
+    // (a song whose beat isn't known yet: it listens, and makes up its mind. Once the beat's there it likes it, and dances;
+    // one whose beat never comes, it sways to softly)
+    unsure = moves && !song ? unsure || now : 0;
+    const sways = unsure > 0 && now - unsure > 45000, thinks = unsure > 0 && now - unsure > 1200 && !sways && !rest && !(cheer > 0 && now - cheer < 2600);
+    if (think > 0.4 && moves && !rest && (song || sways) && now - liked > 3000) liked = now;
+    think += ((thinks ? 1 : 0) - think) * ease(thinks ? 2.5 : 7);
+    dance += ((moves && (song || sways) && now - liked > 700 ? 1 : 0) - dance) * ease(song ? 3.5 : 2);
+    const g = dance * size * wake, strong = song && Math.round(beat) % 4 === 0 ? 1.35 : 1;
+    const soft = (t) => (1 + Math.sin(t / 420)) * 0.16, hit = (song ? wave(beat) * strong : soft(now)) * g, late = (song ? wave(beat - 0.14) * strong : soft(now - 120)) * g;
+    const turn = (song ? Math.cos(beat * Math.PI) : Math.sin(now / 840) * 0.7) * g;
+    // what it's playing with
+    const padNow = D.p && D.pago !== null && D.pago !== undefined && D.pago < 8000 && (D.idle === null || D.pago <= D.idle + 400);
+    const m = O.mode === "auto" ? (padNow ? "pad" : mode === "pad" && D.pago < 60000 && D.idle >= D.pago - 400 ? "pad" : "desk") : O.mode;
+    mode = m;
+    const drum = m === "bongos" || (O.music === "drum" && playing && (D.idle === null || D.idle > 4000) && !padNow);
+    P.kit.keyboard.setAttribute("class", drum || m !== "desk" ? "off" : "");
+    P.kit.slab.setAttribute("class", drum || m !== "keys" ? "off" : "");
+    P.kit.mouse.setAttribute("class", drum || m !== "desk" ? "off" : "");
+    P.kit.mat.setAttribute("class", drum || (m !== "desk" && m !== "pad") ? "off" : "");
+    P.kit.pad.setAttribute("class", drum || m !== "pad" ? "off" : "");
+    P.kit.bongos.setAttribute("class", drum ? "" : "off");
+    P.kit.pad.setAttribute("transform", "translate(24 30) rotate(191 400 460) translate(400 460) scale(1.06) translate(-400 -460)" + (O.flip ? " translate(800 0) scale(-1 1)" : ""));
+    const cheering = now - cheer < 2600 && cheer > 0;
+    // asleep: nothing touched for a while (music it's drumming to, or a cheer, keeps it up)
+    const idle = D.idle === null || D.idle === undefined ? performance.now() : D.idle;
+    const away = O.sleep > 0 && idle > O.sleep * 1000 && !cheering && !(playing && O.music === "drum") && talk < 0.1;
+    // (and which it does: sleeps, or something else; Surprise Me: another each time)
+    if (away && !rest) {
+      // (from the ones you've ticked; never the same twice running, unless it's the only one)
+      const another = (from, last) => { const l = from.filter((x) => x !== last), k = l.length ? l : from; return k[Math.floor(Math.random() * k.length)]; };
+      signed = another(O.signs && O.signs.length ? O.signs : ["Gone Fishin'"], signed); P.say(O.sign || signed);
+      rest = O.idle === "mix" ? another(O.idles && O.idles.length ? O.idles : ["sleep"], lastRest) : O.idle || "sleep"; lastRest = rest; restAt = now; }
+    else if (!away && rest) rest = "";
+    const asleep = rest === "sleep";
+    wake += ((asleep ? 0 : 1) - wake) * ease(3);
+    busy += ((rest && !asleep ? 1 : 0) - busy) * ease(rest ? 4 : 9);
+    const doing = busy > 0.03 ? lastRest : "", gone = busy > 0.25 && doing !== "peek", since = now - restAt;
+    if (asleep && now > zAt) { zAt = now + 1500; bits("z", 1); }
+
+    // (its chair: a little wind-up, a push, around four times and slowing, a wobble as it stops, then a moment for its
+    // head to catch up; the other way around the next time)
+    const CH = 8600, round = since % CH, way = Math.floor(since / CH) % 2 ? -1 : 1;
+    let whirl = 0, rush = 0;
+    if (doing === "chair") {
+      const q = cl(round / 520, 0, 1), w = cl((round - 520) / 4300, 0, 1);
+      if (round < 520) whirl = -0.55 * Math.sin(q * Math.PI / 2);
+      else if (w < 1) { whirl = -0.55 + (Math.PI * 8 + 0.55) * (1 - Math.pow(1 - w, 2.1)); rush = Math.pow(1 - w, 1.1) * cl(w * 12, 0, 1); }
+      else { const e = (round - 4820) / 1000; whirl = 0.42 * Math.sin(e * 7) * Math.exp(-e * 2.6); }
+      whirl *= way;
+      // (you're back: straight around to you)
+      if (!rest) whirl = Math.atan2(Math.sin(whirl), Math.cos(whirl)) * busy;
+    }
+    const facing = Math.cos(whirl), across = Math.sin(whirl);
+    dizzy = doing === "chair" && !!rest && round >= 4300 && round < 8000;
+    const woozy = dizzy ? Math.sin(Math.PI * cl((round - 4300) / 3700, 0, 1)) : 0;
+    // (what it's knocking off: pats at 1.4, 2.1 and 2.8 seconds, then the last one)
+    const pushing = since % 6200, thing = Math.floor(since / 6200) % 4;
+
+    // the voice: how far over the room's own noise it is
+    let voice = 0;
+    if (O.mic && D.v) {
+      const l = D.v[0] * O.gain;
+      floor = l < floor ? lerp(floor, l, ease(6)) : lerp(floor, Math.min(l, 0.05), ease(0.15));
+      voice = cl((l - floor * 2 - 0.006) / 0.16, 0, 1);
+      voice = Math.pow(voice, 0.6);
+      // (each syllable's dip shows, however loudly you talk)
+      peak = Math.max(l, peak * Math.exp(-dt / 0.6));
+      if (l < peak * 0.2) voice *= 0.25;
+    }
+    talk += (voice - talk) * ease(voice > talk ? 30 : 16);
+
+    // the head: nods with the beat, breathes when it's still, leans to the mouse
+    bob += (hit * 13 - bob) * ease(45);
+    sway += (turn * 4.6 - sway) * ease(30);
+    const yes = now - liked, breath = Math.sin(now / 900) * 1.6, jump = cheering ? -Math.abs(Math.sin((now - cheer) / 130)) * 26 : yes < 640 ? -Math.sin(Math.PI * ((yes % 320) / 320)) * (yes < 320 ? 20 : 9) : 0;
+    // (a tilt held one way, then the other, each reached gently; and in the middle of each, two little nods)
+    const muse = unsure ? (now - unsure - 1200) / 3400 : 0, half = ((muse % 1) + 1) % 1, glide = (t) => { t = cl(t, 0, 1); return t * t * (3 - 2 * t); }, to2 = Math.floor(muse) % 2 ? -1 : 1;
+    const tilt = lerp(-to2, to2, muse < 1 ? 0.5 + 0.5 * glide(half * 4) : glide(half * 4)) * think, mull = half > 0.42 && half < 0.86 ? Math.pow(Math.sin(Math.PI * (half - 0.42) / 0.22), 2) * think : 0;
+    // (ducked under the desk: its eyes just over the edge, and now and then all the way down)
+    const duck = doing === "peek" ? busy * (since % 7000 > 5200 && since > 5200 ? 190 : 92) : 0;
+    ducked += (duck - ducked) * ease(7);
+    const down = (1 - wake) * 20 + ducked + bob + mull * 7 + breath - lips[1] * 0.13;
+    // (squashed a little on the beat, and stretched between)
+    const fat = (1 + (hit * 0.035 - g * 0.01)) * (doing === "smoke" ? 1 - 0.45 * Math.sin(Math.PI * cl(busy, 0, 1)) : doing === "chair" ? 0.68 + 0.32 * Math.abs(facing) : 1), tall = 1 - (hit * 0.06 - g * 0.018);
+    const lean = `translate(0 ${(down * 0.7 + jump + 2).toFixed(2)}) rotate(${(sway * 0.7 + mX * 0.8 * wake + tilt * 4.2 + rush * way * 5 + woozy * Math.sin(now / 330) * 4.5).toFixed(2)} 440 440) translate(440 440) scale(${fat.toFixed(4)} ${tall.toFixed(4)}) translate(-440 -440)`;
+    P.cat.setAttribute("transform", lean); P.on.setAttribute("transform", lean);
+
+    // the eyes: after the mouse; a blink now and then
+    lookX += ((m === "desk" ? mX : m === "pad" && D.p ? D.p.s[2] || D.p.s[0] : 0) - lookX) * ease(12);
+    lookY += ((m === "desk" ? mY : m === "pad" && D.p ? D.p.s[3] || D.p.s[1] : 0.25) - lookY) * ease(12);
+    if (doing === "phone") { lookX += (0.15 - lookX) * ease(30); lookY += (1.5 + Math.sin(now / 700) * 0.25 - lookY) * ease(30); }
+    if (doing === "book") { const c = (since % 1500) / 1500; lookX += ((c < 0.85 ? -0.8 + c * 1.9 : 0.8 - (c - 0.85) * 10) - lookX) * ease(30); lookY += (1.5 - lookY) * ease(30); }
+    if (doing === "knock") { const watch = pushing > 900 && pushing < 4300 && !(pushing > 2950 && pushing < 3500); lookX += ((watch ? 0 : 0.1) - lookX) * ease(20); lookY += ((watch ? 2.2 : -0.4) - lookY) * ease(20); }
+    if (doing === "sign") { lookX += (0.1 - lookX) * ease(20); lookY += (-0.3 - lookY) * ease(20); }
+    if (doing === "chair") { lookX += (0 - lookX) * ease(20); lookY += (0 - lookY) * ease(20); }
+    if (doing === "peek") { lookX += (Math.sin(since / 900) * 1.5 - lookX) * ease(30); lookY += (0 - lookY) * ease(30); }
+    // (up and to the side as it thinks, unless it's following your mouse)
+    if (think > 0.05 && m === "desk" && idle > 900) { lookX += (tilt * 1.25 - lookX) * ease(9) * think; lookY += ((mull > 0.02 ? 0.5 : -1.25) - lookY) * ease(9) * think; }
+    if (now > blinkAt + 130 && blinkAt) blinkAt = now + 1800 + Math.random() * 4200;
+    // (which eyes: its own, another pair now and then, or ones for what's just happened)
+    let look2 = O.eyes;
+    const by = O.eyesBy || "off", all = O.eyesFrom && O.eyesFrom.length ? O.eyesFrom : [O.eyes], may = (k) => by === "off" || all.includes(k) ? k : "";
+    if (by === "random" || by === "both") {
+      // (one you've just unticked goes at once)
+      if (now > swapAt || !all.includes(eyes)) { const l = all.filter((k) => k !== eyes), k = l.length ? l : all; eyes = k[Math.floor(Math.random() * k.length)]; swapAt = now + 15000 + Math.random() * 30000; }
+      look2 = eyes || O.eyes;
+    }
+    let felt = "";
+    if (by === "react" || by === "both") {
+      const n = D.k.n[0] + D.k.n[1];
+      if (n < typed) typed = n;
+      rate += Math.min(n - typed, 6); typed = n; rate *= Math.exp(-dt / 1.2);
+      if (rate > 9) hotAt = now;
+      if (wake > 0.9 && sleptAt) { if (now - sleptAt > 400) wokeAt = now; sleptAt = 0; } else if (asleep && wake < 0.3) sleptAt = sleptAt || now;
+      if (event && now - event.at < 6000) felt = ({ follow: "hearts", sub: "stars", gift: "stars", bits: "sparkly", donation: "sparkly", raid: "wide" })[event.kind] || "";
+      else if (wokeAt && now - wokeAt < 1800) felt = "wide";
+      else if (hotAt && now - hotAt < 1500) felt = "angry";
+      else if (O.sleep > 0 && idle > O.sleep * 700 && !doing) felt = "sleepy";
+      else if (song && moves && loud > 0.88) felt = "happy";
+    }
+    if (doing === "knock" && pushing > 4300) felt = "happy";
+    felt = felt && may(felt);
+    if (dizzy) felt = "dizzy";
+    look2 = felt || look2;
+    // (changed behind a blink)
+    if (look2 !== P.eyeKind && dizzy) P.eyesTo(look2);
+    else if (look2 !== P.eyeKind) { if (blinkAt < now - 130 || blinkAt > now) blinkAt = now - 1; if (now > blinkAt + 60) P.eyesTo(look2); }
+    const joy = (cheering || (yes < 1500 && !felt)) && !(event && felt && now - event.at < 6000);
+    const blink = now > blinkAt && now < blinkAt + 130, shut = wake < 0.5 || blink || joy;
+    for (const e of P.eyes) {
+      e.open.setAttribute("class", shut ? "off" : "");
+      e.shut.setAttribute("class", shut ? "" : "off");
+      if (shut) set(e.shut, { d: joy ? `M ${e.cx - 16} ${e.cy + 6} Q ${e.cx} ${e.cy - 16} ${e.cx + 16} ${e.cy + 6}` : `M ${e.cx - 15} ${e.cy} Q ${e.cx} ${e.cy + 11} ${e.cx + 15} ${e.cy}` });
+      e.pupil.setAttribute("transform", `translate(${(lookX * 5 * (e.far || 1)).toFixed(2)} ${(lookY * 4 * (e.far || 1)).toFixed(2)})`);
+    }
+    P.face.setAttribute("transform", `translate(${(lookX * 7 + (doing === "chair" ? across * 112 + woozy * Math.sin(now / 330 + 1) * 9 : 0)).toFixed(2)} ${(lookY * 5 + late * 5 + woozy * Math.cos(now / 330) * 5).toFixed(2)}) ${doing === "chair" ? `translate(397 0) scale(${Math.max(0.2, Math.abs(facing)).toFixed(3)} 1) translate(-397 0) ` : ""}${FACE}`);
+    P.marks.setAttribute("transform", `translate(${(lookX * 5).toFixed(2)} ${(lookY * 3 + late * 5).toFixed(2)}) ${FACE}`);
+    // the mouth, as a cartoon's: a shape for each sound (how wide, how far open, how round), held for as long as you hold
+    // it. "ooo" is a small round one, "aah" a big one, "eee" a wide one
+    let say = "shut";
+    if (cheering) say = "aa";
+    else if (doing === "chair" && rush > 0.05) say = "aa";
+    else if (doing === "snack" && busy > 0.6 && since % 2600 > 1100) say = Math.floor(now / 110) % 2 ? "uh" : "shut";
+    else if (voice > 0.07) {
+      // (z: how hissy, o: how open, w: how wide. An "aah" is brighter than an "oh", or more open still)
+      const [, z, o = 0.3, w = 0.4] = D.v;
+      say = z > 0.6 ? "ss" : w > 0.62 ? (o > 0.22 ? "eh" : "ee") : w < 0.36 ? (o < 0.13 ? "oo" : o > 0.6 || (o > 0.3 && z > 0.19) ? "aa" : "oh") : o > 0.35 ? "aa" : o > 0.15 ? "eh" : "uh";
+    }
+    if (say !== pose && now - poseAt > (say === "shut" ? 45 : 65)) { pose = say; poseAt = now; }
+    const LIPS = { shut: [8, 0, 0], uh: [12, 14, 0.3], eh: [18, 20, 0], ee: [24, 13, 0], ss: [20, 9, 0], oo: [11, 23, 1], oh: [14, 28, 0.85], aa: [21, 35, 0.1] }[pose] || [8, 0, 0], full = pose === "shut" ? 0 : 0.8 + 0.3 * Math.max(voice, cheering ? 0.7 : 0);
+    lips = lips.map((v, i) => v + ((i === 1 ? LIPS[1] * full : LIPS[i]) - v) * ease(i === 1 ? 34 : 30));
+    hiss += ((pose === "ss" ? 1 : 0) - hiss) * ease(30);
+    const [mw, mo, mr] = lips, isOpen = mo > 2.5;
+    P.mouthOpen.setAttribute("class", isOpen ? "" : "off");
+    if (isOpen) {
+      // (from hanging under its lip to a ring, and anywhere between)
+      const f1 = (v) => v.toFixed(1), ly = lerp(320, 317 + mo / 2, mr), low = 318 + mo, side2 = (k) => `${f1(400 + k * mw)} ${f1(ly)}`;
+      set(P.mouthOpen, { fill: mix("#ff8fa8", "#ffffff", hiss), d: `M ${side2(-1)} C ${f1(400 - mw * lerp(0.62, 1, mr))} ${f1(lerp(329, ly - mo * 0.28, mr))} ${f1(400 - mw * lerp(0.28, 0.55, mr))} ${f1(lerp(326, 317, mr))} 400 ${f1(lerp(316, 317, mr))} C ${f1(400 + mw * lerp(0.28, 0.55, mr))} ${f1(lerp(326, 317, mr))} ${f1(400 + mw * lerp(0.62, 1, mr))} ${f1(lerp(329, ly - mo * 0.28, mr))} ${side2(1)} C ${f1(400 + mw * lerp(1.12, 1, mr))} ${f1(lerp(low - mo * 0.12, ly + mo * 0.28, mr))} ${f1(400 + mw * 0.55)} ${f1(low)} 400 ${f1(low)} C ${f1(400 - mw * 0.55)} ${f1(low)} ${f1(400 - mw * lerp(1.12, 1, mr))} ${f1(lerp(low - mo * 0.12, ly + mo * 0.28, mr))} ${side2(-1)} Z` });
+    }
+    // (its lips draw in for the round ones, and what it's holding goes with its jaw)
+    set(P.lip, { transform: `translate(400 0) scale(${(1 - mr * 0.3 * cl(mo / 10, 0, 1)).toFixed(3)} 1) translate(-400 0)` });
+    set(P.jaw, { transform: `translate(0 ${(mo * 0.42).toFixed(1)}) rotate(${(-mo * 0.22).toFixed(1)} 400 322)` });
+    // (a dog's tongue: out while the music's on or it's happy, panting)
+    if (P.pant) { const out = !O.bite || O.bite === "none" ? cheering || (playing && O.music !== "off" && think < 0.3 && !isOpen && wake > 0.5) : false; P.pant.setAttribute("class", out ? "" : "off"); if (out) P.pant.setAttribute("transform", `translate(0 ${cheering ? 12 : 0}) translate(0 322) scale(1 ${(1 + Math.sin(now / 110) * 0.09).toFixed(3)}) translate(0 -322)`); }
+    // the ears: a flick when a key's hit hard, back when it sleeps
+    const flick = [0, 1].map((s) => { const t = now - Math.max(tap[s], tapSide[s]); return t < 160 ? Math.sin(t / 160 * Math.PI) * 4 : 0; });
+    P.ears.forEach((l, i) => l.forEach((e) => e.setAttribute("transform", `translate(${i ? "600 308" : "383 194"}) rotate(${((i ? 1 : -1) * (P.over ? -1 : 1) * (flick[i] + (1 - wake) * (P.over ? 2 : 5) + late * (P.over ? 7 : 4))).toFixed(2)})`)));
+    // the tail
+    // (a dog's wags, faster when it's happy; a cat's sways)
+    if (P.tails) {
+      const quick = cheering ? 70 : playing && O.music !== "off" ? (F.dog ? 170 : 420) : F.dog ? 330 : 1100;
+      wag += dt * 1000 / quick;
+      const beaten = song && moves && !cheering && !(F.dog);
+      const tw = beaten ? Math.cos((beat - 0.18) * Math.PI) * 30 * (asleep ? 0.12 : 1) : Math.sin(wag) * (asleep ? 3 : F.dog ? 20 : 26);
+      const d = F.tail === "curl" ? `M 610 500 C 700 500 746 460 ${(736 + tw * 0.5).toFixed(1)} 390 C ${(728 + tw).toFixed(1)} 346 ${(682 + tw).toFixed(1)} 348 ${(682 + tw).toFixed(1)} 382`
+        : `M 610 510 C 690 504 724 440 ${(728 + tw).toFixed(1)} 350`;
+      for (const x of P.tails) set(x, { d });
+      if (P.pom) set(P.pom, { cx: (728 + tw).toFixed(1), cy: 340 });
+    }
+    if (P.cups) for (const c of P.cups) set(c, { fill: playing ? mix(O.colours[0], "#ffffff", cl((song ? wave(beat) : kick) * 0.65, 0, 1)) : mix(O.colours[0], "#4a4458", 0.35) });
+
+    // the keyboard's keys, the mouse, the controller, the drums
+    const held = D.k.h, down2 = [0, 1].map((s) => held[s] > 0 || now - Math.max(tap[s], drum ? tapSide[s] : 0) < (drum ? 140 : 95));
+    // (which key lights: the real one, if you show your game keys; if not, one on the side you typed)
+    let at = null;
+    if (!drum && m === "desk") {
+      const named = (D.keys || []).filter((n) => P.keys[n]), s = down2[1] && (!down2[0] || tap[1] > tap[0]) ? 1 : 0, z = O.flip ? 3 - zone[s] : zone[s];
+      const lit = named.length ? named : down2[0] || down2[1] ? [ZONE[3 - z][hits ? hits[s] % 3 : 0]] : [];
+      for (const n in P.keys) { const on = lit.some((l) => String(l) === n), [box, t, was, ink] = P.keys[n]; set(box, { fill: on ? O.colours[0] : was }); if (t) set(t, { stroke: on ? "#ffffff" : ink }); }
+      if (lit.length) at = keyAt(lit[lit.length - 1]);
+    }
+    if (!drum && m === "keys") P.slab.forEach((k, z) => { const s = z < 2 ? 0 : 1; set(k, { fill: down2[s] && zone[s] === z ? O.colours[0] : P.board.key(z, "") }); });
+    // (up the table is away from the pet, so towards you)
+    const mx = (SW ? 676 : 166) + mX * (SW ? 24 : 50) + mY * (SW ? 6 : 14), my = (SW ? 499 : 474) + mX * 10 - mY * (SW ? 17 : 22), mh = SW ? 1 : 0;
+    if (m === "desk") {
+      P.mouse.setAttribute("transform", `translate(${mx.toFixed(2)} ${my.toFixed(2)}) rotate(${((SW ? -14 : 20) + mX * 5).toFixed(2)})`);
+      [1, 2].forEach((b, i) => set(P.mbtn[i], { fill: D.m.b & b ? O.colours[0] : P.mkey }));
+      // (the back one's by the palm, the forward one by the buttons)
+      if (P.thumb.length) [8, 16].forEach((b, i) => set(P.thumb[i], { fill: D.m.b & b ? O.colours[1] : P.mkey }));
+      if (wheelN !== null && D.m.w !== wheelN) P.wheelAt = now;
+      wheelN = D.m.w;
+      set(P.wheel, { fill: D.m.b & 4 || now - (P.wheelAt || -999) < 160 ? O.colours[1] : P.wkey });
+    }
+    const p = D.p || { s: [0, 0, 0, 0], t: [0, 0], b: 0 };
+    if (m === "pad") {
+      const p = D.raw || { s: [0, 0, 0, 0], t: [0, 0], b: 0 };
+      P.sticks.forEach(([c, x, y], i) => set(c, { cx: x + p.s[i * 2] * 9, cy: y + p.s[i * 2 + 1] * 8, fill: p.b & (i ? 128 : 64) ? O.colours[0] : P.pk.stick }));
+      P.trig.forEach((t, i) => set(t, { y: 396 + p.t[i] * 9, fill: p.t[i] > 0.1 || p.b & (i ? 512 : 256) ? O.colours[0] : P.pk.key }));
+      for (const b in P.pbtn) set(P.pbtn[b][0], { fill: p.b & b ? P.pbtn[b][1] : P.pk.key });
+    }
+    if (drum) P.drums.forEach((d, i) => { const hitAt = Math.max(tap[i], tapSide[i]), t = now - hitAt; ring(O.flip ? 1 - i : i, hitAt); set(d, { ry: t < 120 ? 20 : 24, fill: t < 120 ? mix("#ffffff", O.colours[i], 0.45) : "#ffffff" }); });
+
+    // the paws: held up, or down on what they hit. An arm on the mouse grows out of its side, and goes where the mouse goes
+    const lift = down * 0.5, n1 = (v) => v.toFixed(2);
+    // (where its side is, as it leans: the arm starts there)
+    const rad = (sway * 0.7 + mX * 0.8 * wake) * Math.PI / 180, ox = (SW ? -188 : 181) * fat, oy = (SW ? 86 : 207) * tall, sx = 440 - ox * Math.cos(rad) + oy * Math.sin(rad), sy = 440 - oy * Math.cos(rad) - ox * Math.sin(rad) + down * 0.7 + jump + 2;
+    // (what it's knocking off its side of the desk: its paw reaches past it, and pulls it closer each time; the last one
+    // sends it up over the edge and down behind)
+    let KN = null;
+    if (doing === "knock") {
+      const x0 = SW ? 470 : 332, y0 = edge(x0) + 112, arm = SW ? 566 : 420, pats = [1300, 2050, 2800, 3600], soft = (t) => { t = cl(t, 0, 1); return t * t * (3 - 2 * t); };
+      let near = 0, reach = 0, pull = 0;
+      pats.forEach((t, i) => { const p = pushing - t; if (i < 3) near += 25 * soft(p / 190); if (p > -420 && p < 420) { reach = p < 0 ? soft((p + 420) / 330) : 1 - soft((p - 200) / 220); pull = soft(p / 190); } });
+      const fly = Math.max(0, pushing - 3640) / 1000, came = cl(pushing / 280, 0, 1), last = pushing > 3200, x = x0 + near * 0.1 + fly * 46, over = fly > 0.07;
+      const y = y0 - near - (fly > 0 ? 560 * fly - 1150 * fly * fly : 0), base = y0 - near;
+      KN = { x, y, tip: fly > 0 ? fly * 330 : Math.sin(near * 0.9) * 5, size: came * (1 + 0.25 * Math.sin(Math.PI * came)), over, shown: fly < 0.9, arm };
+      // (the paw: from resting by the edge, around it and down past its foot, then back up with it)
+      const rest2 = [arm - 16, edge(arm) + 34], past = [x0 + 34 + near * 0.1, base + (reach > 0 && pull > 0 ? 25 * (pull < 1 && !last ? 1 - pull : last ? 1 - pull * 2.2 : 0) : 25) + 20];
+      KN.paw = [lerp(rest2[0], past[0], reach), lerp(rest2[1], past[1], reach) - Math.sin(Math.PI * reach) * 10];
+    }
+    for (const s of [0, 1]) {
+      const a = P.arms[s], up = P.up[s];
+      let to = null;
+      if (KN && busy > 0.3) {
+        // (its own two arms: one at work, the other lying on the desk)
+        up.setAttribute("class", "off"); a.g.setAttribute("class", "");
+        const c = s ? KN.arm : SW ? 330 : 276, p = s ? KN.paw : [c - 12, edge(c) + 44];
+        reachTo(a, p[0], p[1], c, true); continue;
+      }
+      // (hands up as it goes around)
+      if (doing === "chair" && rest && busy > 0.3 && facing > 0.12) {
+        up.setAttribute("class", ""); a.g.setAttribute("class", "off");
+        const high = dizzy ? 4 * Math.sin(now / 330 + s * 3) * woozy : (round > 520 && round < 5000 ? -30 : 0) - 22 * rush + Math.sin(now / 80 + s * 2) * 6;
+        up.setAttribute("transform", `translate(${n1((s ? 440 : 764) + across * 90)} ${n1(lift + high)}) scale(${facing.toFixed(3)} 1) translate(${s ? -440 : -764} 0)`);
+        continue;
+      }
+      if (gone || (doing === "peek" && busy > 0.25)) { up.setAttribute("class", "off"); a.g.setAttribute("class", "off"); continue; }
+      if (cheering) to = null;
+      else if (drum) to = down2[s] ? [DRUM[s][0] + (s ? 6 : -4), drumY(DRUM[s][0]) + 8] : null;
+      else if (m === "pad") to = [(s ? 604 : 270) + p.s[s ? 2 : 0] * 4, (s ? 510 : 460) + p.s[s ? 3 : 1] * 4 + p.t[s] * 5];
+      else if (m === "keys") to = down2[s] ? slab(zone[s]) : null;
+      else if (s === mh) to = [mx + (SW ? -6 : 6), my - 16];
+      else to = at;
+      if (!to && asleep) to = [s ? 556 : 262, s ? 478 : 424];
+      up.setAttribute("class", to ? "off" : ""); a.g.setAttribute("class", to ? "" : "off");
+      if (!to) { up.setAttribute("transform", `translate(0 ${n1(lift - (s ? 1 + turn : 1 - turn) * 7 * g + (cheering ? jump - 26 + Math.sin(now / 90 + s) * 8 : 0))})`); continue; }
+      const q = paw[s];
+      const mine = m === "desk" && !drum && s === mh;
+      if (!mine) { q.x += (to[0] - q.x) * ease(45); q.y += (to[1] - q.y) * ease(45); } else { q.x = to[0]; q.y = to[1]; }
+      const x = mine ? q.x : to[0], y = mine ? q.y : to[1];
+      let d, cuff;
+      let back = "";
+      if (mine && SW) {
+        const by = edge(560) - 1;
+        back = ` L 558 ${n1(edge(558) - 7)} L 640 ${n1(edge(640) - 7)} C 640 425 ${n1(sx + 4)} ${n1(sy + 34)} ${n1(sx - 9)} ${n1(sy + 6)}`;
+        d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx + 24)} ${n1(sy + 22)} ${n1(x + 36)} ${n1(y - 78)} ${n1(x + 32)} ${n1(y - 16)} C ${n1(x + 28)} ${n1(y + 26)} ${n1(x - 20)} ${n1(y + 26)} ${n1(x - 36)} ${n1(y - 10)} C ${n1(x - 50)} ${n1(y - 40)} 592 ${n1(by + 26)} 560 ${n1(by)}`;
+        cuff = `M ${n1(x + 32)} ${n1(y - 26)} L ${n1(x + 32)} ${n1(y - 16)} C ${n1(x + 28)} ${n1(y + 26)} ${n1(x - 20)} ${n1(y + 26)} ${n1(x - 36)} ${n1(y - 10)} L ${n1(x - 42)} ${n1(y - 20)} Q ${n1(x - 6)} ${n1(y - 42)} ${n1(x + 32)} ${n1(y - 26)} Z`;
+      } else if (mine) {
+        const by = edge(282) - 1;
+        back = ` L 284 ${n1(edge(284) - 7)} L 238 ${n1(edge(238) - 7)} C 236 340 ${n1(sx - 15)} ${n1(sy + 54)} ${n1(sx + 9)} ${n1(sy + 6)}`;
+        d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx - 26)} ${n1(sy + 31)} ${n1(x - 36)} ${n1(y - 92)} ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} C ${n1(x + 56)} ${n1(y - 50)} 244 ${n1(by + 22)} 282 ${n1(by)}`;
+        cuff = `M ${n1(x - 32)} ${n1(y - 26)} L ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} L ${n1(x + 42)} ${n1(y - 20)} Q ${n1(x + 6)} ${n1(y - 42)} ${n1(x - 32)} ${n1(y - 26)} Z`;
+      } else {
+        // (on a controller, around its grips, from inside its own sides)
+        reachTo(a, x, y, m === "pad" && !drum ? (s ? 599 : 287) : s ? Math.min(599, 114 + x * 0.8) : Math.max(279, 56 + x * 0.8)); continue;
+      }
+      set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) set(a.sock, { d: cuff });
+    }
+
+    // what it does while you're away
+    P.phone.setAttribute("class", doing === "phone" ? "" : "off"); P.cookie.setAttribute("class", doing === "snack" ? "" : "off"); P.back.setAttribute("class", doing === "smoke" && busy > 0.5 ? "" : "off");
+    const turned = (doing === "smoke" && busy > 0.5) || (doing === "chair" && facing < 0);
+    const night = asleep && wake < 0.5;
+    if (P.nightHat) { P.nightHat.setAttribute("class", night ? "" : "off"); P.dayHat.setAttribute("class", night ? "off" : ""); }
+    if (P.mask) { P.mask.setAttribute("class", night ? "" : "off"); if (P.specs) P.specs.setAttribute("class", night ? "off" : ""); set(P.mouth, { transform: `translate(${F.dog ? -34 : -38} ${(F.dog ? -46 : -66) + (night ? Math.max(gap, F.dog ? 16 : 26) : gap)})` }); }
+    P.book.setAttribute("class", doing === "book" ? "" : "off"); P.sign.setAttribute("class", doing === "sign" ? "" : "off"); P.shove.setAttribute("class", doing === "knock" && busy > 0.3 ? "" : "off");
+    P.chair.setAttribute("class", doing === "chair" && facing < 0 ? "" : "off"); P.chairBack.setAttribute("class", doing === "chair" && facing >= 0 ? "" : "off");
+    P.whoosh.setAttribute("class", rush > 0.04 ? "" : "off"); P.daze.setAttribute("class", woozy > 0.02 ? "" : "off");
+    if (doing === "chair") {
+      // (its back swings out to the side as it turns, and comes up from under the desk with it)
+      const t = { transform: `translate(${n1(-across * 176)} ${n1(down * 0.7 + (1 - busy) * 260)}) rotate(${n1(rush * way * 5)} 450 460) translate(450 0) scale(${Math.max(0.3, Math.abs(facing)).toFixed(3)} 1) translate(-450 0)` };
+      set(P.chair, t); set(P.chairBack, t);
+      if (rush > 0.04) { set(P.whoosh, { opacity: cl(rush * 1.6, 0, 1).toFixed(2) }); P.wind.forEach((two, i) => two.forEach((e) => set(e, { "stroke-dashoffset": n1(-way * (Math.abs(whirl) * (150 + i * 20) + i * 130)) }))); }
+      if (woozy > 0.02) { set(P.daze, { opacity: cl(woozy * 2.2, 0, 1).toFixed(2) }); P.dazed.forEach((e, i) => { const a = now / 420 * way + i * Math.PI / 2, near = (Math.sin(a) + 1) / 2; set(e, { transform: `translate(${n1(446 + Math.cos(a) * 172)} ${n1(166 + Math.cos(a) * 30 + Math.sin(a) * 30)}) rotate(${n1(now / 9 % 360)}) scale(${n1(0.62 + near * 0.5)})`, opacity: (0.45 + near * 0.55).toFixed(2) }); }); }
+    }
+    else if (doing === "book") {
+      // (a page turned every so often)
+      set(P.book, { transform: `translate(${(392 + sway).toFixed(1)} ${(356 + down * 0.7 + (1 - busy) * 150).toFixed(1)}) rotate(9)` });
+      const c = since % 4500, k = cl((c - 3900) / 600, 0, 1), x = 58 * Math.cos(Math.PI * k), y = 34 * Math.sin(Math.PI * k);
+      set(P.leaf, { d: k > 0 && k < 1 ? `M 0 -44 Q ${n1(x * 0.5)} ${n1(-60 - y)} ${n1(x)} ${n1(-46 - y)} L ${n1(x)} 0 L 0 10 Z` : "M 0 0" });
+    } else if (doing === "sign") {
+      const up2 = busy * busy * (3 - 2 * busy);
+      set(P.sign, { transform: `translate(0 ${((1 - up2) * 420 + down * 0.3).toFixed(1)}) rotate(${(Math.sin(now / 420) * 2.4 + sway * 0.5).toFixed(2)} 556 430)` });
+    } else if (doing === "knock") {
+      P.things.forEach((g, i) => { const on = i === thing && KN.shown; g.setAttribute("class", on ? "" : "off"); if (on) set(g, { transform: `translate(${n1(KN.x)} ${n1(KN.y)}) rotate(${n1(KN.tip)}) scale(${KN.size.toFixed(3)})` }); });
+      set(P.shove, { "clip-path": KN.over ? "url(#above)" : null });
+    }
+    const said = yes < 1500 && !rest, up3 = said ? cl((1500 - yes) / 220, 0, 1) * (1 + 0.28 * Math.sin(Math.PI * cl(yes / 260, 0, 1))) : think;
+    P.think.setAttribute("class", up3 > 0.04 && (said || think > 0.04) ? "" : "off");
+    if (up3 > 0.04) {
+      const which = said ? 3 : [0, 1, 2, 1][Math.floor(Math.max(0, muse * 3400) / 1700) % 4];
+      P.thought.forEach((e, i) => e.setAttribute("class", i === which ? "" : "off"));
+      if (which === 1) P.dots.forEach((d, i) => set(d, { cy: (-7 * Math.max(0, Math.sin(now / 190 - i * 0.9))).toFixed(1) }));
+      set(P.cloud, { transform: `translate(${n1(192 + tilt * 2)} ${n1(108 + Math.sin(now / 640) * 4)}) scale(${n1(cl(up3 * 1.6 - 0.6, 0.01, 1.4))})` });
+      P.puffs.forEach((p, i) => { const k = cl(up3 * 2 - i * 0.4, 0, 1); set(p, { r: ((i ? 11 : 7) * k).toFixed(1), "stroke-width": (6 * k).toFixed(1) }); });
+    }
+    P.face.setAttribute("class", turned ? "off" : ""); P.marks.setAttribute("class", turned && P.faceMarks ? "off" : "");
+    if (doing === "phone") {
+      const tapping = since % 3400 > 1500 ? Math.abs(Math.sin(now / 90)) * 2.5 : 0;
+      set(P.phone, { transform: `translate(${(404 + sway).toFixed(1)} ${(352 + down * 0.7 + (1 - busy) * 150 + tapping).toFixed(1)}) rotate(9)` });
+      if (now > actAt) { if (actAt && since > 2500) bits("heart", 1, 404, 300); actAt = now + 3500 + Math.random() * 5000; }
+    } else if (doing === "snack") {
+      const c = since % 2600, near = c < 1100 ? 0 : c < 2200 ? 1 : 0;
+      nibble += (near - nibble) * ease(9);
+      set(P.cookie, { transform: `translate(${(382 - nibble * 12 + sway).toFixed(1)} ${(372 - nibble * 34 + down * 0.7 + (1 - busy) * 150 + (near ? Math.sin(now / 45) * 1.6 : 0)).toFixed(1)}) rotate(6)` });
+      if (near && now > actAt) { actAt = now + 230; bits("crumb", 1, 360 + Math.random() * 40, 336); }
+    } else if (doing === "smoke") {
+      // (a drag: its end glows, then a cloud goes up)
+      const c = since % 5200;
+      set(P.back, { transform: `translate(0 ${(down * 0.7).toFixed(1)})` });
+      set(P.tip, { fill: mix("#c8431c", "#ffd05a", c > 1800 && c < 3000 ? 1 : 0.25 + 0.15 * Math.sin(now / 300)) });
+      if (turned && now > actAt) { const out = c > 3000 && c < 4300; actAt = now + (out ? 150 : 700); if (out) bits("cloud", 1, 300 + Math.random() * 50, 190); else bits("wisp", 1, 194, 214); }
+    }
+    // (drool, now and then, while it sleeps: a drop that grows, stretches and falls)
+    if (P.drool) {
+      const d = P.drool[0], t = (now - dripAt) / 2600;
+      if (wake > 0.4) { dripAt = now + 1500 + Math.random() * 4000; d.setAttribute("class", "off"); }
+      else if (t > 1) dripAt = now + 2500 + Math.random() * 7000;
+      const on = wake <= 0.4 && t > 0 && t <= 1;
+      d.setAttribute("class", on ? "" : "off");
+      if (on) { const h = 34 * Math.sin(Math.min(1, t * 1.25) * Math.PI / 2), y = t > 0.8 ? (t - 0.8) * 190 : 0, k = t > 0.8 ? 1 - (t - 0.8) * 3 : 1; set(d, { d: `M 413 ${(322 + y).toFixed(1)} C 410 ${(322 + y + h * 0.5).toFixed(1)} 405 ${(322 + y + h * 0.7).toFixed(1)} 405 ${(324 + y + h).toFixed(1)} A 9 9 0 0 0 423 ${(324 + y + h).toFixed(1)} C 423 ${(322 + y + h * 0.7).toFixed(1)} 419 ${(322 + y + h * 0.5).toFixed(1)} 418 ${(322 + y).toFixed(1)} Z`, opacity: k.toFixed(2) }); }
+    }
+
+    // what's moving on it: a joint's smoke and its ember, gum blown to the beat, a propeller, a halo
+    if (P.smoke) for (const w of P.smoke) {
+      const t = now / 1000 + w.i * 1.7, k = [];
+      for (let q = 0; q <= 9; q++) k.push(`${(Math.sin(q * 0.75 - t * 2.4) * (2 + q * 1.5) + w.i * 7).toFixed(1)} ${(-q * (w.i ? 8 : 11)).toFixed(1)}`);
+      const d = "M " + k.join(" L "), o = (0.55 + 0.35 * Math.sin(t * 1.3)) * wake;
+      set(w.e, { d, opacity: o.toFixed(2) }); set(w.line, { d, opacity: (o * 0.7).toFixed(2) });
+    }
+    if (P.ember) set(P.ember, { fill: mix("#e8481c", "#ffb03a", 0.5 + 0.5 * Math.sin(now / 420)) });
+    if (P.gum) { const k = (song && moves ? 0.55 + 0.6 * (((beat % 4) + 4) % 4) / 4 : 0.85 + 0.3 * Math.sin(now / 800)) * (0.3 + 0.7 * wake); set(P.gum, { transform: `translate(402 ${(324 + 18 * k).toFixed(1)}) scale(${k.toFixed(3)})` }); }
+    if (P.prop) { spin += dt * (song && moves ? 9 + hit * 14 : 3) * wake; set(P.prop, { transform: `scale(${Math.cos(spin).toFixed(3)} 1)` }); }
+    if (P.halo) set(P.halo, { transform: `translate(0 ${(Math.sin(now / 600) * 5 - hit * 6).toFixed(2)})` });
+
+    // the neon: flickers on as a tube does, breathes (on the beat, if there's one), and fades. A raid's runs through colours
+    const nn = lights[0];
+    if (nn && !nn.at) nn.at = now;
+    const age = nn ? now - nn.at : 0, lasts = nn && (nn.kind === "raid" || nn.kind === "gift") ? 8000 : 5000;
+    if (nn && age > lasts) lights.shift();
+    const shine = nn && age <= lasts ? nn : null;
+    for (const g of P.glow) g.parentNode.setAttribute("class", shine ? "" : "off");
+    if (shine) {
+      const two = O.colours, own = O.glow === "colours", swing = (Math.sin(age / 260) + 1) / 2;
+      const c = shine.kind === "raid" ? (own ? mix(two[0], two[1], swing) : rainbow(age / 1600)) : own ? two[shine.kind === "follow" || shine.kind === "bits" ? 0 : 1] : NEON[shine.kind] || two[0];
+      P.neon.forEach((f, i) => set(f, { "flood-color": i === 3 ? mix(c, "#ffffff", 0.75) : c }));
+      const flick = O.glowHow === "draw" ? 1 : age < 90 ? 1 : age < 170 ? 0.15 : age < 260 ? 0.9 : age < 330 ? 0.3 : 1;
+      const breathe = song && moves ? 0.72 + 0.28 * wave(beat) : 0.86 + 0.14 * Math.sin(age / 210);
+      const o = flick * (age < 330 ? 1 : breathe) * cl((lasts - age) / 700, 0, 1);
+      const how = O.glowHow || "breathe", B = P.beam, from = 158, wide = 236;
+      const masked = how === "beam" || how === "twin" || how === "draw";
+      for (const g of P.glow) { set(g, { opacity: (how === "breathe" ? o : how === "beat" ? flick * cl((lasts - age) / 500, 0, 1) * (song && moves ? 0.3 + 0.7 * Math.max(0, hit) : 0.65 + 0.35 * Math.cos(age / 95)) : flick * cl((lasts - age) / 500, 0, 1)).toFixed(3) }); set(g.parentNode, { mask: masked ? "url(#beam)" : null }); }
+      if (masked) {
+        // (over the pet from the desk on one side to the desk on the other: around once every four beats, or 1.6 seconds)
+        const turnAt = song && moves ? (((beat / 4) % 1) + 1) % 1 : (age / 1600) % 1, spot = (a) => `translate(440 430) rotate(${a.toFixed(1)})`;
+        const twin = how === "twin", way = twin ? wide / 2 + 40 : wide + 76;
+        set(B.dim, { "fill-opacity": how === "draw" ? 0 : 0.2 });
+        B.runs.forEach((g, i) => { const on = how !== "draw" && (i === 0 || twin); set(g, { class: on ? "" : "off" }); if (on) set(g, { transform: spot(i ? from + wide - turnAt * way : from + turnAt * way) }); });
+        // (drawn on, then off again, from the same end)
+        const a0 = how === "draw" ? cl((age - lasts + 1500) / 1200, 0, 1) * wide : 0, a1 = how === "draw" ? cl(age / 1300, 0, 1) * wide : 0, pts = [];
+        for (let k = 0; k <= 16; k++) { const a = (from - 4 + a0 + (a1 - a0 + 8) * k / 16) * Math.PI / 180; pts.push(`${(440 + 1500 * Math.cos(a)).toFixed(1)} ${(430 + 1500 * Math.sin(a)).toFixed(1)}`); }
+        set(B.drawn, { d: how === "draw" && a1 > a0 ? "M 440 430 L " + pts.join(" L ") + " Z" : "M 0 0" });
+      }
+    }
+
+    for (let i = float.length - 1; i >= 0; i--) {
+      const f = float[i], t = (now - f.at) / f.life;
+      if (t >= 1) { f.e.remove(); float.splice(i, 1); continue; }
+      const x = f.x + Math.sin(t * 6 + f.w) * 14 + (f.life > 2000 ? t * 46 : 0), y = f.fall ? f.y + t * t * 120 : f.y - t * 130;
+      set(f.e, { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${(t < 0 ? 0 : (f.k * Math.min(1, t * 6)) * (O.flip && f.life > 2000 ? -1 : 1)).toFixed(2)} ${(t < 0 ? 0 : f.k * Math.min(1, t * 6)).toFixed(2)})`, opacity: cl((1 - t) * 1.6, 0, 1).toFixed(2) });
+    }
+  }
+  poll(); hear(); look(); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

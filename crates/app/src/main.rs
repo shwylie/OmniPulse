@@ -60,6 +60,8 @@ mod integrations;
 mod look;
 mod lookall;
 mod scene;
+mod cat;
+mod obslayout;
 mod marks;
 mod mirror;
 mod titles;
@@ -5063,6 +5065,8 @@ struct RhythmEar {
     want_ms: u64,
     samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
     rate: u32,
+    /// whether the first quick reading was taken (the Desk Pet)
+    early: bool,
 }
 
 thread_local! {
@@ -5180,7 +5184,7 @@ fn rhythm_begin(shared: &Shared, t: &Track, dur_ms: u64) {
     if t.key.is_empty() || omnipulse_core::rhythm::known(&t.key).is_some() || t.is_mix() { return; }
     let want = ((dur_ms.max(t.ms) as f64 * RHYTHM_PART) as u64).max(RHYTHM_MIN_MS);
     let rate = shared.borrow().engine.output_rate();
-    RHYTHM_EAR.with(|e| *e.borrow_mut() = Some(RhythmEar { key: t.key.clone(), from_ms: None, want_ms: want, samples: Default::default(), rate }));
+    RHYTHM_EAR.with(|e| *e.borrow_mut() = Some(RhythmEar { key: t.key.clone(), from_ms: None, want_ms: want, samples: Default::default(), rate, early: false }));
 }
 
 fn rhythm_stop(shared: &Shared) {
@@ -5190,7 +5194,7 @@ fn rhythm_stop(shared: &Shared) {
 
 /// Each tick: listening starts once a crossfade's over, stops at a seek, and is measured once it's heard enough
 fn rhythm_tick(shared: &Shared, pos: u64) {
-    let engine = shared.borrow().engine.clone();
+    let (engine, rt) = { let a = shared.borrow(); (a.engine.clone(), a.rt.clone()) };
     let cur = shared.borrow().queue.current().map(|t| t.key.clone()).unwrap_or_default();
     let step = RHYTHM_EAR.with(|e| {
         let mut e = e.borrow_mut();
@@ -5210,6 +5214,15 @@ fn rhythm_tick(shared: &Shared, pos: u64) {
                 let heard = l.samples.lock().map(|b| b.len()).unwrap_or(0) as u64 * 1000 / l.rate.max(1) as u64;
                 // (a seek: where it is isn't where listening says it is)
                 if pos.abs_diff(from + heard) > 2500 { return 3; }
+                // (the Desk Pet's waiting for the beat: a first reading from 20 seconds of it, only for the pet. The
+                // whole measure, later, is what's kept)
+                if heard >= 20_000 && heard < l.want_ms && !l.early && cat::needs_beats(&l.key) {
+                    l.early = true;
+                    let (key, rate, mono) = (l.key.clone(), l.rate, l.samples.lock().map(|b| b.clone()).unwrap_or_default());
+                    rt.spawn_blocking(move || if let Some(r) = omnipulse_core::rhythm::analyse(&mono, rate) {
+                        if let Some(b) = cat::Beats::of(&omnipulse_core::rhythm::Measured { from_ms: from, to_ms: from + heard, rhythm: r, v: omnipulse_core::rhythm::VERSION }) { cat::set_beats(&key, b); }
+                    });
+                }
                 if heard >= l.want_ms { 2 } else { 0 }
             }
         }
@@ -6316,7 +6329,7 @@ fn flow_node(list: &'static [flows::Kind], v: &serde_json::Value) -> FlowNode {
         let value = match now { serde_json::Value::String(s) => s.clone(), serde_json::Value::Bool(b) => b.to_string(), serde_json::Value::Null => fl.default.to_string(), serde_json::Value::Number(n) => n.as_f64().map(|x| if x.fract() == 0.0 { format!("{}", x as i64) } else { x.to_string() }).unwrap_or_default(), x => x.to_string() };
         // (a program's: the ones open now, as the card's painted)
         let options: Vec<slint::SharedString> = if fl.kind == "program" { procwatch::programs().into_iter().map(Into::into).collect() }
-            else if matches!(fl.kind, "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light") { pick_options(fl.kind).into_iter().map(Into::into).collect() }
+            else if matches!(fl.kind, "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light" | "layout") { pick_options(fl.kind).into_iter().map(Into::into).collect() }
             else { fl.options.iter().map(|o| o.1.into()).collect() };
         let at = fl.options.iter().position(|o| o.0 == value).map(|i| i as i32).unwrap_or(0);
         let tint = if fl.kind == "colour" { colour_tint(&value) } else { Default::default() };
@@ -7254,6 +7267,11 @@ fn pick_rewards() -> Vec<(String, Vec<String>, Vec<String>, i64)> {
 
 /// The options a picker shows: what's there, then Look Again (and for a reward, Make a New Reward first)
 fn pick_options(kind: &str) -> Vec<String> {
+    // (your OBS layouts, as saved: nothing to look for)
+    if kind == "layout" {
+        let raw = SHARED.with(|s| s.borrow().as_ref().and_then(|s| s.borrow().web.prefs["pluginSettings"][BOT][obslayout::KEY].as_str().map(String::from))).unwrap_or_default();
+        return obslayout::list(&raw).iter().filter_map(|l| l["name"].as_str().map(String::from)).collect();
+    }
     let mut o: Vec<String> = match kind {
         "reward" => pick_rewards().into_iter().map(|(t, plats, _, cost)| format!("{t}  \u{b7}  {}{}", plats.iter().map(|p| if p == "kick" { "Kick" } else { "Twitch" }).collect::<Vec<_>>().join(", "), if cost > 0 { format!(", {cost}") } else { String::new() })).collect(),
         // (OBS's scenes and sources; Meld Studio's scenes, layers, effects and tracks; Streamlabs Desktop's)
@@ -7836,7 +7854,7 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
         let value = match fl.kind {
             "select" => { let k = v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()).unwrap_or(0); serde_json::json!(fl.options.get(k).map(|o| o.0).unwrap_or(fl.default)) }
             // (a scene, a source or a reward picked; or Look Again, or Make a New Reward)
-            "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light" => match v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()) {
+            "scene" | "source" | "reward" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light" | "layout" => match v.strip_prefix('\u{2}').and_then(|k| k.parse::<usize>().ok()) {
                 Some(k) => {
                     let opts = pick_options(fl.kind);
                     let Some(o) = opts.get(k) else { return };
@@ -7880,7 +7898,7 @@ fn flows_wire(ui: &AppWindow, shared: &Shared) {
                 }
             }
         }
-        if matches!(fl.kind, "select" | "toggle") || (matches!(fl.kind, "program" | "scene" | "source" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light") && v.starts_with('\u{2}')) { flows_paint(&s); } else { flows_item_paint(&s); }
+        if matches!(fl.kind, "select" | "toggle") || (matches!(fl.kind, "program" | "scene" | "source" | "mscene" | "mlayer" | "meffect" | "mtrack" | "sscene" | "ssource" | "light" | "layout") && v.starts_with('\u{2}')) { flows_paint(&s); } else { flows_item_paint(&s); }
     });
 }
 
@@ -9233,6 +9251,13 @@ fn push_out(shared: &Shared, presence: bool) {
     let cur = if loading { None } else { a.queue.current().map(playfrom::shown) };
     let t = if loading { before.as_ref() } else { cur.as_ref() };
     let prefs = &a.web.prefs;
+    // (the cover's colours and the app theme's, for the widgets set to take them: nothing playing, the theme's)
+    {
+        let theme = theme_accents(prefs);
+        let art = if t.is_some() && look::Rgb::parse(&a.accent.0).is_some() { (a.accent.0.clone(), if look::Rgb::parse(&a.accent.1).is_some() { a.accent.1.clone() } else { a.accent.0.clone() }) } else { theme.clone() };
+        let shown = if integrations::set(prefs, "artAccent") { art.clone() } else { theme };
+        botpage::now_colours_set(art, shown);
+    }
     if integrations::set(prefs, "widget") || integrations::set(prefs, "req") || integrations::set(prefs, "lyricsWidget") || integrations::set(prefs, "socials") {
         let by = match t { Some(t) => a.queue.items.iter().rev().find(|q| q.t.key == t.key).map(|q| q.by.as_str()).unwrap_or(""), None => "" };
         integrations::widget_update(prefs, t, by, pos, dur, playing, (&a.accent.0, &a.accent.1), &a.lyrics);
@@ -9795,12 +9820,12 @@ fn pf_changes() -> usize {
         keys.sort();
         keys.dedup();
         // (a search typed in a page (MyInstants'), and what it found, aren't settings)
-        keys.into_iter().filter(|k| !k.starts_with("mi.") && vals.get(*k) != o.get(*k)).count()
+        keys.into_iter().filter(|k| !k.starts_with("mi.") && !k.starts_with("lv.") && vals.get(*k) != o.get(*k)).count()
     })
 }
 
 fn pf_changed(key: &str) -> bool {
-    if key.starts_with("mi.") { return false; }
+    if key.starts_with("mi.") || key.starts_with("lv.") { return false; }
     let now = PF_EDIT.with(|e| e.borrow().as_ref().and_then(|(_, v)| v.get(key).cloned()));
     now != PF_ORIG.with(|o| o.borrow().get(key).cloned())
 }
@@ -9913,6 +9938,12 @@ fn bot_current(shared: &Shared) -> serde_json::Map<String, serde_json::Value> {
     // (your OmniPulse playlists, for the one requests also go into: "id=Name|...")
     let pls = shared.borrow().playlists.iter().filter(|p| xpl::is_own(&p.id)).map(|p| format!("{}={}", p.id, p.title.replace(['|', '='], " "))).collect::<Vec<_>>().join("|");
     cur.insert("_playlists".into(), serde_json::json!(pls));
+    // (the Scene Creator's OBS layouts: how OBS's connection is, and the games and groups your actions have)
+    if obslayout::view() {
+        let obs = BOT_STATUS.with(|b| b.borrow()["obs"].clone());
+        let (games, groups) = obslayout::known(&shared.borrow().web.prefs["pluginSettings"][botpage::BOT]["actions"]);
+        cur.insert("_obs".into(), serde_json::json!({ "running": plugrun::get(botpage::BOT).is_some(), "state": obs["state"], "why": obs["why"], "scenes": obs["scenes"], "games": games, "groups": groups }));
+    }
     // (the Scene Creator's wide scene or its tall one: the one its settings are read and kept for)
     scene::set_tall(cur.get("sceneTall").and_then(|v| v.as_bool()) == Some(true));
     cur
@@ -9981,6 +10012,9 @@ fn qr_image(text: &str) -> slint::Image {
     slint::Image::from_rgba8(px)
 }
 
+/// How wide buttons with these names are, side by side
+fn pills_wide(names: &[String]) -> i32 { names.iter().map(|n| n.chars().count() as f32 * 7.8 + 44.0).sum::<f32>() as i32 }
+
 fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
     // (the app theme's two colours: a palette's "Your Theme's", and where it's left to them)
     let accents = SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.try_borrow().ok().map(|a| theme_accents(&a.web.prefs)))).unwrap_or_else(|| ("#8e9bff".to_string(), "#b48eff".to_string()));
@@ -9990,14 +10024,15 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
         if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "tabs") {
             x.extra = x.extra.split('|').map(|o| match o.split_once('=') { Some((id, name)) => format!("{id}={}", botpage::title_case(name)), None => o.to_string() }).collect::<Vec<_>>().join("|");
         }
+        x.more = x.more.split('|').map(|o| match o.split_once('=') { Some((id, name)) => format!("{id}={}", botpage::title_case(name)), None => o.to_string() }).collect::<Vec<_>>().join("|");
     }
     // (a page with a preview is split: its column narrow, as Panels' is)
     let split_page = list.iter().any(|x| x.kind == "suiteprev");
-    let sig = list.iter().map(|x| format!("{}|{}|{}|{}|{}|{}", x.key, x.kind, x.value, x.label, x.extra, if x.kind == "suiteprev" { format!("{}{}", x.note, x.n) } else if x.kind == "panelcard" { x.note.clone() } else { x.cols.join(",") })).collect::<Vec<_>>().join("\n");
+    let sig = list.iter().map(|x| format!("{}|{}|{}|{}|{}|{}|{}", x.key, x.kind, x.value, x.label, x.extra, x.more, if x.kind == "suiteprev" { format!("{}{}", x.note, x.n) } else if x.kind == "panelcard" { x.note.clone() } else { x.cols.join(",") })).collect::<Vec<_>>().join("\n");
     // (a row of choices: its extra, as "id=Name|id=Name", for the page to draw)
     let strs = |v: Vec<String>| ModelRc::from(Rc::new(VecModel::from(v.into_iter().map(slint::SharedString::from).collect::<Vec<_>>())));
     let rows = list.into_iter().map(|x| {
-        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "tabs" | "wiznav" | "colourpair" | "toggle" | "togglepage") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
+        let (ids, names): (Vec<String>, Vec<String>) = if matches!(x.kind, "chips" | "choose" | "ticks" | "buttons" | "palettes" | "panelthemes" | "camthemes" | "tabs" | "wiznav" | "colourpair" | "toggle" | "togglepage") { x.extra.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip() }
             // (a list: its items, from what's kept, or the default in extra)
             // (the goals' preview: each goal shown, its name, and its target as its id)
             // (Emote Rain's: its size and spin, after its way in the label)
@@ -10011,10 +10046,10 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
             // (a quote's row: its media said, as its one name)
             else if x.kind == "quoterow" { (Vec::new(), vec![x.extra.split_once('\t').map(|e| e.1.to_string()).unwrap_or_default()]) }
             else if x.kind == "suiteprev" && x.value == "hype" { (Vec::new(), if x.key.is_empty() { Vec::new() } else { x.key.split('|').map(String::from).collect() }) }
-            else if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel") { x.key.split('|').filter_map(|o| o.split_once('=')).map(|(n, t)| (t.to_string(), n.to_string())).unzip() }
+            else if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel" || x.value == "look") { x.key.split('|').filter_map(|o| o.split_once('=')).map(|(n, t)| (t.to_string(), n.to_string())).unzip() }
             // (a panel's card: its icon chosen ("" the title's) and its picture made into an icon, as ids; the icon shown's shape)
             // (a setup's steps: their names)
-            else if x.kind == "wizard" { (Vec::new(), x.extra.split('|').map(String::from).collect()) }
+            else if x.kind == "wizard" || x.kind == "slide" { (Vec::new(), x.extra.split('|').map(String::from).collect()) }
             // (a webcam overlay's part: where it is, and its size)
             else if x.kind == "campart" { (Vec::new(), x.extra.split('|').map(String::from).collect()) }
             // (Auto-Ban's terms: each one, and its own reason ("" for none) as its id)
@@ -10038,8 +10073,13 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
         let (kind, n) = if x.kind == "chips" && ((split && wide && !anim) || x.key == "pref_reqPlaylist") { ("choose", ids.iter().position(|i| *i == x.value).map_or(-1, |i| i as i32)) }
             // (a link row: 1 when it opens a web page, so it shows as one; an action here shows as done here)
             else if x.kind == "link" { (x.kind, i32::from(x.extra.starts_with("url:") || x.extra.starts_with("http"))) }
+            // (buttons: how wide they'd be side by side, so they go over more rows only when they don't fit)
+            else if x.kind == "buttons" { (x.kind, pills_wide(&names)) }
             else { (x.kind, x.n) };
-        let key = if x.kind == "suiteprev" && (x.value == "goals" || x.value == "wheel" || x.value == "timer" || x.value == "hype" || x.value == "answers" || x.value == "quotes") { String::new() } else { x.key };
+        // (buttons of its own, in its card)
+        let (more_ids, more): (Vec<String>, Vec<String>) = x.more.split('|').filter_map(|o| o.split_once('=')).map(|(i, n)| (i.to_string(), n.to_string())).unzip();
+        let (more_n, more_longest) = (pills_wide(&more), more.iter().map(|n| n.chars().count()).max().unwrap_or(0) as i32);
+        let key = if x.kind == "suiteprev" && (x.value == "goals" || x.value == "look" || x.value == "wheel" || x.value == "timer" || x.value == "hype" || x.value == "answers" || x.value == "quotes") { String::new() } else { x.key };
         // (a palette's swatches, two to a choice ("" the app theme's own two); your own colour's, its swatch)
         let cols: Vec<slint::Color> = x.cols.iter().enumerate().map(|(i, h)| look::Rgb::parse(h).map(|c| c.slint()).unwrap_or_else(|| look::Rgb::parse(if i % 2 == 0 { &accents.0 } else { &accents.1 }).map(|c| c.slint()).unwrap_or_default())).collect();
         let (c1, c2) = if x.kind == "colour" { (look::Rgb::parse(&x.value).map(|c| c.slint()).unwrap_or_default(), c2) } else { (c1, c2) };
@@ -10050,13 +10090,13 @@ fn bot_fields(mut list: Vec<botpage::Field>) -> (Vec<BotField>, String) {
         } else { (c1, c2) };
         // (a panel's words, shown formatted: as plain words, if they don't read as formatting)
         // (Quick Answers: whether each is posted in chat too)
-        let flags: Vec<bool> = if x.kind == "answers" { botpage::qa_chats(&x.value, x.extra == "1") } else { Vec::new() };
+        let flags: Vec<bool> = if x.kind == "answers" { botpage::qa_chats(&x.value, x.extra == "1") } else if x.kind == "ticks" { ids.iter().map(|i| botpage::ticked(&x.value, i)).collect() } else { Vec::new() };
         let words = if x.kind == "panelcard" { slint::StyledText::from_markdown(&botpage::rich_md(&x.value)).unwrap_or_else(|_| slint::StyledText::from_plain_text(&botpage::rich_plain(&x.value))) } else { Default::default() };
         // (a panel's own picture, or that made into an icon)
         let pic = if x.kind == "panelcard" { overlay_pic(ids.get(1).filter(|m| !m.is_empty()).unwrap_or(&x.extra)).unwrap_or_default() } else if x.kind == "qr" { qr_image(&x.value) }
             // (a quote's GIF or picture, small, beside it)
             else if x.kind == "quoterow" && x.value == "pic" { x.extra.split_once('\t').and_then(|e| overlay_pic(e.0)).unwrap_or_default() } else { Default::default() };
-        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), sub: x.sub, key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, longest: names.iter().map(|n| n.chars().count()).max().unwrap_or(0) as i32, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic }
+        BotField { changed: !key.is_empty() && !key.contains(':') && pf_changed(&key), sub: x.sub, key: key.into(), kind: kind.into(), label: x.label.split('|').next().unwrap_or("").into(), note: if x.kind == "suiteprev" { font.into() } else { x.note.into() }, value: x.value.into(), extra: x.extra.into(), n, longest: names.iter().map(|n| n.chars().count()).max().unwrap_or(0) as i32, opts: strs(names), opt_ids: strs(ids), c1, c2, cols: ModelRc::from(Rc::new(VecModel::from(cols))), flags: ModelRc::from(Rc::new(VecModel::from(flags))), words, pic, more: strs(more), more_ids: strs(more_ids), more_note: x.more_note.into(), more_n, more_longest }
     }).collect();
     (rows, sig)
 }
@@ -10071,10 +10111,169 @@ thread_local! {
     static BOT_TYPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The OBS layouts as kept, or as changed on the page
+fn obs_layouts(cur: &serde_json::Map<String, serde_json::Value>) -> Vec<serde_json::Value> {
+    obslayout::list(cur.get(obslayout::KEY).and_then(|v| v.as_str()).unwrap_or("[]"))
+}
+
+/// The stage with an OBS layout on it: each source's box where it is on OBS's canvas, hidden ones faint
+fn obs_layout_stage(g: &SceneLook, cur: &serde_json::Map<String, serde_json::Value>) {
+    let all = obs_layouts(cur);
+    let empty = serde_json::json!({});
+    let l = obslayout::at(&all).map(|i| &all[i]).unwrap_or(&empty);
+    let (bw, bh) = obslayout::base(l);
+    let sel = obslayout::picked();
+    let rects: Vec<SceneRect> = obslayout::tops(l).into_iter().map(|i| {
+        let it = &l["items"][i];
+        let (x, y, w, h) = obslayout::rect(it);
+        let on = it["enabled"].as_bool() != Some(false);
+        // (sound alone has no size: in the list, not on the canvas)
+        SceneRect { x: (x / bw) as f32, y: (y / bh) as f32, w: (w / bw) as f32, h: (h / bh) as f32, name: it["obsSourceName"].as_str().unwrap_or("").into(), kind: if on { "obs" } else { "off" }.into(),
+            picked: i as i64 == sel, widget: on && w > 0.0 && h > 0.0, op: if on { 1.0 } else { 0.3 }, ..Default::default() }
+    }).collect();
+    let picked = rects.iter().find(|r| r.picked).cloned();
+    g.set_has_sel(picked.is_some());
+    g.set_sel_frame(false);
+    if let Some(r) = picked { g.set_sel_x(r.x); g.set_sel_y(r.y); g.set_sel_w(r.w); g.set_sel_h(r.h); }
+    g.set_sel_pts(ModelRc::default());
+    g.set_items(ModelRc::from(Rc::new(VecModel::from(rects))));
+    g.set_ratio((bw / bh) as f32);
+    g.set_tall(false);
+    let (u, r) = scene::can_undo_redo(obslayout::KEY);
+    g.set_can_undo(u);
+    g.set_can_redo(r);
+}
+
+/// An OBS layout's own rows set: "obsLay_open" (another layout), "obsLay_name", "obsLay_scene" (the one to capture),
+/// "obsLay_games" and "obsLay_groups" (one linked), "obsLay_on" (the picked source shown or hidden)
+fn obs_layout_set(shared: &Shared, key: &str, v: &str) {
+    let mut all = obs_layouts(&bot_current(shared));
+    let at = obslayout::at(&all);
+    match key {
+        "obsLay_open" => { obslayout::open(v); return bot_paint(shared); }
+        "obsLay_scene" => { obslayout::set_capture_scene(v); return bot_paint(shared); }
+        "obsLay_name" => {
+            let Some(i) = at else { return };
+            all[i]["name"] = serde_json::json!(v.chars().filter(|c| !c.is_control()).take(60).collect::<String>());
+            // (as it's typed: the box it's typed in left as it is)
+            PF_EDIT.with(|e| if let Some((_, vals)) = e.borrow_mut().as_mut() { vals.insert(obslayout::KEY.into(), serde_json::json!(obslayout::text(&all))); });
+            pf_mark(shared);
+            BOT_TYPING.with(|t| t.set(true)); bot_paint(shared); BOT_TYPING.with(|t| t.set(false));
+            return;
+        }
+        "obsLay_games" | "obsLay_groups" => { let Some(i) = at else { return }; obslayout::link(&mut all, i, &key[7..], v); }
+        "obsLay_on" => {
+            let Some(it) = at.zip(usize::try_from(obslayout::picked()).ok()).and_then(|(i, k)| all[i]["items"].get_mut(k)) else { return };
+            it["enabled"] = serde_json::json!(v == "true");
+        }
+        _ => return,
+    }
+    bot_set(shared, obslayout::KEY, &obslayout::text(&all));
+    bot_paint(shared);
+}
+
+/// The OBS layouts' buttons and what's done on their stage ("scene:" left off): "capture" and "recapture" (a snapshot of
+/// OBS now), "apply", "delete", "unlink:<games|groups>:<i>", and the stage's own (pick, sel, set, nudge, undo...)
+fn obs_layout_act(shared: &Shared, rest: &str) {
+    let say = |t: &str| { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status(t.into()); } };
+    let cur = bot_current(shared);
+    let mut all = obs_layouts(&cur);
+    let at = obslayout::at(&all);
+    if rest == "capture" || rest == "recapture" || rest == "apply" {
+        let Some(p) = plugrun::get(botpage::BOT) else { return say("Turn the Suite on first.") };
+        let rt = shared.borrow().rt.clone();
+        if rest == "apply" {
+            let Some(l) = at.map(|i| all[i].clone()) else { return };
+            say("Applying it to OBS...");
+            rt.spawn(async move {
+                let r = p.call("obsApply", vec![l]).await;
+                let _ = slint::invoke_from_event_loop(move || SHARED.with(|s| if let Some(ui) = s.borrow().as_ref().and_then(|s| s.borrow().ui.upgrade()) {
+                    ui.set_status(match r { Ok(v) => v.as_str().unwrap_or("Applied.").to_string(), Err(e) => format!("Couldn't apply it. {e}") }.into());
+                }));
+            });
+            return;
+        }
+        let again = rest == "recapture";
+        // (the same layout as was open when it was asked for, whatever's open once OBS answers)
+        let id = at.map(|i| all[i]["id"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+        let scene = if again { at.map(|i| all[i]["obsSceneName"].as_str().unwrap_or("").to_string()).unwrap_or_default() } else { obslayout::capture_scene() };
+        say("Reading your scene from OBS...");
+        rt.spawn(async move {
+            let r = p.call("obsCapture", vec![serde_json::json!(scene)]).await;
+            let _ = slint::invoke_from_event_loop(move || SHARED.with(|s| {
+                let Some(sh) = s.borrow().clone() else { return };
+                let say = |t: String| if let Some(ui) = sh.borrow().ui.upgrade() { ui.set_status(t.into()); };
+                let snap = match r { Ok(v) if v["items"].is_array() => v, Ok(_) => return say("OBS sent nothing back. Try again.".into()), Err(e) => return say(format!("Couldn't read it. {e}")) };
+                // (the page left meanwhile: nothing to add it to)
+                if BOT_SHEET.with(|b| *b.borrow() != "scene") || !obslayout::view() { return; }
+                let mut all = obs_layouts(&bot_current(&sh));
+                let into = if again { let Some(i) = all.iter().position(|x| x["id"] == id.as_str()) else { return }; Some(i) } else { None };
+                if into.is_none() && all.len() >= 40 { return say("That's 40 layouts. Delete one first.".into()); }
+                let id = obslayout::add(&mut all, &snap, into);
+                obslayout::open(&id);
+                bot_set(&sh, obslayout::KEY, &obslayout::text(&all));
+                say(format!("Captured {} from {}. Click Save to keep it.", plural(snap["items"].as_array().map_or(0, |a| a.len()), "source", "sources"), snap["obsSceneName"].as_str().unwrap_or("OBS")));
+                bot_paint(&sh);
+            }));
+        });
+        return;
+    }
+    let nums = |s: &str| s.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).collect::<Vec<_>>();
+    if rest == "undo" || rest == "redo" {
+        let now = obslayout::text(&all);
+        let Some(t) = (if rest == "undo" { scene::undo(obslayout::KEY, &now) } else { scene::redo(obslayout::KEY, &now) }) else { return say(if rest == "undo" { "There's nothing to undo." } else { "There's nothing to redo." }) };
+        scene::quietly(|| bot_set(shared, obslayout::KEY, &t));
+        obslayout::pick_item(-1);
+        return bot_paint(shared);
+    }
+    let Some(i) = at else { return };
+    let (bw, bh) = obslayout::base(&all[i]);
+    let sel = obslayout::picked();
+    if let Some(n) = rest.strip_prefix("pick:").map(nums).filter(|n| n.len() == 2) {
+        // (the button's still down: only the stage drawn again, as with the other scenes)
+        obslayout::pick_item(obslayout::pick(&all[i], n[0] * bw, n[1] * bh, None));
+        if let Some(ui) = shared.borrow().ui.upgrade() { scene_stage(&ui, &cur); }
+        return;
+    }
+    match rest {
+        "shown" => return bot_paint(shared),
+        "none" => { obslayout::pick_item(-1); return bot_paint(shared); }
+        "delete" => { all.remove(i); obslayout::open(""); }
+        _ => {
+            if let Some(n) = rest.strip_prefix("under:").map(nums).filter(|n| n.len() == 2) { obslayout::pick_item(obslayout::pick(&all[i], n[0] * bw, n[1] * bh, Some(sel))); return bot_paint(shared); }
+            if let Some(k) = rest.strip_prefix("sel:").and_then(|k| k.parse::<usize>().ok()) { obslayout::pick_item(obslayout::tops(&all[i]).get(k).map_or(-1, |k| *k as i64)); return bot_paint(shared); }
+            if let Some((k, n)) = rest.strip_prefix("unlink:").and_then(|r| r.split_once(':')).and_then(|(k, n)| Some((k, n.parse::<usize>().ok()?))) {
+                let mut l = obslayout::names(&all[i], k);
+                if n < l.len() { l.remove(n); }
+                all[i][k] = serde_json::json!(l);
+            } else {
+                let Some(k) = usize::try_from(sel).ok().filter(|k| *k < all[i]["items"].as_array().map_or(0, |a| a.len())) else { return };
+                if rest == "del" {
+                    // (left out of the layout, with what's inside it if it's a group: OBS keeps it as it is)
+                    let name = all[i]["items"][k]["obsSourceName"].clone();
+                    if let Some(a) = all[i]["items"].as_array_mut() { a.remove(k); a.retain(|x| x["parentGroup"] != name); }
+                    obslayout::pick_item(-1);
+                } else {
+                    let it = &mut all[i]["items"][k];
+                    if let Some(n) = rest.strip_prefix("set:").map(nums).filter(|n| n.len() == 3) { obslayout::set_box(it, n[0] * bw, n[1] * bh, n[2] * bw); }
+                    else if let Some(n) = rest.strip_prefix("nudge:").map(nums).filter(|n| n.len() == 2) { obslayout::nudge(it, n[0], n[1]); }
+                    else if matches!(rest, "fill" | "inside" | "centre") { obslayout::fit(it, rest, (bw, bh)); }
+                    else { return; }
+                }
+            }
+        }
+    }
+    bot_set(shared, obslayout::KEY, &obslayout::text(&all));
+    bot_paint(shared);
+}
+
 /// The Scene Creator's stage: each thing where it is, as fractions of the scene; a picture as itself; and the
 /// picked one's box
 fn scene_stage(ui: &AppWindow, cur: &serde_json::Map<String, serde_json::Value>) {
     let g = ui.global::<SceneLook>();
+    g.set_obs(obslayout::view());
+    if obslayout::view() { return obs_layout_stage(&g, cur); }
+    g.set_ratio(if scene::tall() { 9.0 / 16.0 } else { 16.0 / 9.0 });
     let sel = cur.get(&scene::k("sceneSel")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(-1.0) as i64;
     let items = scene::items(cur.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]"));
     let (sw, sh) = { let (w, h) = scene::dims(); (w as f32, h as f32) };
@@ -10187,6 +10386,7 @@ fn bot_paint(shared: &Shared) {
         g.set_c1(look::Rgb::parse(&a).map(|c| c.slint()).unwrap_or(t.get_accent()));
         g.set_c2(look::Rgb::parse(&b).map(|c| c.slint()).unwrap_or(t.get_accent_2()));
     }
+    if sheet == "sponsors" { sponsor_preview(shared, &ui, &cur); }
     // (the panels' preview: each one's title and line, the set's look)
     if sheet == "panels" {
         let g = ui.global::<PanelLook>();
@@ -10362,7 +10562,7 @@ const PANEL_TPL_KEYS: [&str; 15] = ["panelTheme", "panelShape", "panelHeight", "
 fn bot_set(shared: &Shared, key: &str, v: &str) {
     let key = botpage::key_of(key).to_string();
     // (a change to a scene: what it held kept, to undo)
-    if key == "sceneItems" || key == "sceneTallItems" {
+    if key == "sceneItems" || key == "sceneTallItems" || key == obslayout::KEY {
         let before = bot_current(shared).get(&key).and_then(|x| x.as_str()).unwrap_or("[]").to_string();
         scene::remember(&key, &before, v);
     }
@@ -10400,6 +10600,8 @@ fn bot_set(shared: &Shared, key: &str, v: &str) {
         if let Some(ui) = shared.borrow().ui.upgrade() { ui.global::<PageSize>().set_top(ui.global::<PageSize>().get_top() + 1); }
         return;
     }
+    // (an OBS layout's page: which layout, its name, what it's linked to, and whether the picked source shows)
+    if key.starts_with("obsLay_") { return obs_layout_set(shared, &key, v); }
     // (the Scene Creator: a thing picked from its list, as a click on it is; a widget added from the widgets' list)
     if key == "scenePick" { bot_set(shared, &scene::k("sceneSel"), v); bot_paint(shared); return; }
     if key == "sceneAdd" { bot_act(shared, &format!("scene:addw:{v}")); return; }
@@ -10821,6 +11023,33 @@ fn bot_act(shared: &Shared, act: &str) {
         if what != "set" { bot_paint(shared); }
         return;
     }
+    // (the Desk Pet's desk and its mousepad: a picture of yours, copied into the widgets' own folder)
+    // (a row of ticks: one clicked, or all of them ticked again)
+    if let Some((key, id)) = act.strip_prefix("tick:").and_then(|a| a.split_once(':')) {
+        match botpage::tick(&bot_current(shared), key, id) {
+            Some(v) => { bot_set(shared, key, &v); bot_paint(shared); }
+            None => say("Keep at least one ticked."),
+        }
+        return;
+    }
+    if let Some(key) = act.strip_prefix("tickall:") { bot_set(shared, key, ""); bot_paint(shared); return; }
+    if let Some(which) = act.strip_prefix("pet:turn:") {
+        let key = if which == "desk" { "catTableTurn" } else { "catPadTurn" };
+        let now = bot_current(shared).get(key).and_then(|v| v.as_str().and_then(|s| s.parse::<u32>().ok()).or_else(|| v.as_u64().map(|n| n as u32))).unwrap_or(0);
+        bot_set(shared, key, &((now + 90) % 360).to_string());
+        bot_paint(shared);
+        return;
+    }
+    if act == "pet:pad" || act == "pet:desk" {
+        let desk = act == "pet:desk";
+        let Some(p) = ask_path(rfd::FileDialog::new().set_title(if desk { "A picture for the desk" } else { "A picture for the mousepad" }).add_filter("Pictures", &["png", "jpg", "jpeg", "gif", "webp"]), Ask::Open, { let (s, a) = (shared.clone(), act.to_string()); move || bot_act(&s, &a) }) else { return };
+        match omnipulse_core::widget::overlay_media(&p.to_string_lossy(), false) {
+            Ok(url) => bot_set(shared, if desk { "catTablePic" } else { "catPadPic" }, &url),
+            Err(e) => { say(&e); return; }
+        }
+        bot_paint(shared);
+        return;
+    }
     // (Alerts: their settings are the Stream Widget's Alerts page, the same as without the Suite)
     if act == "sheet:alerts" { return panel_open(shared, "alerts"); }
     // (a dock's or the Multichat Overlay's gear: its own page)
@@ -10869,7 +11098,10 @@ fn bot_act(shared: &Shared, act: &str) {
     // "scene:nudge:dx,dy", and for the picked one: fill, inside, real, centre, front, up, down, back, del, none)
     if let Some(rest) = act.strip_prefix("scene:") {
         // (the wide scene or the tall one, from the toolbar)
-        if let Some(v) = rest.strip_prefix("tall:") { bot_set(shared, "sceneTall", v); return; }
+        if let Some(v) = rest.strip_prefix("tall:") { obslayout::set_view(false); bot_set(shared, "sceneTall", v); bot_paint(shared); return; }
+        // (or your OBS scene's layouts)
+        if rest == "obs" { obslayout::set_view(true); obslayout::pick_item(-1); bot_paint(shared); bot_poll(shared); return; }
+        if obslayout::view() { return obs_layout_act(shared, rest); }
         let cur = bot_current(shared);
         let mut items = scene::items(cur.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]"));
         let sel = cur.get(&scene::k("sceneSel")).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok()))).unwrap_or(-1.0) as i64;
@@ -11546,7 +11778,12 @@ fn panel_open(shared: &Shared, name: &str) {
             "alertlist" => path.push((panels::title("alerts"), "panel:alerts".into())),
             "replies" => path.push((panels::title("requests"), "panel:requests".into())),
             n if n.starts_with("social:") => path.push((panels::title("socials"), "panel:socials".into())),
-            n if n.starts_with("alert:") => path.push((panels::title("alerts"), "panel:alerts".into())),
+            // (a variant: its alert above it)
+            n if n.starts_with("alert:") => {
+                path.push((panels::title("alerts"), "panel:alerts".into()));
+                let p = &shared.borrow().web.prefs;
+                if let Some(of) = alerts::variant_of(p, &n[6..]) { path.push((alerts::name(p, &of), format!("panel:alert:{of}"))); }
+            }
             _ => {}
         }
         // (an output's page: its widget's page above it)
@@ -11574,10 +11811,10 @@ fn chat_preview(ui: &AppWindow, vals: &serde_json::Map<String, serde_json::Value
     });
     let c = |h: &str| look::Rgb::parse(h).map(|x| x.slint()).unwrap_or(slint::Color::from_rgb_u8(255, 255, 255));
     let all = [
-        ("PixelPanda", "that transition was so clean", false, "#ff7a59", "SUB"), ("kickfan_92", "hello from Kick!", true, "#53fc18", ""),
-        ("ModMaya", "remember to hydrate chat", false, "#3ccd6c", "MOD"), ("lofi_larry", "what's this song?", false, "#7aa2ff", ""),
-        ("Zed", "GG that was close", true, "#ffd24a", "VIP"), ("Nova", "first time here, love the vibes", false, "#e05ce0", ""),
-        ("RaidLeader", "we came from the raid!", false, "#ff4f8b", "SUB"), ("quietcat", "lurking but enjoying it", true, "#5ad1ff", ""),
+        ("ZiplineZoe", "the zipline is right there", false, "#ff7a59", "SUB"), ("FishingLvl99", "99 fishing, no regrets", true, "#53fc18", ""),
+        ("IronBannerDad", "one more match, then dinner", false, "#3ccd6c", "MOD"), ("LostInALostSector", "which way is out", false, "#7aa2ff", ""),
+        ("CowKiller2007", "cowhide prices are wild", true, "#ffd24a", "VIP"), ("TankDiffTim", "tank diff", false, "#e05ce0", ""),
+        ("SixDpsNoHealer", "we have six dps", false, "#ff4f8b", "SUB"), ("VexMilkEnjoyer", "radiolaria is not milk", true, "#5ad1ff", ""),
     ];
     let list: Vec<ChatSample> = all.iter().filter(|m| from == "all" || (from == "kick") == m.2)
         .map(|m| ChatSample { name: m.0.into(), text: m.1.into(), kick: m.2, colour: c(m.3), badge: m.4.into() }).collect();
@@ -11608,6 +11845,7 @@ fn social_preview(ui: &AppWindow, prefs: &serde_json::Value, vals: &serde_json::
             c2: colour(x["col2"].as_str().unwrap_or("")),
             d: socials::icon_path(x["platform"].as_str().unwrap_or("")).into(),
             letter: name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+            ..Default::default()
         }
     }).collect();
     ui.set_pf_social_items(ModelRc::from(Rc::new(VecModel::from(items))));
@@ -11620,7 +11858,62 @@ fn social_preview(ui: &AppWindow, prefs: &serde_json::Value, vals: &serde_json::
         secs: w["secs"].as_u64().unwrap_or(8) as i32,
         motion: w["motion"].as_str().unwrap_or("rise").into(),
         sample,
+        ..Default::default()
     });
+}
+
+/// The Sponsor Plug's preview: your sponsors as they'd show, with everything on its page as it's set now
+fn sponsor_preview(shared: &Shared, ui: &AppWindow, cur: &serde_json::Map<String, serde_json::Value>) {
+    let or = |k: &str, d: &str| cur.get(k).map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).filter(|v| !v.is_empty()).unwrap_or(d.into());
+    let on = |k: &str| or(k, "") == "true";
+    let look = lookall::of(cur).filter(|l| l.takes("sponsors"));
+    let (a, b) = botpage::suite_colours(cur).unwrap_or_else(|| theme_accents(&shared.borrow().web.prefs));
+    let colour = |s: &str| look::Rgb::parse(s).map(|c| c.slint()).unwrap_or(slint::Color::from_rgb_u8(0x8e, 0x9b, 0xff));
+    // (each with its logo, the logos in the same order)
+    let logos = botpage::list_items(&or("sponsorLogos", ""));
+    let mut list: Vec<(String, String)> = botpage::list_items(&or("sponsorList", "")).into_iter().enumerate().filter(|x| !x.1.is_empty()).take(16).map(|(i, p)| (p, logos.get(i).cloned().unwrap_or_default())).collect();
+    let sample = list.is_empty();
+    if sample { list = vec![("Vex Milk: Code YOU for 10% off".into(), String::new()), ("Cowhide Exchange: Buy low, sell high".into(), String::new())]; }
+    let tag = cur.get("sponsorTag").and_then(|v| v.as_str()).unwrap_or("Sponsored by").to_uppercase();
+    let items: Vec<SocialItem> = list.into_iter().map(|(p, logo)| {
+        let (name, line) = p.split_once(':').map(|(n, l)| (n.trim().to_string(), l.trim().to_string())).unwrap_or((p.clone(), String::new()));
+        let img = sponsor_logo(shared, &logo);
+        SocialItem {
+            letter: name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default().into(),
+            handle: name.into(), name: line.into(), c1: colour(&a), c2: colour(&b), tag: tag.as_str().into(),
+            has_img: img.is_some(), img: img.unwrap_or_default(), ..Default::default()
+        }
+    }).collect();
+    // (about how wide they'd all be side by side, for the preview to draw them small enough to fit)
+    let wide: f32 = items.iter().map(|x| 95.0 + (x.handle.chars().count() as f32 * 9.6).max(x.name.chars().count() as f32 * 7.0).max(x.tag.chars().count() as f32 * 8.4)).sum();
+    let font = look.as_ref().filter(|l| !l.font.is_empty()).map(|l| { let rt = shared.borrow().rt.clone(); webfonts::family(&rt, &l.font, fonts_ready) }).unwrap_or_default();
+    let g = ui.global::<SponsorLook>();
+    g.set_items(ModelRc::from(Rc::new(VecModel::from(items))));
+    g.set_look(SocialLook {
+        style: look.as_ref().map(|l| lookall::theme_for("sponsors", &l.theme).to_string()).unwrap_or_else(|| or("sponsorStyle", "card")).into(),
+        coloured: on("sponsorColoured"), align: or("sponsorAlign", "left").into(), rounded: true, all: on("sponsorAll"),
+        secs: or("sponsorSecs", "10").parse().unwrap_or(10), motion: or("sponsorMotion", "rise").into(), sample,
+        sponsor: true, wide, bg: look.as_ref().map_or(0, |l| l.bg as i32), font: font.into(),
+    });
+}
+
+/// A sponsor's logo for the preview: one of yours, or a web one, fetched once (not while its address is being typed)
+fn sponsor_logo(shared: &Shared, url: &str) -> Option<slint::Image> {
+    if url.starts_with("/overlay/") { return overlay_pic(url); }
+    if !url.starts_with("https://") && !url.starts_with("http://") { return None; }
+    thread_local! { static LOGOS: RefCell<HashMap<String, Option<slint::Image>>> = RefCell::new(HashMap::new()); }
+    if let Some(i) = LOGOS.with(|l| l.borrow().get(url).cloned()) { return i; }
+    if BOT_TYPING.with(|t| t.get()) { return None; }
+    LOGOS.with(|l| l.borrow_mut().insert(url.to_string(), None));
+    let (rt, weak, url) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone(), url.to_string()) };
+    rt.spawn(async move {
+        let Some(px) = player::fetch_art(url.clone(), 96).await else { return };
+        let _ = weak.upgrade_in_event_loop(move |_| {
+            LOGOS.with(|l| l.borrow_mut().insert(url, Some(slint::Image::from_rgba8(px))));
+            fonts_ready();
+        });
+    });
+    None
 }
 
 fn lyrics_look(v: &serde_json::Map<String, serde_json::Value>) -> LyricsLook {
@@ -11822,6 +12115,15 @@ fn panel_paint(shared: &Shared, name: &str, vals: &serde_json::Map<String, serde
                 text: vals.get("widgetText").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32,
                 c1: col("widgetCol1", t.get_accent()), c2: col("widgetCol2", t.get_accent_2()),
                 spin: on("wSpin", true), requester: on("wRequester", true),
+                // (its font, or the one for all your widgets, as it is on stream)
+                font: {
+                    let a = shared.borrow();
+                    let (name, web) = match lookall::from_prefs(&a.web.prefs).filter(|l| l.takes("np")) {
+                        Some(l) => (l.font.clone(), !l.font.is_empty()),
+                        None => panels::widget_font(&serde_json::Value::Object(vals.clone())),
+                    };
+                    if web { webfonts::family(&a.rt, &name, fonts_ready) } else { name }.into()
+                },
                 // (how see-through its panel is: -1 as the theme has it)
                 bg: vals.get("widgetBg").and_then(|v| v.as_str()).and_then(|v| v.parse::<f32>().ok()).map_or(-1.0, |v| (v / 100.0).clamp(0.0, 1.0)),
             });
@@ -11866,7 +12168,7 @@ fn alert_tile(prefs: &serde_json::Value, accents: &(String, String), t: alerts::
     AlertTile {
         key: t.key.into(), name: t.name.into(), head: t.head.into(), line: t.line.into(), on: t.on,
         c1: col(&t.c1, "alertCol1", &accents.0), c2: col(&t.c2, "alertCol2", &accents.1), icon: t.icon.into(),
-        has_pic: pic.is_some(), video: t.pic && pic.is_none(), pic: pic.unwrap_or_default(), sound: t.sound, own: t.own,
+        has_pic: pic.is_some(), video: t.pic && pic.is_none(), pic: pic.unwrap_or_default(), sound: t.sound, own: t.own, of: t.of.into(),
         head_raw: Default::default(), line_raw: Default::default(),
     }
 }
@@ -11902,7 +12204,12 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             let typed = v.starts_with('\u{5}');
             let Ok(x) = v.trim_start_matches(['\u{4}', '\u{5}']).trim().parse::<f64>() else { return };
             let x = ((x.clamp(min, max) - min) / step).round() * step + min;
-            vals.insert(key, serde_json::json!((x * 1000.0).round() / 1000.0));
+            vals.insert(key.clone(), serde_json::json!((x * 1000.0).round() / 1000.0));
+            // (an alert's sound made louder or quieter: its waveform follows as it slides)
+            if let Some(a) = name.strip_prefix("alert:").filter(|_| key == "adj") { alert_wave_sync(shared, a, &vals); }
+            // (a duration: whether a sound outlasts it is said as it slides)
+            if key == "e.secs" { if let Some(a) = name.strip_prefix("alert:") { let t = alerts::longer_here(&shared.borrow().web.prefs, a, &vals); panel_note(shared, &key, &t); } }
+            if key == "alertSecs" { let t = alerts::duration_note(&shared.borrow().web.prefs, x); panel_note(shared, &key, &t); }
             // (slid: not drawn again under the pointer; typed in: drawn again, the slider where it is)
             typed
         }
@@ -11948,8 +12255,8 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             if v == "play" {
                 let kind = f["kind"].as_str().unwrap_or("").to_string();
                 let mut e = serde_json::json!({});
-                for k in ["tstart", "tend"] { if let Some(x) = vals.get(&format!("e.{k}")) { e[k] = x.clone(); } }
-                alert_play(shared, &kind, e);
+                for k in ["tstart", "tend", "music"] { if let Some(x) = vals.get(&format!("e.{k}")) { e[k] = x.clone(); } }
+                alert_play(shared, &kind, e, alerts::gain_of(&vals), true);
                 return;
             }
             let Some((a, b)) = v.strip_prefix("trim:").and_then(|r| r.split_once(':')) else { return };
@@ -11959,6 +12266,7 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             if ms <= 0.0 || (1.0 - a - b) * ms < 100.0 { return pf_paint(shared); }
             vals.insert("e.tstart".into(), serde_json::json!((a * ms).round()));
             vals.insert("e.tend".into(), serde_json::json!((b * ms).round()));
+            alert_relevel(f["kind"].as_str().unwrap_or(""), &mut vals);
             true
         }
         // (the alerts as tiles, and an alert's canvas: "act:<what>" pressed, "on:<alert>=true" switched,
@@ -12016,7 +12324,12 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
             true
         }
         _ => {
-            if let Some(x) = panels::typed(&key, v) { vals.insert(key, x); }
+            if let Some(x) = panels::typed(&key, v) { vals.insert(key.clone(), x); }
+            // (an alert's trims, typed: its level and waveform follow)
+            if let Some(a) = name.strip_prefix("alert:").filter(|_| matches!(key.as_str(), "e.tstart" | "e.tend")) {
+                alert_relevel(a, &mut vals);
+                alert_wave_sync(shared, a, &vals);
+            }
             // (an alert's own words, typed below it: the alert at the top follows, the box keeping its focus)
             if let (Some(a), Some(ui)) = (name.strip_prefix("alert:"), shared.borrow().ui.upgrade()) { alert_edit_look(shared, &ui, a, &vals); }
             false
@@ -12035,6 +12348,15 @@ fn panel_set(shared: &Shared, name: &str, mut vals: serde_json::Map<String, serd
     }
     PF_EDIT.with(|e| *e.borrow_mut() = Some((format!("panel:{name}"), vals.clone())));
     if redraw { panel_paint(shared, name, &vals); }
+}
+
+/// An alert's page kept as it is now, before going from it to one of its variants
+fn alert_page_keep(shared: &Shared) {
+    let Some((id, vals)) = PF_EDIT.with(|e| e.borrow().clone()) else { return };
+    let Some(k) = id.strip_prefix("panel:alert:") else { return };
+    let changes = alerts::edit_save(&shared.borrow().web.prefs, k, &vals);
+    for (k, v) in changes { pref_put(shared, k, v); }
+    push_out(shared, true);
 }
 
 /// The alerts' list, as it is (its switches), kept before going elsewhere from it
@@ -12337,6 +12659,7 @@ fn panel_press(shared: &Shared, key: &str) {
         }
         k if k.starts_with("alEdit:") => {
             alerts_list_keep(shared);
+            alert_page_keep(shared);
             panel_open(shared, &format!("alert:{}", &k[7..]));
             return;
         }
@@ -12344,7 +12667,8 @@ fn panel_press(shared: &Shared, key: &str) {
             alerts_list_keep(shared);
             if !integrations::set(&shared.borrow().web.prefs, "widget") { "Switch on the widget first.".to_string() } else {
                 push_out(shared, true);
-                match omnipulse_core::widget::alert_push(&alerts::test_alert(&k[7..])) { Ok(_) => "Sent a test alert to the widget.".to_string(), Err(e) => e }
+                ALERT_TESTED.with(|t| *t.borrow_mut() = Some((k[7..].to_string(), std::time::Instant::now())));
+                match omnipulse_core::widget::alert_push(&alerts::test_alert(&shared.borrow().web.prefs, &k[7..])) { Ok(_) => "Sent a test alert to the widget.".to_string(), Err(e) => e }
             }
         }
         k if k.starts_with("alUp:") || k.starts_with("alDown:") => {
@@ -12352,6 +12676,17 @@ fn panel_press(shared: &Shared, key: &str) {
             let order = alerts::moved(&shared.borrow().web.prefs, kind, by);
             pref_put(shared, "alertOrder", order);
             push_out(shared, true);
+            return;
+        }
+        // (another alert for the same event: a copy of this one, as its page has it now)
+        k if k.starts_with("alVariant:") => {
+            alert_page_keep(shared);
+            let from = k[10..].to_string();
+            let (id, changes) = alerts::variant_added(&shared.borrow().web.prefs, &from);
+            omnipulse_core::widget::alert_media_copy(&from, &id);
+            for (key, v) in changes { pref_put(shared, key, v); }
+            push_out(shared, true);
+            panel_open(shared, &format!("alert:{id}"));
             return;
         }
         "alNew" => {
@@ -12365,6 +12700,8 @@ fn panel_press(shared: &Shared, key: &str) {
             let (kind, image) = if let Some(x) = k.strip_prefix("alPic:") { (x.to_string(), true) } else { (k[6..].to_string(), false) };
             let (title, exts): (&str, &[&str]) = if image { ("Choose a picture, GIF or video for this alert", &["gif", "png", "webp", "jpg", "jpeg", "webm", "mp4"]) } else { ("Choose a sound for this alert", &["mp3", "wav", "ogg", "m4a", "aac", "flac"]) };
             let Some(path) = ask_path(rfd::FileDialog::new().set_title(title).add_filter(if image { "Pictures" } else { "Sounds" }, exts), Ask::Open, { let (s, k) = (shared.clone(), key.to_string()); move || panel_press(&s, &k) }) else { return };
+            // (a sound: measured, and the page drawn again with its waveform)
+            let note = if !image { alert_sound_take(shared, &kind, &path) } else {
             match omnipulse_core::widget::alert_media_set(&kind, if image { "image" } else { "sound" }, &path.display().to_string()) {
                 Ok(file) => {
                     let key = if image { "alertImages" } else { "alertSounds" };
@@ -12378,25 +12715,16 @@ fn panel_press(shared: &Shared, key: &str) {
                         pref_put(shared, "alertEdit", serde_json::Value::Object(edits));
                         for (key, v) in [("crop.fit", serde_json::json!("contain")), ("crop.z", serde_json::json!(1.0)), ("crop.x", serde_json::json!(50.0)), ("crop.y", serde_json::json!(50.0))] { panel_put(shared, key, v); }
                     }
-                    // (a new sound measured, so it plays about as loud as the others)
-                    let note = if image { format!("{file} shows with this alert.") } else {
-                        match omnipulse_core::loudness::alert_levels(&kind) {
-                            Ok(m) => {
-                                let mut lv = shared.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
-                                let mut m = m;
-                                m["adj"] = serde_json::json!(0);
-                                lv.insert(kind.clone(), m);
-                                pref_put(shared, "alertLevels", serde_json::Value::Object(lv));
-                                format!("{file} plays with this alert.")
-                            }
-                            Err(e) => format!("{file} plays with this alert, but couldn't be measured: {e}"),
-                        }
-                    };
+                    let note = format!("{file} shows with this alert.");
                     push_out(shared, true);
                     note
                 }
                 Err(e) => e,
             }
+            };
+            // (chosen in a window of its own: nothing else draws the page again after it)
+            pf_paint(shared);
+            note
         }
         // a collage picture (cladd:<n>:<kind>, clrm:<n>:<kind>), kept as <kind>-<n+1> as the web app keeps it
         k if k.starts_with("cladd:") || k.starts_with("clrm:") => {
@@ -12423,6 +12751,7 @@ fn panel_press(shared: &Shared, key: &str) {
             if list.iter().any(|x| !x.is_null()) { all.insert(kind.to_string(), serde_json::json!(list)); } else { all.remove(kind); }
             pref_put(shared, "alertCollage", serde_json::Value::Object(all));
             push_out(shared, true);
+            pf_paint(shared);
             note
         }
         k if k.starts_with("alPicClear:") || k.starts_with("alSndClear:") => {
@@ -12435,16 +12764,23 @@ fn panel_press(shared: &Shared, key: &str) {
                 pref_put(shared, key, serde_json::Value::Object(all));
             }
             push_out(shared, true);
+            pf_paint(shared);
             if image { "The icon is showing again.".to_string() } else { "The sound is removed.".to_string() }
         }
         k if k.starts_with("alDelete:") => {
             let kind = k[9..].to_string();
-            let changes = alerts::deleted(&shared.borrow().web.prefs, &kind);
-            for (key, v) in changes { pref_put(shared, key, v); }
-            for slot in ["sound", "image"] { omnipulse_core::widget::alert_media_clear(&kind, slot); }
-            for n in 1..=6 { omnipulse_core::widget::alert_media_clear(&format!("{kind}-{n}"), "collage"); }
+            let back = alerts::variant_of(&shared.borrow().web.prefs, &kind).map_or("alerts".to_string(), |of| format!("alert:{of}"));
+            // (with its variants)
+            let mut gone = alerts::variants(&shared.borrow().web.prefs, &kind);
+            gone.push(kind);
+            for kind in gone {
+                let changes = alerts::deleted(&shared.borrow().web.prefs, &kind);
+                for (key, v) in changes { pref_put(shared, key, v); }
+                for slot in ["sound", "image"] { omnipulse_core::widget::alert_media_clear(&kind, slot); }
+                for n in 1..=6 { omnipulse_core::widget::alert_media_clear(&format!("{kind}-{n}"), "collage"); }
+            }
             push_out(shared, true);
-            panel_open(shared, "alerts");
+            panel_open(shared, &back);
             return;
         }
         k if k.starts_with("alReset:") => {
@@ -12541,17 +12877,9 @@ fn panel_press(shared: &Shared, key: &str) {
         // an alert's sound measured again (its own adjustment kept)
         k if k.starts_with("alMeasure:") => {
             let kind = k["alMeasure:".len()..].to_string();
-            match omnipulse_core::loudness::alert_levels(&kind) {
-                Ok(mut m) => {
-                    let mut lv = shared.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
-                    m["adj"] = lv.get(&kind).map(|x| x["adj"].clone()).filter(|a| !a.is_null()).unwrap_or(serde_json::json!(0));
-                    lv.insert(kind, m);
-                    pref_put(shared, "alertLevels", serde_json::Value::Object(lv));
-                    push_out(shared, true);
-                    "Measured again.".to_string()
-                }
-                Err(e) => format!("Couldn't measure it: {e}"),
-            }
+            let note = match alert_measured(shared, &kind, true) { Ok(()) => "Measured.".to_string(), Err(e) => format!("Couldn't measure it: {e}") };
+            pf_paint(shared);
+            note
         }
         // What Counts as Safe: one added, at once (its switches kept as they are now)
         "safeAdd" => {
@@ -12641,9 +12969,7 @@ fn widget_preview(shared: &Shared) {
     // (an alert's page: that one shown over and over; the alerts' pages: the first of them)
     let kind = name.strip_prefix("alert:").map(String::from).or_else(|| matches!(name, "alerts" | "alertlist").then(|| alerts::order(&prefs).into_iter().next()).flatten());
     if let (Some(o), Some(k)) = (state.as_object_mut(), kind) {
-        let test = alerts::KINDS.iter().find(|x| x.0 == k).and_then(|x| serde_json::from_str::<serde_json::Value>(x.2).ok()).unwrap_or_else(|| serde_json::json!({ "user": "Someone" }));
-        let mut al = test.as_object().cloned().unwrap_or_default();
-        al.insert("type".into(), serde_json::json!(k));
+        let al = alerts::test_alert(&prefs, &k);
         o.insert("preview_alert".into(), serde_json::Value::Object(al));
     }
     omnipulse_core::widget::preview_set(Some(state));
@@ -13153,6 +13479,28 @@ thread_local! {
 
 /// The creators drawn from pictures (the Webcam Overlay, the HUD frames); the visualiser moves too much for that,
 /// so its real page is still laid over its spot
+/// The Desk Pet, every so often: told its settings, and listening only while its page is open somewhere
+fn cat_tick(shared: &Shared) {
+    let (opts, keys) = {
+        let a = shared.borrow();
+        let empty = serde_json::Map::new();
+        let set = a.web.prefs["pluginSettings"][botpage::BOT].as_object().unwrap_or(&empty);
+        let mut o = botpage::cat_config(set, theme_accents(&a.web.prefs));
+        o["off"] = serde_json::json!(set.get("widgetsOff").and_then(|v| v.as_str()).unwrap_or("").split('|').any(|x| x == "cat"));
+        let keys = o["keys"] == true;
+        (o, keys)
+    };
+    cat::tick(opts, keys && other_full_screen());
+}
+
+/// The Desk Pet told what's playing and where it is, to dance to (only while its page is open somewhere)
+fn cat_song(shared: &Shared) {
+    if !omnipulse_core::widget::cat_wanted() { return; }
+    let a = shared.borrow();
+    let key = a.queue.current().map(|t| t.key.clone()).unwrap_or_default();
+    cat::song(&key, !key.is_empty() && a.loaded && !a.engine.is_paused(), a.engine.position_ms(), || rhythm_full(&key).or_else(|| omnipulse_core::rhythm::known(&key)).and_then(|m| cat::Beats::of(&m)));
+}
+
 fn creator_pictured(which: &str) -> bool { which != "vis" }
 
 /// The Webcam Overlay's and the HUD frames' live previews (from the window's 40 ms timer): the real page
@@ -13166,10 +13514,11 @@ fn bot_live(shared: &Shared) {
     thread_local! { static BPULSE: std::cell::Cell<(i32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) }; }
     let pulse = g.get_pulse();
     let alive = BPULSE.with(|p| { let (last, at) = p.get(); if pulse != last { p.set((pulse, Some(std::time::Instant::now()))); true } else { at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(2500) && web_paged().is_none_or(|c| t >= c)) } });
-    let want = if alive && ui.get_pf_open() && matches!(sheet.as_str(), "cam" | "hud" | "vis" | "scene") && g.get_which() == sheet.as_str() { Some(sheet) } else { None };
+    let want = if alive && ui.get_pf_open() && matches!(sheet.as_str(), "cam" | "hud" | "vis" | "scene" | "cat") && g.get_which() == sheet.as_str() { Some(sheet) } else { None };
     let Some(which) = want else {
         if BLIVE.with(|b| b.borrow_mut().take().is_some()) {
             omnipulse_core::widget::creators_preview_set(None);
+            cat::preview(None);
             BLIVE_SHOT.with(|s| s.set((None, None)));
             BLIVE_FILM.with(|f| f.borrow_mut().take());
             g.set_live(false);
@@ -13217,7 +13566,7 @@ fn bot_live(shared: &Shared) {
     let tick = BLIVE_TICK.with(|t| { t.set(t.get().wrapping_add(1)); t.get() });
     if tick % 2 == 0 {
         let cur = bot_current(shared);
-        let vals: serde_json::Map<String, serde_json::Value> = cur.into_iter().filter(|(k, _)| k.starts_with("cam") || k.starts_with("hud") || k.starts_with("scene") || k.starts_with("suite") || k == "themeFonts" || k == "login").collect();
+        let vals: serde_json::Map<String, serde_json::Value> = cur.into_iter().filter(|(k, _)| k.starts_with("cam") || k.starts_with("cat") || k.starts_with("hud") || k.starts_with("scene") || k.starts_with("suite") || k == "themeFonts" || k == "login").collect();
         let sig = serde_json::Value::Object(vals.clone()).to_string();
         let changed = BLIVE.with(|b| b.borrow().as_ref().is_none_or(|x| x.3 != sig));
         if changed {
@@ -13226,6 +13575,8 @@ fn bot_live(shared: &Shared) {
             // (the scene's is made here too: it's only what's in it and where)
             if which == "scene" {
                 omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [scene::config(&scene::items(vals.get(&scene::k("sceneItems")).and_then(|v| v.as_str()).unwrap_or("[]")))] })));
+            } else if which == "cat" {
+                cat::preview(Some(botpage::cat_config(&vals, theme_accents(&shared.borrow().web.prefs))));
             } else if which == "cam" {
                 omnipulse_core::widget::creators_preview_set(Some(serde_json::json!({ "list": [botpage::cam_config(&vals, botpage::suite_colours(&vals).or_else(|| Some(theme_accents(&shared.borrow().web.prefs))))] })));
             } else if let Some(p) = plugrun::get(BOT) {
@@ -13235,14 +13586,14 @@ fn bot_live(shared: &Shared) {
         }
     }
     if BLIVE.with(|b| b.borrow().is_none()) {
-        if !show || (!matches!(which.as_str(), "cam" | "scene") && plugrun::get(BOT).is_none()) { return; }
+        if !show || (!matches!(which.as_str(), "cam" | "scene" | "cat") && plugrun::get(BOT).is_none()) { return; }
         let prefs = shared.borrow().web.prefs.clone();
         let port = prefs["widgetPort"].as_u64().unwrap_or(7878);
         let mut on = prefs.clone();
         if let Some(o) = on.as_object_mut() { o.insert("widget".into(), serde_json::json!(true)); }
         if integrations::widget_start(&prefs).is_none() { let _ = integrations::widget_start(&on); }
         if let Ok(d) = omnipulse_core::data_dir() { unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", d.join("webview")); } }
-        let url = format!("http://127.0.0.1:{port}{}", if which == "scene" { if scene::tall() { "/scene?live=1&tall=1" } else { "/scene?live=1" } } else if which == "hud" { "/hud?live=1" } else if which == "vis" { "/vis" } else { "/cam/main?preview=1&live=1" });
+        let url = format!("http://127.0.0.1:{port}{}", if which == "scene" { if scene::tall() { "/scene?live=1&tall=1" } else { "/scene?live=1" } } else if which == "hud" { "/hud?live=1" } else if which == "vis" { "/vis?live=1" } else if which == "cat" { "/pet?live=1" } else { "/cam/main?preview=1&live=1" });
         use slint::winit_030::WinitWindowAccessor;
         let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let l2 = loaded.clone();
@@ -15743,12 +16094,7 @@ fn sl_import_apply(shared: &Shared, list: Vec<slimport::One>, files: Vec<(&'stat
         if *image { pics += 1; } else {
             sounds += 1;
             // (measured, so it plays about as loud as the others)
-            if let Ok(mut m) = omnipulse_core::loudness::alert_levels(kind) {
-                let mut lv = shared.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
-                m["adj"] = serde_json::json!(0);
-                lv.insert(kind.to_string(), m);
-                pref_put(shared, "alertLevels", serde_json::Value::Object(lv));
-            }
+            let _ = alert_measured(shared, kind, false);
         }
         let _ = std::fs::remove_file(path);
     }
@@ -15761,6 +16107,7 @@ fn sl_import_apply(shared: &Shared, list: Vec<slimport::One>, files: Vec<(&'stat
         if let Some(s) = o.secs { e.insert("secs".into(), serde_json::json!(s)); }
         if let Some((a, b)) = &o.colours { e.insert("color".into(), serde_json::json!(a)); e.insert("color2".into(), serde_json::json!(b)); }
         if files.iter().any(|f| f.0 == o.kind && f.1) { e.remove("crop"); }
+        if files.iter().any(|f| f.0 == o.kind && !f.1) { e.remove("tstart"); e.remove("tend"); }
         edits.insert(o.kind.into(), serde_json::Value::Object(e));
         offs.retain(|x| x != o.kind);
         if !o.on { offs.push(serde_json::json!(o.kind)); }
@@ -17851,8 +18198,8 @@ fn safe_skip(shared: &Shared) -> bool {
 }
 
 // ---------- musical alerts (as js/alertmedia.js): the widget says it's showing one ----------
-// The music pauses, the alert's sound plays here (after its delay, at its measured level and the
-// alerts' volume), and the music fades back in once it's done.
+// The music fades out, the alert's sound plays here (after its delay, at its measured level and the
+// alerts' volume), and the music fades back in as it ends.
 /// MyInstants in an alert's editor: "alMiFind:<alert>" searches for what's typed, "miHear:<n>" plays a found
 /// sound once, "miUse:<alert>:<n>" makes it the alert's sound (measured, as one added from a file is)
 fn myinstants_press(shared: &Shared, key: &str) {
@@ -17890,7 +18237,7 @@ fn myinstants_press(shared: &Shared, key: &str) {
         let _ = weak.upgrade_in_event_loop(move |ui| SHARED.with(|s| {
             let Some(sh) = s.borrow().clone() else { return };
             let path = match got { Ok(p) => p, Err(e) => { ui.set_status(format!("Couldn't get it: {e}.").into()); return; } };
-            if kind.is_empty() { ui.set_status(format!("Playing {name}.").into()); return sound_play_once(&sh, &path, 0, 0, 0.0); }
+            if kind.is_empty() { ui.set_status(format!("Playing {name}.").into()); return sound_play_once(&sh, &path, &name); }
             let note = alert_sound_take(&sh, &kind, &path);
             ui.set_status(note.into());
             // (its own sound now: the page drawn again, its waveform at the top)
@@ -17908,21 +18255,103 @@ fn alert_sound_take(shared: &Shared, kind: &str, path: &std::path::Path) -> Stri
             let mut all = shared.borrow().web.prefs["alertSounds"].as_object().cloned().unwrap_or_default();
             all.insert(kind.to_string(), serde_json::json!({ "name": file, "at": now_ms() }));
             pref_put(shared, "alertSounds", serde_json::Value::Object(all));
-            let note = match omnipulse_core::loudness::alert_levels(kind) {
-                Ok(mut m) => {
-                    let mut lv = shared.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
-                    m["adj"] = serde_json::json!(0);
-                    lv.insert(kind.to_string(), m);
-                    pref_put(shared, "alertLevels", serde_json::Value::Object(lv));
-                    format!("{file} plays with this alert.")
+            // (the last sound's trims were for that one)
+            let mut edits = shared.borrow().web.prefs["alertEdit"].as_object().cloned().unwrap_or_default();
+            if let Some(o) = edits.get_mut(kind).and_then(|x| x.as_object_mut()) { o.remove("tstart"); o.remove("tend"); }
+            pref_put(shared, "alertEdit", serde_json::Value::Object(edits));
+            let got = alert_measured(shared, kind, false);
+            // (its page, if it's the one open: as the new sound is, with nothing of the last one's left to save)
+            if PF_EDIT.with(|e| e.borrow().as_ref().is_some_and(|x| x.0 == format!("panel:alert:{kind}"))) {
+                let now = alerts::edit_values(&shared.borrow().web.prefs, kind);
+                for key in ["e.tstart", "e.tend", "adj", "lv.auto"] {
+                    let v = now.get(key).cloned().unwrap_or_default();
+                    PF_EDIT.with(|e| if let Some((_, m)) = e.borrow_mut().as_mut() { m.insert(key.into(), v.clone()); });
+                    PF_ORIG.with(|o| { o.borrow_mut().insert(key.into(), v); });
                 }
-                Err(e) => format!("{file} plays with this alert, but couldn't be measured: {e}"),
-            };
+            }
             push_out(shared, true);
-            note
+            match got {
+                Ok(()) => format!("{file} plays with this alert."),
+                Err(e) => format!("{file} plays with this alert, but couldn't be measured: {e}"),
+            }
         }
         Err(e) => e,
     }
+}
+
+/// An alert's sound measured, over what's kept of it, and its level kept (`keep`: with your own change to it)
+fn alert_measured(shared: &Shared, kind: &str, keep: bool) -> Result<(), String> {
+    let vals = alerts::edit_values(&shared.borrow().web.prefs, kind);
+    let (a, b) = if keep { alerts::trims_of(&vals) } else { (0, 0) };
+    let mut m = omnipulse_core::loudness::alert_levels(kind, a, b)?;
+    let mut lv = shared.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
+    m["adj"] = if keep { vals["adj"].clone() } else { serde_json::json!(0) };
+    let auto = m["auto"].clone();
+    lv.insert(kind.to_string(), m);
+    pref_put(shared, "alertLevels", serde_json::Value::Object(lv));
+    if keep { PF_EDIT.with(|e| if let Some((id, v)) = e.borrow_mut().as_mut() { if *id == format!("panel:alert:{kind}") { v.insert("lv.auto".into(), auto); } }); }
+    push_out(shared, true);
+    Ok(())
+}
+
+/// Its automatic level measured again as it's trimmed on its page now (kept when the page is saved)
+fn alert_relevel(kind: &str, vals: &mut serde_json::Map<String, serde_json::Value>) {
+    let (a, b) = alerts::trims_of(vals);
+    if let Ok(m) = omnipulse_core::loudness::alert_levels(kind, a, b) { vals.insert("lv.auto".into(), m["auto"].clone()); }
+}
+
+/// One setting's note changed on its own (the page not drawn again: what's being slid keeps going)
+fn panel_note(shared: &Shared, key: &str, note: &str) {
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let model = ui.get_pf_fields();
+    for i in 0..model.row_count() {
+        let Some(mut row) = model.row_data(i).filter(|r| r.key == key) else { continue };
+        if row.note != note { row.note = note.into(); model.set_row_data(i, row); }
+    }
+}
+
+/// The waveform on an alert's page brought up to date on its own (the page not drawn again: what's being slid or
+/// typed keeps going)
+fn alert_wave_sync(shared: &Shared, kind: &str, vals: &serde_json::Map<String, serde_json::Value>) {
+    let Some(w) = alerts::wave_field(&shared.borrow().web.prefs, kind, vals) else { return };
+    let Some(at) = PANEL_FIELDS.with(|p| p.borrow().iter().position(|f| f["type"] == "wave")) else { return };
+    let Some(ui) = shared.borrow().ui.upgrade() else { return };
+    let model = ui.get_pf_fields();
+    if let Some(mut row) = model.row_data(at) {
+        row.note = w["note"].as_str().unwrap_or("").into();
+        row.options = ModelRc::from(Rc::new(VecModel::from(w["labels"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(slint::SharedString::from)).collect::<Vec<_>>())));
+        model.set_row_data(at, row);
+    }
+    PANEL_FIELDS.with(|p| if let Some(f) = p.borrow_mut().get_mut(at) { *f = w; });
+}
+
+/// Alerts' sounds never measured, or measured an older way: done now, in the background, a moment after starting
+/// (your own changes to their volume stay)
+fn alert_levels_refresh(shared: &Shared) {
+    let todo: Vec<(String, serde_json::Value, u64, u64)> = {
+        let a = shared.borrow();
+        let p = &a.web.prefs;
+        p["alertSounds"].as_object().into_iter().flatten()
+            .filter(|(k, _)| p["alertLevels"][k.as_str()]["v"].as_u64() != Some(omnipulse_core::loudness::LEVELS_V))
+            .map(|(k, v)| { let (x, y) = alerts::trims_of(&alerts::edit_values(p, k)); (k.clone(), v["at"].clone(), x, y) }).collect()
+    };
+    if todo.is_empty() { return; }
+    let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
+    rt.spawn_blocking(move || {
+        let got: Vec<_> = todo.into_iter().filter_map(|(k, at, x, y)| omnipulse_core::loudness::alert_levels(&k, x, y).ok().map(|m| (k, at, m))).collect();
+        let _ = weak.upgrade_in_event_loop(move |_| SHARED.with(|s| {
+            let Some(sh) = s.borrow().clone() else { return };
+            let mut lv = sh.borrow().web.prefs["alertLevels"].as_object().cloned().unwrap_or_default();
+            for (k, at, mut m) in got {
+                // (another sound chosen since: that one's measured already)
+                if sh.borrow().web.prefs["alertSounds"][&k]["at"] != at { continue; }
+                m["adj"] = lv.get(&k).map(|x| x["adj"].clone()).filter(|a| a.is_number()).unwrap_or(serde_json::json!(0));
+                lv.insert(k, m);
+            }
+            pref_put(&sh, "alertLevels", serde_json::Value::Object(lv));
+            push_out(&sh, true);
+        }));
+    });
 }
 
 fn alert_sound_file(kind: &str) -> Option<std::path::PathBuf> {
@@ -17930,72 +18359,151 @@ fn alert_sound_file(kind: &str) -> Option<std::path::PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.file_stem().and_then(|s| s.to_str()) == Some(kind))
 }
 
+/// Silence as a WAV file, `secs` long (self-tests play it: nothing's heard)
+fn silent_wav(secs: u32) -> Vec<u8> {
+    let n = 48000 * 2 * secs;
+    let mut b: Vec<u8> = Vec::new();
+    b.extend(b"RIFF"); b.extend((36 + n).to_le_bytes()); b.extend(b"WAVEfmt "); b.extend(16u32.to_le_bytes()); b.extend(1u16.to_le_bytes()); b.extend(1u16.to_le_bytes());
+    b.extend(48000u32.to_le_bytes()); b.extend(96000u32.to_le_bytes()); b.extend(2u16.to_le_bytes()); b.extend(16u16.to_le_bytes()); b.extend(b"data"); b.extend(n.to_le_bytes());
+    b.resize(44 + n as usize, 0);
+    b
+}
+
+/// An alert's sound tried here stops (the player's Play while it shows one); false when there isn't one
+fn preview_stop() -> bool {
+    let on = SHARED.with(|s| s.borrow().as_ref().and_then(|sh| sh.borrow().ui.upgrade())).is_some_and(|ui| ui.get_ap_on());
+    if on { ALERT_STOP.with(|x| x.set(true)); }
+    on
+}
+
 fn alert_shown(shared: &Shared, kind: &str) {
     let e = shared.borrow().web.prefs["alertEdit"][kind].clone();
     if e["music"].as_bool() != Some(true) { return; }
-    alert_play(shared, kind, e);
+    let gain = alerts::gain_of(&alerts::edit_values(&shared.borrow().web.prefs, kind));
+    // (its Test, just clicked: a preview)
+    let test = ALERT_TESTED.with(|t| t.borrow_mut().take()).is_some_and(|(k, at)| k == kind && at.elapsed().as_secs() < 60);
+    alert_play(shared, kind, e, gain, test);
 }
 
 /// An alert's sound played here, trimmed as `e` says, the music paused for it and faded back in after (a
 /// musical alert's, as it shows; or tried in its editor, Play the Sound)
-fn alert_play(shared: &Shared, kind: &str, e: serde_json::Value) {
-    let gain = { let a = shared.borrow(); let lv = &a.web.prefs["alertLevels"][kind]; lv["auto"].as_f64().unwrap_or(0.0) + lv["adj"].as_f64().unwrap_or(0.0) };
+fn alert_play(shared: &Shared, kind: &str, e: serde_json::Value, gain: f64, preview: bool) {
     let Some(path) = alert_sound_file(kind) else { return };
-    play_sound_file(shared, &path, e, gain);
+    let preview = preview.then(|| {
+        let p = shared.borrow().web.prefs.clone();
+        let file = p["alertSounds"][kind]["name"].as_str().unwrap_or("").to_string();
+        let title = file.rsplit_once('.').map(|x| x.0.to_string()).unwrap_or(file);
+        let art = alert_tile(&p, &theme_accents(&p), alerts::edit_tile(&p, kind, &alerts::edit_values(&p, kind))).pic;
+        (title, format!("Alert Preview \u{b7} {}", alerts::name(&p, kind)), art)
+    });
+    play_sound_file(shared, &path, e, gain, preview);
 }
 
 /// A sound played once here, from its start (a MyInstants sound listened to before it's used)
-fn sound_play_once(shared: &Shared, path: &std::path::Path, tstart: u64, tend: u64, gain: f64) {
-    play_sound_file(shared, path, serde_json::json!({ "tstart": tstart, "tend": tend }), gain);
+fn sound_play_once(shared: &Shared, path: &std::path::Path, name: &str) {
+    play_sound_file(shared, path, serde_json::json!({}), 0.0, Some((name.to_string(), "Alert Preview \u{b7} MyInstants".into(), Default::default())));
 }
 
-/// A sound file played at the alerts' volume (and `gain` dB), trimmed and delayed as `e` says, the music paused
-/// for it and faded back in after
-fn play_sound_file(shared: &Shared, path: &std::path::Path, e: serde_json::Value, gain: f64) {
-    let (vol, engine, music_vol) = {
-        let a = shared.borrow();
-        let vol = a.web.prefs["alertVol"].as_f64().unwrap_or(0.8);
-        let music_vol = a.ui.upgrade().map_or(0.8, |ui| ui.get_volume() / 100.0);
-        (vol, a.engine.clone(), music_vol)
-    };
-    let Ok(mut src) = omnipulse_audio::Decoded::open_file(&path) else { return };
+/// How the music makes way for an alert's sound, and comes back
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    /// playing as it was, until the sound's nearly due
+    Before,
+    /// fading out
+    Out(std::time::Instant),
+    /// paused for it
+    Held,
+    /// not ours to bring back: nothing was playing, you've paused it or played it since, or it's back already
+    Free,
+}
+
+/// the music's way out before an alert's sound, and its way back after; a musical alert's own way in
+const MUSIC_OUT_MS: u64 = 900;
+const MUSIC_BACK_MS: u64 = 1800;
+const ALERT_IN_MS: u64 = 500;
+
+/// A sound file played at the alerts' volume (and `gain` dB), trimmed and delayed as `e` says. The music fades out
+/// for it and is paused, then fades back in as it ends. A musical alert's sound crosses over with it: it fades in as
+/// the music goes, and out as the music comes back
+/// `preview`: it's being tried, so the app's player shows it in the song's place (its title, whose it is, its
+/// picture). Only there: the widget and the docks keep to the song
+fn play_sound_file(shared: &Shared, path: &std::path::Path, e: serde_json::Value, gain: f64, preview: Option<(String, String, slint::Image)>) {
+    let (vol, engine) = { let a = shared.borrow(); (a.web.prefs["alertVol"].as_f64().unwrap_or(0.8), a.engine.clone()) };
+    let Ok(mut src) = omnipulse_audio::Decoded::open_file(path) else { return };
     // (trimmed: from Trim Start, over Trim End before its end)
     let ms = |v: &serde_json::Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())).map(|x| x.max(0.0).round() as u64).unwrap_or(0);
-    let (tstart, tend) = (ms(&e["tstart"]), ms(&e["tend"]));
+    let (tstart, tend, delay, musical) = (ms(&e["tstart"]), ms(&e["tend"]), ms(&e["sdelay"]), e["music"].as_bool() == Some(true));
     if tstart > 0 { let _ = omnipulse_audio::Source::seek(&mut src, tstart); }
     let device = webstate::native_pref("nativeDevice").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
     let Ok(player) = omnipulse_audio::Engine::new(&device) else { return };
-    let player = Arc::new(player);
-    let was_playing = shared.borrow().loaded && !engine.is_paused();
-    if was_playing { engine.pause(); }
-    player.load(Box::new(src), 0.0);
-    player.set_volume(((vol * 10f64.powf(gain / 20.0)) as f32).clamp(0.0, 1.0));
+    // (its gain before the limiter, so a quiet sound can be turned up past 100%)
+    player.load(Box::new(src), gain as f32);
+    player.set_volume((vol as f32).clamp(0.0, 1.0));
+    if musical { player.fade(Some(0.0), 1.0, ALERT_IN_MS); }
     let events = player.events();
-    let delay = e["sdelay"].as_u64().unwrap_or(0);
-    let p2 = player.clone();
-    slint::Timer::single_shot(std::time::Duration::from_millis(delay), move || p2.play());
-    // done: the music back, faded in over a second and a half
+    // (one alert's sound while another's still has the music paused: this one brings it back)
+    let held = ALERT_HOLDS.with(|h| h.get()) && engine.is_paused();
+    let mut way = if held { Way::Held } else if shared.borrow().loaded && !engine.is_paused() { Way::Before } else { Way::Free };
+    if way == Way::Free { ALERT_HOLDS.with(|h| h.set(false)); }
+    ALERT_STOP.with(|x| x.set(false));
+    let weak = shared.borrow().ui.clone();
+    let previewing = preview.is_some();
+    if let Some(ui) = weak.upgrade() {
+        let (title, sub, art) = preview.unwrap_or_default();
+        ui.set_ap_frac(0.0);
+        ui.set_ap_secs(player.duration_ms() as f32 / 1000.0);
+        ui.set_ap_art(art);
+        ui.set_ap_sub(sub.into());
+        ui.set_ap_title(title.into());
+    }
     let s = shared.clone();
     let t = slint::Timer::default();
-    let mut fading: Option<u32> = None;
-    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), move || {
-        let _keep = &player;
-        if fading.is_none() {
-            let cut = tend > 0 && player.duration_ms() > 0 && player.position_ms() + tstart + tend >= player.duration_ms();
-            if cut { player.pause(); }
-            let ended = cut || events.as_ref().is_some_and(|rx| rx.try_iter().any(|ev| matches!(ev, omnipulse_audio::Event::Ended | omnipulse_audio::Event::Error(_))));
-            if !ended { return; }
-            if !was_playing || !s.borrow().engine.is_paused() { ALERT_TIMER.with(|x| *x.borrow_mut() = None); return; }
-            let e = s.borrow().engine.clone();
-            e.set_volume(0.0);
-            e.play();
-            fading = Some(0);
-            return;
+    let began = std::time::Instant::now();
+    let (mut started, mut leaving, mut done) = (false, None::<std::time::Instant>, None::<std::time::Instant>);
+    t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || {
+        let past = began.elapsed().as_millis() as u64;
+        let engine = s.borrow().engine.clone();
+        // the music's way out: over as the sound comes in
+        match way {
+            // (paused by you meanwhile: left so)
+            Way::Before if engine.is_paused() => way = Way::Free,
+            Way::Before if past + MUSIC_OUT_MS / 2 >= delay => { engine.fade(None, 0.0, MUSIC_OUT_MS); way = Way::Out(std::time::Instant::now()); }
+            Way::Out(_) if engine.is_paused() => { engine.fade(Some(1.0), 1.0, 0); way = Way::Free; }
+            Way::Out(at) if at.elapsed().as_millis() as u64 >= MUSIC_OUT_MS => { engine.pause(); ALERT_HOLDS.with(|h| h.set(true)); way = Way::Held; }
+            // (played again by you while it's held: it comes up, and stays yours)
+            Way::Held if !engine.is_paused() => { engine.fade(None, 1.0, 300); ALERT_HOLDS.with(|h| h.set(false)); way = Way::Free; }
+            _ => {}
         }
-        let n = fading.unwrap() + 1;
-        fading = Some(n);
-        s.borrow().engine.set_volume(music_vol * (n as f32 / 15.0).min(1.0));
-        if n >= 15 { ALERT_TIMER.with(|x| *x.borrow_mut() = None); }
+        if !started && past >= delay { started = true; player.play(); }
+        // how much of it is left, once it's going
+        let dur = player.duration_ms();
+        let kept = dur.saturating_sub(tstart + tend);
+        // (its position counts from where it was started, past Trim Start)
+        let left = (started && dur > 0).then(|| kept.saturating_sub(player.position_ms()));
+        let out = if musical { (kept / 3).min(1200) } else { 0 };
+        if out > 0 && leaving.is_none() && left.is_some_and(|l| l <= out) { player.fade(None, 0.0, out); leaving = Some(std::time::Instant::now()); }
+        if done.is_none() {
+            let cut = (tend > 0 && left == Some(0)) || ALERT_STOP.with(|x| x.replace(false));
+            if cut { player.pause(); }
+            if cut || events.as_ref().is_some_and(|rx| rx.try_iter().any(|ev| matches!(ev, omnipulse_audio::Event::Ended | omnipulse_audio::Event::Error(_)))) { done = Some(std::time::Instant::now()); }
+        }
+        if let (true, None, Some(ui)) = (previewing, done, weak.upgrade()) {
+            ui.set_ap_secs(kept as f32 / 1000.0);
+            ui.set_ap_frac(if kept > 0 { left.map_or(0.0, |l| 1.0 - l as f32 / kept as f32) } else { 0.0 });
+        }
+        if let (true, Some(_), Some(ui)) = (previewing, done, weak.upgrade()) { ui.set_ap_title("".into()); }
+        // the music back: as a musical alert's sound goes, or once another sound's over
+        if leaving.is_some() || done.is_some() {
+            match way {
+                Way::Held => { engine.fade(Some(0.0), 1.0, MUSIC_BACK_MS); engine.play(); ALERT_HOLDS.with(|h| h.set(false)); way = Way::Free; }
+                // (a very short sound: the music hadn't gone yet)
+                Way::Out(_) => { engine.fade(None, 1.0, MUSIC_BACK_MS); way = Way::Free; }
+                Way::Before => way = Way::Free,
+                Way::Free => {}
+            }
+        }
+        // (a moment after its end: what's still in the device's buffer is heard)
+        if done.is_some_and(|d| d.elapsed().as_millis() >= 300) { ALERT_TIMER.with(|x| *x.borrow_mut() = None); }
     });
     ALERT_TIMER.with(|x| *x.borrow_mut() = Some(t));
 }
@@ -19755,6 +20263,8 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::Timer::single_shot(std::time::Duration::from_secs(5), move || collab_pull_all(&s));
         // (and copies of deleted playlists that couldn't be deleted then)
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { shared.borrow().rt.spawn(mirror::remove_left()); }
+        // alerts' sounds measured as they are now, if they weren't
+        if std::env::var_os("OMNIPULSE_SELFTEST").is_none() { let s = shared.clone(); slint::Timer::single_shot(std::time::Duration::from_secs(10), move || alert_levels_refresh(&s)); }
         // plugins the update list offers to those who used what they give (offers.rs): a moment after starting
         if std::env::var_os("OMNIPULSE_SELFTEST").is_none() {
             let (rt, weak) = { let a = shared.borrow(); (a.rt.clone(), a.ui.clone()) };
@@ -20727,7 +21237,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let s = shared.clone();
     ui.on_prev(move || skip_press(&s, -1));
     let s = shared.clone();
-    ui.on_toggle(move || toggle(&s));
+    ui.on_toggle(move || if !preview_stop() { toggle(&s) });
     let s = shared.clone();
     ui.on_seek(move |f| {
         let engine = s.borrow().engine.clone();
@@ -20840,6 +21350,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         // (a controller's buttons, MIDI, voice commands: to the chatbot)
         for line in inputs::take() { input_event(&s, &line); }
+        thread_local! { static CAT_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+        if CAT_AT.with(|c| c.get()).is_none_or(|t| t.elapsed() > std::time::Duration::from_millis(500)) { CAT_AT.with(|c| c.set(Some(std::time::Instant::now()))); cat_tick(&s); }
         // (the tray icon's hover tip: the memory in use, every few seconds)
         if n % 12 == 1 { desk.show_memory(); }
         // (the chatbot's hotkeys, as its actions have them now)
@@ -20863,7 +21375,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // (the songs' measurements: the one big file of before moved into a small file each, once, in the background)
     rt.spawn_blocking(omnipulse_core::rhythm::migrate);
     // (the Stream Widget's page: the real widget over its preview, kept in place as the page scrolls)
-    let _live = { let t = slint::Timer::default(); let s = shared.clone(); t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || { if let Some(ui) = s.borrow().ui.upgrade() { web_tick(&ui); } live_widget(&s); words_view(&s); lyric_words(&s); mod_view(&s); bot_live(&s); page_repaint(&s); }); t };
+    let _live = { let t = slint::Timer::default(); let s = shared.clone(); t.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(40), move || { if let Some(ui) = s.borrow().ui.upgrade() { web_tick(&ui); } live_widget(&s); words_view(&s); lyric_words(&s); mod_view(&s); cat_song(&s); bot_live(&s); page_repaint(&s); }); t };
 
     // OMNIPULSE_SELFTEST=<folder>: visits each page, plays the first track silently, saves a picture of
     // each page and quits (for checking the app without anyone at the screen)
@@ -20950,6 +21462,8 @@ fn main() -> Result<(), slint::PlatformError> {
             // (OMNIPULSE_SELFTEST_PLAN=tp: Track preferences for what plays, its bar dragged)
             // (OMNIPULSE_SELFTEST_PLAN=viz: Now Playing's visualiser, Bars then Glow, the sound at nothing)
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("viz") { vec![(8, "vizprep"), (9, "library"), (11, "play"), (13, "now"), (17, "viz:blocks"), (19, "viz:wave"), (21, "viz:centre"), (23, "vizfull"), (25, "end")] }
+            // (OMNIPULSE_SELFTEST_PLAN=alertvar: a variant of Follows, its pages, and a silent sound previewed)
+            else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertvar") { vec![(9, "size:1180:1000"), (10, "settings"), (11, "alertvar"), (13, "alertvar:when"), (15, "alertvar:dur"), (16, "alertvar:back"), (17, "alertgen"), (18, "silentsong"), (19, "alertsilent"), (21, "fadestate"), (22, "fadestate:mid"), (24, "npfont"), (26, "fadestate:end"), (27, "end")] }
             // (OMNIPULSE_SELFTEST_PLAN=alertwave: the first alert with a sound, its waveform and trims, in a tall window)
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("alertwave") { vec![(9, "size:1180:1700"), (10, "settings"), (11, "alertsnd"), (13, "end")] }
             // (OMNIPULSE_SELFTEST_PLAN=normal: as it's used: a song playing (the sound at nothing), Now Playing,
@@ -21095,7 +21609,7 @@ fn main() -> Result<(), slint::PlatformError> {
             else if std::env::var("OMNIPULSE_SELFTEST_PLAN").ok().as_deref() == Some("sweep") {
                 // (OMNIPULSE_SWEEP_PAGES="goals,cam": only those)
                 let only: Vec<&'static str> = std::env::var("OMNIPULSE_SWEEP_PAGES").ok().map(|v| v.split(',').map(|x| &*Box::leak(x.trim().to_string().into_boxed_str())).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
-                let all = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+                let all = ["twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "cat", "alerts"];
                 let pages: Vec<&'static str> = if only.is_empty() { all.to_vec() } else { only };
                 let short = std::env::var_os("OMNIPULSE_SWEEP_HEIGHTS").is_some();
                 let mut v: Vec<(u64, &'static str)> = vec![(6, if short { "size:1500:950" } else { "size:1000:900" })];
@@ -21709,6 +22223,30 @@ fn main() -> Result<(), slint::PlatformError> {
                 "sshit" => { ui.invoke_set_hit(0); println!("selftest: after a hit: cat \"{}\", query \"{}\"", ui.get_set_cat(), ui.get_set_query()); }
                 "crumb2" => { println!("selftest: path {:?}", ui.get_pf_crumbs().iter().collect::<Vec<_>>()); ui.invoke_crumb_go(2); println!("selftest: after its 3rd part: open {}, head \"{}\"", ui.get_pf_open(), ui.get_pf_head()); }
                 "setclose" => { ui.invoke_settings_close(); println!("selftest: settings closed: page \"{}\", panel {}, cat \"{}\"", ui.get_page(), ui.get_pf_open(), ui.get_set_cat()); }
+                // (a variant of Follows made from its page, its When tab, then Follows' own Variants tab)
+                "alertvar" => { panel_open(&s, "alert:follow"); panel_press(&s, "alVariant:follow"); }
+                "npfont" => { panel_open(&s, "widget"); panel_put(&s, "widgetFont", serde_json::json!("lobster")); }
+                "alertgen" => panel_open(&s, "alerts"),
+                "alertvar:when" => {
+                    let p = s.borrow().web.prefs.clone();
+                    omnipulse_core::diag::note(&format!("selftest: order {:?}", &alerts::order(&p)[..3]));
+                    panel_put(&s, "e.vwho", serde_json::json!("amy, bob"));
+                }
+                "alertvar:dur" => { BOT_TAB.with(|t| *t.borrow_mut() = ("panel:alert:follow_2".into(), 2)); panel_put(&s, "dur", serde_json::json!("own")); }
+                "alertvar:back" => { panel_press(&s, "alEdit:follow"); BOT_TAB.with(|t| *t.borrow_mut() = ("panel:alert:follow".into(), 5)); pf_paint(&s); }
+                // (a song of silence playing, for the alert to fade out and back)
+                "silentsong" => {
+                    let p = std::env::temp_dir().join("omnipulse-silence.wav");
+                    let _ = std::fs::write(&p, silent_wav(20));
+                    if let Ok(src) = omnipulse_audio::Decoded::open_file(&p) { let e = s.borrow().engine.clone(); e.load(Box::new(src), 0.0); e.play(); s.borrow_mut().loaded = true; }
+                }
+                w if w.starts_with("fadestate") => { let a = s.borrow(); println!("selftest: song paused {}, at {} ms; the player shows \"{}\", \"{}\"", a.engine.is_paused(), a.engine.position_ms(), ui.get_ap_title(), ui.get_ap_sub()); }
+                // (4 s of silence tried as an alert's sound: the player shows it, then the song again)
+                "alertsilent" => {
+                    let p = std::env::temp_dir().join("omnipulse-silence-alert.wav");
+                    let _ = std::fs::write(&p, silent_wav(4));
+                    sound_play_once(&s, &p, "Silence");
+                }
                 "alertsnd" => {
                     // (none yet: a made-up one for Follows, its outline a swell with silence at its start; not kept)
                     if s.borrow().web.prefs["alertSounds"].as_object().is_none_or(|m| m.is_empty()) {
@@ -21889,6 +22427,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 "narrow" => { ui.window().set_size(slint::LogicalSize::new(900.0, 700.0)); }
                 // the first artist you follow
                 "artistnamed" => open_artist_named(&s, "deadmau5"),
+                x if x.starts_with("artistnamed:") => open_artist_named(&s, &x[12..]),
                 "artistalbums" => {
                     let rows = s.borrow().rows.clone();
                     let albs: Vec<String> = (0..rows.row_count()).filter_map(|k| rows.row_data(k)).filter(|r| r.alb != "").map(|r| format!("{} ({})", r.alb, r.alb_plat)).collect();
@@ -22439,6 +22978,12 @@ thread_local! {
     static STATUS_HOLD: RefCell<Option<String>> = const { RefCell::new(None) };
     /// a musical alert playing: the timer that brings the music back after it
     static ALERT_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    /// the preview's to stop now (the player's Play)
+    static ALERT_STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the alert whose Test was clicked last, and when
+    static ALERT_TESTED: RefCell<Option<(String, std::time::Instant)>> = const { RefCell::new(None) };
+    /// the music's paused for an alert's sound (another one's sound, shown before it's over, brings it back)
+    static ALERT_HOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     #[allow(clippy::type_complexity)]
     static STAT_MODELS: RefCell<Option<(Rc<VecModel<Item>>, Rc<VecModel<Item>>)>> = const { RefCell::new(None) };
 }

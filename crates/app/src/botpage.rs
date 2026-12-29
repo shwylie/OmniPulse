@@ -109,8 +109,10 @@ mod quote_tests {
 /// A setting that changes only how widgets look or behave: taken by the running Suite as it's saved, no
 /// restart. Anything to do with an account, a connection, a sign-in, commands or actions isn't
 pub fn live_key(k: &str) -> bool {
-    const LIVE: [&str; 30] = ["quote", "scene", "look", "games", "qa", "goal", "timer", "suite", "panel", "cam", "hud", "rain", "wheel", "hype", "skip", "sponsor", "gif", "tune", "leader", "latest", "raid", "theme", "ab", "train", "widgetsOff", "social", "fun", "voteskip", "credits", "vis"];
+    const LIVE: [&str; 31] = ["cat", "quote", "scene", "look", "games", "qa", "goal", "timer", "suite", "panel", "cam", "hud", "rain", "wheel", "hype", "skip", "sponsor", "gif", "tune", "leader", "latest", "raid", "theme", "ab", "train", "widgetsOff", "social", "fun", "voteskip", "credits", "vis"];
     const NEVER: [&str; 12] = ["token", "login", "client", "secret", "relay", "refresh", "kick", "userid", "channel", "botname", "obs", "url"];
+    // (the Scene Creator's OBS layouts: read when one's applied, the connection to OBS left alone)
+    if k == crate::obslayout::KEY || k == "obsLayoutAuto" { return true; }
     let low = k.to_lowercase();
     LIVE.iter().any(|p| k.starts_with(p)) && !NEVER.iter().any(|n| low.contains(n))
 }
@@ -229,10 +231,82 @@ mod live_tests {
 
 /// One line of a sheet or a step, as the page draws it (BotField)
 #[derive(Clone)]
-pub struct Field { pub key: String, pub kind: &'static str, pub label: String, pub note: String, pub value: String, pub extra: String, pub n: i32, pub cols: Vec<String>, pub sub: bool }
+pub struct Field { pub key: String, pub kind: &'static str, pub label: String, pub note: String, pub value: String, pub extra: String, pub n: i32, pub cols: Vec<String>, pub sub: bool,
+    /// buttons in the same card, under it ("act=Name|act=Name"), and what they do
+    pub more: String, pub more_note: String }
 
 fn f(kind: &'static str, key: &str, label: &str, note: &str, value: &str, extra: &str) -> Field {
-    Field { key: key.into(), kind, label: label.into(), note: note.into(), value: value.into(), extra: extra.into(), n: 0, cols: Vec::new(), sub: false }
+    Field { key: key.into(), kind, label: label.into(), note: note.into(), value: value.into(), extra: extra.into(), n: 0, cols: Vec::new(), sub: false, more: String::new(), more_note: String::new() }
+}
+
+/// A setting with buttons of its own, in its card, under it
+fn with(mut x: Field, note: &str, buttons: &str) -> Field { x.more = buttons.into(); x.more_note = note.into(); x }
+
+/// The Scene Creator's OBS layouts: the column beside the stage (the picked source, or the layout and the ones there are)
+fn obs_layout_rows(cur: &serde_json::Map<String, Value>) -> Vec<Field> {
+    use crate::obslayout as ol;
+    let clean = |t: &str| t.replace(['|', '='], " ");
+    let opts = |l: Vec<String>| l.iter().map(|x| format!("{}={}", clean(x), clean(x))).collect::<Vec<_>>().join("|");
+    let words = |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect() };
+    let mut v = vec![f("sceneedit", "", "", "", "", "")];
+    let all = ol::list(s(cur, ol::KEY));
+    let at = ol::at(&all);
+    let obs = cur.get("_obs").cloned().unwrap_or_default();
+    let up = obs["state"] == "connected";
+    if let Some((l, it)) = at.and_then(|i| usize::try_from(ol::picked()).ok().and_then(|k| all[i]["items"].get(k)).map(|it| (&all[i], it))) {
+        let (x, y, w, h) = ol::rect(it);
+        let (bw, bh) = ol::base(l);
+        v.push(f("head", "", it["obsSourceName"].as_str().unwrap_or(""), "", "", ""));
+        v.push(f("toggle", "obsLay_on", "Shown", "Whether this layout shows or hides it in OBS.", if it["enabled"].as_bool() == Some(false) { "false" } else { "true" }, ""));
+        if w > 0.0 && h > 0.0 {
+            let place = format!("It's {w:.0} × {h:.0}, {x:.0} from the left and {y:.0} from the top. Your OBS canvas is {bw:.0} × {bh:.0}.");
+            v.push(f("buttons", "", "", "", "", "scene:fill=Fill the Canvas|scene:inside=Fit Inside"));
+            v.push(f("buttons", "", "", &place, &place, "scene:centre=Centre It"));
+        } else {
+            v.push(f("note", "", "It had no size in OBS when it was captured, like a sound or a source that wasn't running. The layout still shows or hides it.", "", "", ""));
+        }
+        v.push(f("buttons", "", "", "Leave It Out takes it out of this layout only. OBS keeps it, and the layout never touches it.", "", "scene:del=Leave It Out|scene:none=Done With It"));
+        return v;
+    }
+    v.push(f("note", "", "Keep where your sources are in an OBS scene, and which are showing, as a layout. OmniPulse puts it back when your game changes. It never makes, deletes or switches scenes. It's new and still being built (WIP).", "", "", ""));
+    if !up {
+        let why = if obs["running"].as_bool() != Some(true) { "The Suite isn't running. Switch it on to reach OBS.".to_string() }
+            else if !on(cur, "obsOn", false) { "OmniPulse isn't connected to OBS yet. Click OBS Settings and switch on Connect to OBS.".into() }
+            else if let Some(w) = obs["why"].as_str().filter(|w| !w.is_empty()) { w.to_string() } else { "Connecting to OBS...".into() };
+        v.push(f("buttons", "", "", &why, &why, "sheet:obs=OBS Settings"));
+    }
+    if up {
+        let scenes = words(&obs["scenes"]);
+        let pick = ol::capture_scene();
+        let mut c = f("choose", "obsLay_scene", "Capture From", "The scene to take the snapshot of.", if scenes.contains(&pick) { &pick } else { "" }, &format!("=The One Showing in OBS Now{}{}", if scenes.is_empty() { "" } else { "|" }, opts(scenes.clone())));
+        c.n = scenes.iter().position(|x| *x == pick).map_or(0, |i| i as i32 + 1);
+        v.push(c);
+        v.push(f("buttons", "", "", "Set your scene up in OBS the way you want it for one game, then capture it.", "", "scene:capture=Capture Snapshot from OBS"));
+    }
+    let Some(i) = at else { return v };
+    let l = &all[i];
+    if all.len() > 1 {
+        let mut c = f("choose", "obsLay_open", "Layout", "", l["id"].as_str().unwrap_or(""), &all.iter().map(|x| format!("{}={}", x["id"].as_str().unwrap_or(""), clean(x["name"].as_str().unwrap_or("")))).collect::<Vec<_>>().join("|"));
+        c.n = i as i32;
+        v.push(c);
+    }
+    v.push(f("head", "", "This Layout", "", "", ""));
+    v.push(f("text", "obsLay_name", "Name", &format!("From your OBS scene {}.", l["obsSceneName"].as_str().unwrap_or("")), l["name"].as_str().unwrap_or(""), "Like Destiny 2"));
+    if up { v.push(f("buttons", "", "", "Apply to OBS puts it in OBS now. Capture Again replaces what's in it with your OBS scene as it is now.", "", "scene:apply=Apply to OBS|scene:recapture=Capture Again")); }
+    v.push(f("head", "", "When to Use It", "", "", ""));
+    v.push(f("toggle", "obsLayoutAuto", "Apply Layouts by Themselves", "For all your layouts. A game's is applied when an action sets that category, and a group's when its actions are switched on.", if on(cur, "obsLayoutAuto", true) { "true" } else { "false" }, ""));
+    for (k, title, note, none) in [("games", "Games", "Pick a category your actions set, or type one below.", "None of your actions set a category yet. Type one below."), ("groups", "Command Groups", "Pick a group from Actions.", "Your actions aren't in groups yet.")] {
+        let have = ol::names(l, k);
+        let mut know = words(&obs[k]);
+        know.retain(|x| !have.iter().any(|h| h.eq_ignore_ascii_case(x)));
+        if !know.is_empty() { let mut c = f("choose", &format!("obsLay_{k}"), title, note, "", &opts(know)); c.n = -1; v.push(c); }
+        else if have.is_empty() { v.push(f("note", "", none, "", "", "")); }
+        if k == "games" { v.push(f("textenter", "obsLay_games", "Another Game", "As Twitch or Kick calls it.", "", "Like Marathon")); }
+        for (n, x) in have.iter().enumerate() { v.push(f("buttons", "", "", "", "", &format!("scene:unlink:{k}:{n}={} \u{d7}", clean(x)))); }
+    }
+    v.push(f("note", "", "To apply one from a chat command, a Stream Deck key or anything else, add the step OBS: Apply a Layout to an action.", "", "", ""));
+    v.push(f("buttons", "", "", "OBS stays as it is.", "", "scene:delete=Delete This Layout"));
+    v
 }
 
 /// Chat Games' rules for the Up Next screen, each game's own until you change them (as the chatbot's CG_RULES)
@@ -433,7 +507,7 @@ pub fn title_case(label: &str) -> String {
 /// Action History: the chatbot's last runs, newest first (main.rs puts them here from its status)
 pub static HISTORY: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
-pub const SHEETS: [&str; 44] = ["history", "twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "vts", "wavelink", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "alerts"];
+pub const SHEETS: [&str; 45] = ["history", "twitch", "kick", "shared", "look", "tiktok", "lights", "obs", "youtube", "meld", "slobs", "vts", "wavelink", "streamlabs", "software", "scene", "sponsors", "panels", "cam", "tips", "kofi", "throne", "fourthwall", "streamelements", "requests", "goals", "timer", "latest", "raid", "moderation", "hype", "games", "quotes", "answers", "voteskip", "wheel", "leaderboard", "tune", "emoterain", "import", "points", "credits", "vis", "cat", "alerts"];
 
 /// A long page's tabs: each tab's name and the heading it starts at (its label's start, as written). A widget's
 /// page with a Look section has two: its settings, then its look (with its timing and motion)
@@ -444,6 +518,7 @@ fn tab_breaks(id: &str, lines: &[Field]) -> Vec<(&'static str, &'static str)> {
         "lights" => vec![("Philips Hue", "Philips Hue"), ("Govee", "Govee"), ("Nanoleaf", "Nanoleaf"), ("Elgato", "Elgato"), ("Smart Life", "Smart Life"), ("Home Assistant", "Home Assistant"), ("Try Them", "Try Them")],
         "requests" => vec![("Commands", "Commands"), ("Playlist", "Requests Playlist"), ("Which Songs", "Which Songs")],
         "panels" => vec![("Your Panels", "1. Your panels"), ("How They Look", "2. How they look"), ("Templates", "3. Templates")],
+        "cat" => vec![("Your Pet", "Your Pet"), ("Wearing", "What It Wears"), ("Desk", "The Desk"), ("Moves", "What It Does"), ("Away", "When You're Away"), ("Voice", "Your Voice"), ("Theme and Credit", "Theme and Credit")],
         "emoterain" => vec![("What Rains", "In Your Streaming Software"), ("How It Rains", "How it rains"), ("Bursts", "What pours a burst")],
         _ if lines.iter().any(|x| x.kind == "head" && x.label.starts_with("Look, for every widget")) => {
             let motion = lines.iter().any(|x| x.kind == "head" && x.label.starts_with("Timing and Motion"));
@@ -797,18 +872,95 @@ pub fn panel_colours(cur: &Map<String, Value>) -> Option<(String, String)> {
     }
 }
 
+/// The Desk Pet's eyes, what it does while you're away, and what its sign can say, as "id=Name|id=Name"
+const PET_EYES: &str = "dots=Simple|big=Big|sparkly=Sparkly|wide=Wide|cat=Cat Eyes|sleepy=Sleepy|happy=Happy|angry=Angry|hearts=Hearts|stars=Stars|cross=Crosses";
+const PET_IDLES: &str = "sleep=Falls Asleep|phone=Gets Its Phone Out|smoke=Turns Around for a Smoke|snack=Eats a Cookie|book=Reads a Book|chair=Spins in Its Chair|knock=Knocks Things Off the Desk|sign=Holds Up a Sign|peek=Hides Under the Desk";
+const PET_SIGNS: &str = "fishin=Gone Fishin'|grass=BRB, Touching Grass|404=404: Streamer Not Found|fridge=BRB, Fighting the Fridge|milk=Out Looking for Dad's Milk|bladder=Bladder Boss Fight|snack=AFK: Snack Side Quest|loading=Loading Streamer... 99%|me=I'm the Streamer Now|skill=Skill Issue, BRB|buffering=Buffering in Real Life|trust=Trust Me, They're Coming Back";
+/// The eyes it has for what happens (a follow, a sub, a cheer, a raid, fast typing, loud music, nearly asleep)
+const PET_FEELS: [&str; 7] = ["hearts", "stars", "sparkly", "wide", "angry", "happy", "sleepy"];
+
+/// A row of ticks: (its key, what it's called, its note, its choices). What's kept is what's been unticked, so
+/// everything's ticked to start with, and one that's new is too
+fn ticks_of(cur: &Map<String, Value>, key: &str) -> Vec<(String, String)> {
+    let all = match key { "catEyesOff" => PET_EYES, "catIdleOff" => PET_IDLES, "catSignOff" => PET_SIGNS, _ => "" };
+    let react = key == "catEyesOff" && s(cur, "catEyesBy") == "react";
+    all.split('|').filter_map(|o| o.split_once('=')).filter(|(id, _)| !react || PET_FEELS.contains(id)).map(|(i, n)| (i.to_string(), n.to_string())).collect()
+}
+
+/// Whether a choice is ticked, given the unticked ones as they're kept ("a,b")
+pub fn ticked(off: &str, id: &str) -> bool { !off.split(',').any(|x| x == id) }
+
+/// A tick clicked: what's kept after it. None: it's the last one ticked, which stays
+pub fn tick(cur: &Map<String, Value>, key: &str, id: &str) -> Option<String> {
+    let off = s(cur, key);
+    if ticked(off, id) {
+        if ticks_of(cur, key).iter().filter(|(i, _)| ticked(off, i)).count() < 2 { return None; }
+        return Some(off.split(',').filter(|x| !x.is_empty()).chain([id]).collect::<Vec<_>>().join(","));
+    }
+    Some(off.split(',').filter(|x| !x.is_empty() && *x != id).collect::<Vec<_>>().join(","))
+}
+
+fn ticks(cur: &Map<String, Value>, key: &str, label: &str, note: &str) -> Field {
+    let all = ticks_of(cur, key);
+    let x = f("ticks", key, label, note, s(cur, key), &all.iter().map(|(i, n)| format!("{i}={n}")).collect::<Vec<_>>().join("|"));
+    if all.iter().all(|(i, _)| ticked(s(cur, key), i)) { x } else { with(x, "", &format!("tickall:{key}=Tick All")) }
+}
+
+/// What it wore while it could only wear one thing (catWear), as each spot's choice until that's picked
+fn cat_was(cur: &Map<String, Value>, spot: &str) -> &'static str {
+    match (spot, s(cur, "catWear")) {
+        ("hat", "beanie") => "beanie", ("hat", "party") => "party", ("hat", "crown") => "crown", ("hat", "santa") => "santa",
+        ("glasses", "glasses") => "glasses", ("glasses", "shades") => "shades", ("ear", "bow") => "bow", ("ear", "flower") => "flower",
+        ("phones", "headphones") => "true", ("phones", _) => "false", _ => "none",
+    }
+}
+
+/// The Desk Pet's settings as its page takes them: its own, and the Suite's shared look (theme, colours, background, font)
+pub fn cat_config(cur: &Map<String, Value>, theme: Pair) -> Value {
+    let p = |k: &str, d: &str| -> String { let v = n(cur, k); if v.is_empty() { d.to_string() } else { v } };
+    let was = |spot: &str| cat_was(cur, spot);
+    let look = theme_of(cur);
+    let (a, b) = suite_colours(cur).or_else(|| now_colours().map(|(art, app)| if s(cur, "suiteColors") == "art" { art } else { app })).unwrap_or(theme);
+    let mut all = json!({ "fur": p("catFur", "white"), "animal": p("catAnimal", "cat"), "dog": p("catDog", "corgi"), "eyes": p("catEyes", "dots"), "eyesBy": p("catEyesBy", "off"), "face": p("catFace", "auto"),
+        "hat": p("catHat", was("hat")), "glasses": p("catGlasses", was("glasses")), "bite": p("catBite", "none"), "ear": p("catEar", was("ear")), "phones": on(cur, "catPhones", was("phones") == "true"),
+        "board": p("catBoard", "white"), "mouse": p("catMouse", "gaming"), "tableTurn": p("catTableTurn", "0").parse::<u32>().unwrap_or(0), "padTurn": p("catPadTurn", "0").parse::<u32>().unwrap_or(0), "left": on(cur, "catLeft", false),
+        "words": s(cur, "catWords"), "table": p("catTable", "white"), "tablePic": s(cur, "catTablePic"), "pad": p("catPad", "grey"), "padPic": s(cur, "catPadPic"), "flip": on(cur, "catFlip", false) });
+    // (what's ticked, of what changes by itself)
+    let on_of = |key: &str, names: bool| -> Vec<String> { ticks_of(cur, key).into_iter().filter(|(i, _)| ticked(s(cur, key), i)).map(|(i, n)| if names { n } else { i }).collect() };
+    let (eyes_from, idles, signs) = (on_of("catEyesOff", false), on_of("catIdleOff", false), on_of("catSignOff", true));
+    // (the rest apart: one json! only takes so many)
+    let rest = json!({ "eyesFrom": eyes_from, "idles": idles, "signs": signs,
+        "mode": p("catMode", "auto"), "keys": on(cur, "catKeys", false), "music": p("catMusic", "sway"), "move": p("catMove", "song"), "notes": on(cur, "catNotes", true), "react": on(cur, "catReact", true), "glow": p("catGlow", "each"), "glowHow": p("catGlowHow", "beam"), "idle": p("catIdle", "sleep"), "nightwear": p("catNightwear", "none"), "sign": s(cur, "catSign").trim(), "drool": on(cur, "catDrool", true), "sleep": p("catSleep", "120").parse::<u32>().unwrap_or(120),
+        "mic": on(cur, "catMic", false), "micName": s(cur, "catMicName"), "gain": p("catMicGain", "2").parse::<f64>().unwrap_or(2.0),
+        "theme": look, "font": theme_font(cur, &look), "bg": crate::lookall::bg_of(cur), "colours": [a, b] });
+    let pct = |k: &str, d: f64| p(k, "").parse::<f64>().unwrap_or(d);
+    let more = json!({ "specSize": pct("catGlassesSize", 100.0), "biteSize": pct("catBiteSize", 100.0), "earSize": pct("catEarSize", 100.0),
+        "wordsFont": s(cur, "catWordsFont"), "wordsLook": p("catWordsLook", "plain"), "wordsColour": s(cur, "catWordsColour"), "wordsLine": on(cur, "catWordsLine", false),
+        "padLook": p("catPadLook", "mouse"), "drumSound": on(cur, "catDrumSound", false), "drumVol": pct("catDrumVol", 60.0) });
+    for x in [rest, more] { if let (Some(a), Value::Object(r)) = (all.as_object_mut(), x) { a.extend(r); } }
+    all
+}
+
 /// The visualiser's colours in OBS: a palette, its own two, or None (your theme's, as the app's)
 pub fn vis_colours(cur: &Map<String, Value>) -> Option<(String, String)> {
     colours_of(cur, s(cur, "visColors"), "visC1", "visC2")
 }
 
-/// A palette by name, or "custom": the two typed in (c1, c2 their keys); "accent" or anything else: None
+/// Two colours: the first and the second
+pub type Pair = (String, String);
+/// The playing song's cover's colours, and the app theme's as they are now, kept for the widgets that take them
+static NOW_COLOURS: std::sync::Mutex<Option<(Pair, Pair)>> = std::sync::Mutex::new(None);
+pub fn now_colours_set(art: Pair, theme: Pair) { *NOW_COLOURS.lock().unwrap() = Some((art, theme)); }
+pub fn now_colours() -> Option<(Pair, Pair)> { NOW_COLOURS.lock().unwrap().clone() }
+
+/// A palette by name, "art" (the cover's), or "custom": the two typed in (c1, c2 their keys); "accent" or anything else: None
 fn colours_of(cur: &Map<String, Value>, which: &str, c1: &str, c2: &str) -> Option<(String, String)> {
     let hex = |k: &str, d: &str| hex_of(cur, k).unwrap_or_else(|| d.to_string());
     let (a, b) = match which {
         "sunset" => ("#ff8a5c", "#ff4f8b"), "ocean" => ("#3ec7ff", "#5a6bff"), "candy" => ("#ff8fd8", "#b48eff"), "mint" => ("#5ef2b8", "#3ab0ff"),
         "fire" => ("#ffb03a", "#ff3d3d"), "gold" => ("#ffd76e", "#ff9f43"), "mono" => ("#f2f2f2", "#9a9aa6"),
         "custom" => return Some((hex(c1, "#8e9bff"), hex(c2, "#ff7ac8"))),
+        "art" => return now_colours().map(|c| c.0),
         _ => return None,
     };
     Some((a.into(), b.into()))
@@ -878,6 +1030,7 @@ pub fn about(id: &str) -> Option<&'static str> {
         "tune" => "A music guessing game. A song plays, and the first viewer to type its name in chat wins.",
         "emoterain" => "Emotes from chat falling down your stream as people use them.",
         "credits" => "A roll of credits for the end of your stream: everyone who followed, subbed, cheered, raided or chatted.",
+        "cat" => "A cat or a dog at a desk on your stream. It types when you type, moves its paw with your mouse, and can talk when you do.",
         "vis" => "A visualiser on your stream that moves with the music that's playing.",
         "answers" => "Answers your chat's common questions for you. When a message has words you choose, like \"what song\", a pop-up on stream answers that viewer by name. Chat itself isn't changed.",
         "games" => "Quick games chat plays by typing, like trivia and unscramble, for a break between games or songs.",
@@ -907,14 +1060,18 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         if let Some(at) = v.iter().take(4).position(|x| x.kind == "note") { v.remove(at); }
     }
     // (One Look for All Your Widgets on: a widget that follows it says so, before its own settings)
-    if matches!(id, "panels" | "cam" | "sponsors" | "vis") && crate::lookall::of(cur).is_some_and(|l| l.takes(id)) {
+    // (and has its switch to keep its own instead, right there)
+    if let Some(l) = crate::lookall::of(cur).filter(|_| matches!(id, "panels" | "cam" | "sponsors" | "vis")) {
         let at = v.iter().position(|x| !matches!(&*x.kind, "wizard" | "suiteprev")).unwrap_or(0);
-        v.insert(at, f("note", "", crate::lookall::NOTE, "", "", ""));
+        let own = !l.takes(id);
+        v.insert(at, f("toggle", &format!("lookOwn_{id}"), "Keep This Widget's Own Look", if own { "On: this uses the look you pick on this page. Switch it off to match your other widgets again." } else { "One Look for All Your Widgets is on, so this takes its theme, colours and font from there. Switch this on to use the look you pick on this page instead." }, if own { "true" } else { "false" }, ""));
+        // (the Sponsor Plug's Style does nothing while it follows: not shown then)
+        if !own && id == "sponsors" { v.retain(|x| x.key != "sponsorStyle"); }
     }
     // (Colours, wherever it is: "Yours" is the app theme's own two, and Your Own shows its two boxes)
     for x in v.iter_mut().filter(|x| x.key == "suiteColors") {
         x.extra = x.extra.replace("accent=Yours", "accent=Your App Theme's");
-        x.note = "Shared by all the Suite's widgets. Your App Theme's means the two colours of OmniPulse's own theme (App & Look), not the album art. Click a pair to use it, or Your Own to choose both colours yourself.".into();
+        x.note = "Shared by all the Suite's widgets. Your App Theme's means the two colours of OmniPulse's own theme (App & Look). Album Art takes them from the cover of the song that's playing, and changes with each song. Click a pair to use it, or Your Own to choose both colours yourself.".into();
     }
     if s(cur, "suiteColors") == "custom" && !v.iter().any(|x| x.key == "suiteC1") {
         if let Some(at) = v.iter().position(|x| x.key == "suiteColors") {
@@ -939,10 +1096,15 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     let gif = match id { "goals" => "gifGoals", "timer" => "gifTimer", "latest" => "gifLatest", "raid" => "gifRaid", "hype" => "gifHype", "voteskip" => "gifVoteskip", "wheel" => "gifWheel", "leaderboard" => "gifLeaderboard", "tune" => "gifTune", _ => "" };
     if let Some(at) = v.iter().position(|x| x.key == "suiteTheme") {
         let pal = if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") };
-        let mut more = vec![f("chips", "suiteColors", "Colours", "Shared by all the Suite's widgets. Your App Theme's follows OmniPulse's own colours (and the album art, if your theme does). Click a pair to use it, or Your Own to choose both colours yourself.", pal, "accent=Your App Theme's|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own")];
+        let mut more = vec![f("chips", "suiteColors", "Colours", "Shared by all the Suite's widgets. Your App Theme's uses OmniPulse's own colours. Album Art takes them from the cover of the song that's playing, and changes with each song. Click a pair to use it, or Your Own to choose both colours yourself.", pal, "accent=Your App Theme's|art=Album Art|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own")];
         if pal == "custom" {
             more.push(f("text", "suiteC1", "First colour", "As hex, like #8e9bff.", s(cur, "suiteC1"), "#8e9bff"));
             more.push(f("text", "suiteC2", "Second colour", "", s(cur, "suiteC2"), "#ff7ac8"));
+        }
+        // (how see-through the panels are, as Now Playing has it; the wheel and the credits have none)
+        if !matches!(id, "wheel" | "credits") {
+            let bg = crate::lookall::bg_of(cur);
+            more.push(f("chips", "suiteBg", "Background", "How see-through the panels are. As Designed keeps each theme's own. Solid hides what's behind them.", &if bg == 0 { "own".to_string() } else { bg.to_string() }, "own=As Designed|100=Solid|90=90%|75=75%|50=50%|25=25%"));
         }
         if !gif.is_empty() {
             more.push(f("text", gif, "A GIF with it", "A GIF's address (from GIPHY or Tenor: right-click the GIF, Copy Image Address), shown with this widget. Leave it empty for none.", s(cur, gif), "https://…/your.gif"));
@@ -955,7 +1117,7 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     }
     // (a widget's page, the same order on each: In OBS (its address, and its Try buttons) at the top, under
     // its preview; then its own settings; then the look every widget shares; then its Timing and Motion)
-    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "answers" | "quotes") {
+    if matches!(id, "goals" | "timer" | "latest" | "raid" | "hype" | "voteskip" | "wheel" | "leaderboard" | "tune" | "emoterain" | "credits" | "vis" | "cat" | "answers" | "quotes") {
         let obs = |x: &Field| x.kind == "addr" || (x.kind == "link" && x.label.starts_with("Try"));
         let (mut top, rest): (Vec<Field>, Vec<Field>) = std::mem::take(&mut v).into_iter().partition(|x| obs(x));
         // (its address first, then its Try buttons)
@@ -965,7 +1127,7 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         if !top.is_empty() { v.push(f("head", "", "In Your Streaming Software", "", "", "")); v.extend(top); }
         if !rest.is_empty() && rest.first().is_some_and(|x| x.kind != "head") { v.push(f("head", "", "Settings", "", "", "")); }
         v.extend(rest);
-        let shared = |k: &str| matches!(k, "suiteTheme" | "suiteColors" | "suiteC1" | "suiteC2" | "fontPick" | "fontCustom" | "gifPlace" | "gifSize") || k.starts_with("gif");
+        let shared = |k: &str| matches!(k, "suiteTheme" | "suiteColors" | "suiteBg" | "suiteC1" | "suiteC2" | "fontPick" | "fontCustom" | "gifPlace" | "gifSize") || k.starts_with("gif");
         let (look, own): (Vec<Field>, Vec<Field>) = std::mem::take(&mut v).into_iter().partition(|x| shared(&x.key));
         v = own;
         if !look.is_empty() {
@@ -1008,7 +1170,7 @@ pub fn sheet(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
     // (the preview: the colours as hex in its note, and whether there's a GIF)
     let col = suite_colours(cur).map(|(a, b)| format!("{a},{b}")).unwrap_or_default();
     let has_gif = !gif.is_empty() && !s(cur, gif).trim().is_empty();
-    for x in v.iter_mut().filter(|x| x.kind == "suiteprev") { x.note = col.clone(); x.n = if has_gif { 1 } else { 0 }; }
+    for x in v.iter_mut().filter(|x| x.kind == "suiteprev") { x.note = col.clone(); x.n = if has_gif { 1 } else { 0 } + 10 * crate::lookall::bg_of(cur) as i32; }
     looks_shown(cur, &mut v);
     (title, colour_pairs(v))
 }
@@ -1159,11 +1321,19 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         // (One Look for All Your Widgets: the Suite's shared look, taken by every widget on stream)
         "look" => ("Look for All Widgets".into(), {
             let on_now = on(cur, "lookAll", false);
+            // (its preview: a few widgets as they'd look, each with its own name for the theme; only the Suite's
+            // own while the switch is off, and not one that keeps its own look)
+            let look = crate::lookall::of(cur);
+            let theme = theme_of(cur);
+            let mut shown: Vec<String> = ["np", "alerts", "chat", "sponsors"].iter().filter(|w| look.as_ref().is_some_and(|l| l.takes(w))).map(|w| format!("{w}={}", crate::lookall::theme_for(w, &theme))).collect();
+            shown.extend(["goals", "latest"].iter().map(|w| format!("{w}={theme}")));
             let mut v = vec![
-                f("toggle", "lookAll", "One Look for All Your Widgets", "Every widget on your stream takes the theme, colours and font you pick below, so they all match. A widget with no theme of that name gets its nearest. Each widget's own look is kept, and comes back when you switch this off.", if on_now { "true" } else { "false" }, ""),
+                f("suiteprev", &shown.join("|"), "", "", "look", &theme),
+                f("toggle", "lookAll", "One Look for All Your Widgets", "Every widget on your stream takes the theme, colours, background and font you pick below, so they all match. A widget with no theme of that name gets its nearest. Each widget's own look is kept, and comes back when you switch this off.", if on_now { "true" } else { "false" }, ""),
                 f("head", "", "The Look", "", "", ""),
                 theme_field(cur),
             ];
+            if !on_now { v.push(f("note", "", "The preview shows the Suite's own widgets, as they always share this look. Switch this on to see the rest take it too.", "", "", "")); }
             if on_now {
                 v.push(f("head", "", "Widgets That Keep Their Own Look", "", "", ""));
                 v.push(f("note", "", "Switch one on and that widget uses the look set on its own page. The Suite's own widgets (goals, the timer, the wheel and the rest) always share the look above.", "", "", ""));
@@ -1334,6 +1504,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         // (the Scene Creator: a whole scene from your pictures, your words, the widgets and frames round your game's
         // HUD, shown by one page. Its editor fills the page; these rows are the column beside it: what's picked, or
         // the scene's own settings when nothing is)
+        "scene" if crate::obslayout::view() => ("Scene Creator (WIP)".into(), obs_layout_rows(cur)),
         "scene" => ("Scene Creator (WIP)".into(), {
             // (the wide scene or the tall one: each with its own settings)
             let tall = crate::scene::tall();
@@ -1397,7 +1568,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 v.push(f("buttons", "", "", "", "", "scene:guide:paste=Paste a New One|scene:guide:choose=Choose a File"));
                 v.push(f("buttons", "", "", "Your frames stay where they are. Move them if your HUD has moved.", "", "scene:guide:forget=Take the Screenshot Away"));
             }
-            v.push(f("chips", "suiteColors", "Frame Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
+            v.push(f("chips", "suiteColors", "Frame Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|art=Album Art|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
             v.push(f("head", "", "Add It to Your Stream", "", "", ""));
             let mut a = if tall { addr("/scene?tall=1", "Click Save first: your stream shows the scene as it was last saved. Then add this address as a Browser source the size of your vertical canvas, 1080 × 1920. A widget in it doesn't need a source of its own any more.") }
                 else { addr("/scene", "Click Save first: your stream shows the scene as it was last saved. Then add this address as a Browser source the size of your canvas, 1920 × 1080. A widget in it doesn't need a source of its own any more.") };
@@ -1412,18 +1583,18 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
         "sponsors" => ("Sponsor Plug".into(), {
             let or = |k: &str, d: &'static str| if s(cur, k).is_empty() { d.to_string() } else { s(cur, k).to_string() };
             // (its preview: the first sponsor (or a made-up one), its name in look, its line in spot)
-            let first = list_items(s(cur, "sponsorList")).into_iter().find(|x| !x.trim().is_empty()).unwrap_or_else(|| "Acme Energy: Code SHWYLIE for 10% off".into());
+            let first = list_items(s(cur, "sponsorList")).into_iter().find(|x| !x.trim().is_empty()).unwrap_or_else(|| "Vex Milk: Code YOU for 10% off".into());
             let (name, line) = first.split_once(':').map(|(a, b)| (a.trim().to_string(), b.trim().to_string())).unwrap_or((first.trim().to_string(), String::new()));
             vec![
                 // (its logo's letter in extra: the first of its name)
                 f("suiteprev", &line, &name, "", "sponsors", &name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "S".into())),
                 f("note", "", "Your sponsors, one at a time (or all together), each with its logo, its name and a line: a code, a link or a deal.", "", "", ""),
-                f("list", "sponsorList", "Your sponsors", "One each, its name, a colon, then its line, like Acme Energy: Code SHWYLIE for 10% off.", s(cur, "sponsorList"), ""),
+                f("list", "sponsorList", "Your sponsors", "One each, its name, a colon, then its line, like Vex Milk: Code YOU for 10% off.", s(cur, "sponsorList"), ""),
                 f("list", "sponsorLogos", "Their logos", "A logo's address for each, in the same order (a PNG with a see-through background is best). Leave one empty for its first letter.", s(cur, "sponsorLogos"), ""),
                 f("text", "sponsorTag", "Heading", "Shown small above each one. Leave it empty for none.", s(cur, "sponsorTag"), "Sponsored by"),
                 f("head", "", "How it looks", "", "", ""),
                 f("chips", "sponsorStyle", "Style", "", &or("sponsorStyle", "card"), "card=Card|pill=Pill|glass=Glass|neon=Neon|comic=Comic|minimal=Minimal"),
-                f("toggle", "sponsorColoured", "In your colours", "The card in the Suite's colours (Widgets' Colours).", if on(cur, "sponsorColoured", false) { "true" } else { "false" }, ""),
+                f("toggle", "sponsorColoured", "In your colours", "The card in the two colours you picked for the Suite's widgets.", if on(cur, "sponsorColoured", false) { "true" } else { "false" }, ""),
                 f("chips", "sponsorAlign", "Alignment", "", &or("sponsorAlign", "left"), "left=Left|centre=Centre|right=Right"),
                 f("chips", "sponsorMotion", "How Each Comes In", "", &or("sponsorMotion", "rise"), "rise=Rise|slide=Slide|flip=Flip|pop=Pop|type=Typewriter|none=None"),
                 f("toggle", "sponsorAll", "All together", "Side by side, not one at a time.", if on(cur, "sponsorAll", false) { "true" } else { "false" }, ""),
@@ -1457,7 +1628,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("chips", "panelLogoColours", "Logo Colours", "", if s(cur, "panelLogoColours").is_empty() { "theme" } else { s(cur, "panelLogoColours") }, "theme=Your Colours|omnipulse=OmniPulse's Own|plain=Plain"),
                 f("head", "", "2. How they look", "", "", ""),
                 f("chips", "panelTheme", "Theme", "", &or("panelTheme", "dark"), "dark=Dark|glass=Glass|neon=Neon|comic=Comic|pastel=Pastel|y2k=Y2K|pixel=Pixel|gradient=Gradient|minimal=Minimal|synthwave=Synthwave|paper=Paper Note|bauhaus=Bauhaus|holo=Holo Foil|terminal=Terminal|watercolour=Watercolour|cyber=Cyber|galaxy=Galaxy|ticket=Ticket"),
-                f("chips", "panelColors", "Colours", "The theme's two colours. Same as Your Widgets uses the Suite widgets' colours.", if s(cur, "panelColors").is_empty() { "suite" } else { s(cur, "panelColors") }, "suite=Same as Your Widgets|accent=OmniPulse's Look|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"),
+                f("chips", "panelColors", "Colours", "The theme's two colours. Same as Your Widgets uses the Suite widgets' colours.", if s(cur, "panelColors").is_empty() { "suite" } else { s(cur, "panelColors") }, "suite=Same as Your Widgets|accent=OmniPulse's Look|art=Album Art|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"),
             ]);
             // (the logo's colours: only with its panel on)
             if !on(cur, "panelPowered", true) { v.retain(|x| x.key != "panelLogoColours"); }
@@ -1507,7 +1678,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(f("chips", "camShape", "Frame Shape", "", &or("camShape", "rounded"), "rounded=Rounded|square=Square|circle=Circle|hex=Hexagon|arch=Arch"));
             v.push(f("chips", "camBorder", "Border", "", &or("camBorder", "glow"), "thin=Thin|thick=Thick|double=Double|glow=Glow|neon=Neon Tube|gradient=Gradient|duo=Two-Tone|brackets=Corner Brackets|edge=Edge Light|dashed=Dashed|dotted=Dotted|comic=Comic|glass=Glass"));
             v.push(f("chips", "camThick", "Line", "How heavy the border is.", &or("camThick", "normal"), "thin=Thin|normal=Normal|thick=Thick|heavy=Heavy"));
-            v.push(f("chips", "suiteColors", "Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
+            v.push(f("chips", "suiteColors", "Colours", "Shared with the Suite's widgets.", if s(cur, "suiteColors").is_empty() { "accent" } else { s(cur, "suiteColors") }, "accent=Yours|art=Album Art|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
             v.push(f("head", "", "Extras", "", "", ""));
             v.push(f("chips", "camAnim", "Animation", "Something moving on the frame. Still keeps it calm.", &or("camAnim", "none"), "none=Still|light=A Light Running Round|pulse=Slow Pulse|breathe=Breathing|hue=Colours Shifting|flash=A Flash Now and Then"));
             v.push(f("chips", "camDecor", "Decoration", "Something more around the frame.", &or("camDecor", "none"), "none=None|ticks=Corner Ticks|bars=Top and Bottom Bars|sparkle=Sparkles"));
@@ -1932,7 +2103,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             }
             v }),
         "answers" => ("Quick Answers".into(), vec![
-            f("suiteprev", &qa_list(s(cur, "qaList")).first().map(|a| a.1.replace("{user}", "PixelPanda").replace("{song}", "A Song You Love by Your Favourite Artist")).unwrap_or_default(), "", "", "answers", &theme_of(cur)),
+            f("suiteprev", &qa_list(s(cur, "qaList")).first().map(|a| a.1.replace("{user}", "ZiplineZoe").replace("{song}", "A Song You Love by Your Favourite Artist")).unwrap_or_default(), "", "", "answers", &theme_of(cur)),
             theme_field(cur),
             f("note", "", "A pop-up on your stream that answers a viewer by name. When a message has the words you list, it shows @their name and your answer. It never hides or skips a message: your chat stays as it is.", "", "", ""),
             f("answers", "qaList", "Your Answers", "", if s(cur, "qaList").trim().is_empty() { QA_DEFAULT } else { s(cur, "qaList") }, if on(cur, "qaChat", false) { "1" } else { "0" }),
@@ -1976,6 +2147,125 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             v.push(addr("/wheel", "About 1040 × 1120."));
             v
         }),
+        "cat" => ("Desk Pet (WIP)".into(), {
+            let p = |k: &str, d: &str| -> String { let v = n(cur, k); if v.is_empty() { d.to_string() } else { v } };
+            let t = |k: &str, d: bool| if on(cur, k, d) { "true" } else { "false" };
+            let was = |spot: &str| cat_was(cur, spot);
+            // (a picture of yours: chosen and turned in the choice's own card)
+            let pic = |key: &str, pic: &str, act: &str, fits: &str, x: Field| {
+                if p(key, "") != "own" { return x; }
+                let has = !s(cur, pic).is_empty();
+                with(x, &format!("PNG, JPG, GIF or WebP. A wide one fits best, as it's cropped to {fits}."), &if has { format!("pet:{act}=Choose Another Picture|pet:turn:{act}=Rotate It") } else { format!("pet:{act}=Choose a Picture") })
+            };
+            let glow = f("chips", "catGlow", "Neon Glow", "Lights up a neon outline around your pet when someone follows, subs, gifts, cheers, donates or raids. Your Colours are the two in Look for All Widgets.", &p("catGlow", "each"), "off=Off|each=A Colour for Each|colours=Your Colours");
+            let glow = if p("catGlow", "each") == "off" { glow } else { with(glow, "Click one to see it, here and on your stream.", "call:suiteTest:glowfollow=Follow|call:suiteTest:glowsub=Sub|call:suiteTest:glowgift=Gifted Subs|call:suiteTest:glowbits=Cheer|call:suiteTest:glowdonation=Donation|call:suiteTest:glowraid=Raid") };
+            let mut v = vec![
+                f("suiteprev", "", "", "", "cat", &theme_of(cur)),
+                addr("/pet", "Add it as a Browser source, 800 × 600. Around it is see-through. What you pick below shows on stream once you click Save."),
+                f("note", "", "It hears your keys and your mouse only while your streaming software has it open, or you're on this page. Your stream sees which side of the keyboard you hit, never what you type. It's new and still being built (WIP).", "", "", ""),
+                f("head", "", "Your Pet", "", "", ""),
+                f("chips", "catAnimal", "Animal", "", &p("catAnimal", "cat"), "cat=Cat|dog=Dog"),
+                if p("catAnimal", "cat") == "dog" {
+                    f("chips", "catDog", "Breed", "In Your Colours uses the two colours in Look for All Widgets.", &p("catDog", "corgi"), "corgi=Corgi|shiba=Shiba Inu|husky=Husky|golden=Golden Retriever|shepherd=German Shepherd|collie=Collie|beagle=Beagle|dalmatian=Dalmatian|pug=Pug|frenchie=French Bulldog|poodle=Poodle|own=In Your Colours")
+                } else {
+                    f("chips", "catFur", "Breed and Coat", "In Your Colours uses the two colours in Look for All Widgets.", &p("catFur", "white"), "white=White|ginger=Ginger|black=Black|grey=Grey Tabby|calico=Calico|tuxedo=Tuxedo|siamese=Siamese|cream=Scottish Fold|coon=Maine Coon|own=In Your Colours")
+                },
+                f("chips", "catEyes", "Eyes", "They follow your mouse.", &p("catEyes", "dots"), PET_EYES),
+                f("chips", "catEyesBy", "Changing Eyes", "Now and Then swaps them every 15 to 45 seconds. With What Happens gives it hearts for a follow, stars for a sub, sparkles for a cheer or a donation and wide eyes for a raid. They also narrow when you type fast, close happily when the music's loud and droop before it falls asleep.", &p("catEyesBy", "off"), "off=Always the Same|random=Now and Then|react=With What Happens|both=Both"),
+                f("chips", "catFace", "Face Spacing", "Fits What It Wears moves the mouth down to make room for glasses and for what's in its mouth.", &p("catFace", "auto"), "auto=Fits What It Wears|classic=Classic|roomy=Spread Out|close=Close Together"),
+                f("head", "", "What It Wears", "", "", ""),
+                f("chips", "catHat", "Hat", "Your pet can wear something from each of these at once. With the beanie, the ears poke out through it.", &p("catHat", was("hat")), "none=None|beanie=Beanie|santa=Santa Hat|cowboy=Cowboy Hat|wizard=Wizard Hat|tophat=Top Hat|chef=Chef's Hat|propeller=Propeller Cap|crown=Crown|party=Party Hat|cone=Traffic Cone|halo=Halo|duck=Rubber Duck|egg=Fried Egg"),
+                f("chips", "catGlasses", "Glasses", "", &p("catGlasses", was("glasses")), "none=None|glasses=Glasses|shades=Thug Life Glasses|hearts=Heart Glasses|3d=3D Glasses|monocle=Monocle|patch=Eye Patch"),
+                f("chips", "catBite", "In Its Mouth", "It moves with its mouth when you talk. Bubble Gum blows up and pops with your music.", &p("catBite", "none"), "none=Nothing|joint=Joint|cigar=Cigar|lolly=Lollipop|gum=Bubble Gum|rose=Rose|fish=Fish|bone=Bone"),
+                f("chips", "catEar", "By Its Ear", "", &p("catEar", was("ear")), "none=Nothing|bow=Bow|flower=Flower|star=Star|leaf=Weed Leaf"),
+                f("toggle", "catPhones", "Headphones", "They light up with your music.", t("catPhones", was("phones") == "true"), ""),
+                f("head", "", "The Desk", "", "", ""),
+                f("text", "catWords", "Words on the Desk", "Like your name. Leave it empty for none.", s(cur, "catWords"), "Your name"),
+                pic("catTable", "catTablePic", "desk", "fill the desk", f("chips", "catTable", "Desk", "See-Through leaves only the edge of the desk, so your stream shows under it.", &p("catTable", "white"), "white=White|wood=Wood|colours=Your Colours|theme=In Your Theme|own=Your Picture|clear=See-Through")),
+                pic("catPad", "catPadPic", "pad", "fill the mousepad", f("chips", "catPad", "Mousepad", "Your Colours are the two in Look for All Widgets.", &p("catPad", "grey"), "grey=Grey|colours=Your Colours|paws=Paw Prints|check=Checkers|own=Your Picture")),
+                f("chips", "catBoard", "Keyboard", "Pastel uses the two colours in Look for All Widgets.", &p("catBoard", "white"), "white=White|dark=Dark|retro=Retro|rainbow=Rainbow|candy=Pastel|typewriter=Typewriter"),
+                f("chips", "catMouse", "Mouse", "Only the two gaming ones show your thumb buttons.", &p("catMouse", "gaming"), "gaming=Gaming, White|dark=Gaming, Dark|simple=Round|retro=Retro|rodent=A Real Mouse"),
+                f("chips", "catPadLook", "Controller", "It's made to match, buttons and all. Your desk and your mousepad stay as they are.", &p("catPadLook", "mouse"), "mouse=Matches Your Mouse|board=Matches Your Keyboard"),
+                f("toggle", "catLeft", "Left-Handed", "Your pet holds the mouse in its other paw, and the keyboard swaps sides.", t("catLeft", false), ""),
+                f("toggle", "catFlip", "Mirror the Desk", "The desk slopes the other way, for the other corner of your stream. Your pet keeps the mouse in the same paw.", t("catFlip", false), ""),
+                f("head", "", "What It Does", "", "", ""),
+                f("chips", "catMode", "Playing With", "Whatever You're Using swaps to the controller when you pick one up.", &p("catMode", "auto"), "auto=Whatever You're Using|desk=Keyboard and Mouse|keys=Keyboard, Both Paws|pad=Controller|bongos=Bongos"),
+                f("note", "", "If the paws stop typing while OBS or a game is in front, that program is running as administrator, and Windows hides your keys and clicks from OmniPulse. Run it normally, or right-click OmniPulse and choose Run as administrator too. The mouse still moves either way.", "", "", ""),
+                f("toggle", "catKeys", "Show Game Keys", "Lights up the real key when you press Q, W, E, R, A, S, D, Space or 1 to 7. Only while a game is full screen, so nothing you type elsewhere shows. With this off, the key that lights isn't the one you pressed.", t("catKeys", false), ""),
+                f("chips", "catMusic", "With Your Music", "It moves to the song's own beat. A song OmniPulse hasn't played before takes about 20 seconds to learn. Until then, your pet listens and decides if it likes it.", &p("catMusic", "sway"), "off=Nothing|sway=Dance|drum=Drum on the Beat"),
+                f("chips", "catMove", "How Much It Moves", "Follow the Song nods lightly in the quiet parts and headbangs in the loud ones, always on the beat.", &p("catMove", "song"), "song=Follow the Song|small=A Little|normal=Normal|big=A Lot"),
+                f("toggle", "catNotes", "Music Notes", "Little notes float up while it dances.", t("catNotes", true), ""),
+                f("toggle", "catReact", "Cheer for Your Viewers", "It throws its paws up for a follow, a sub or a raid.", t("catReact", true), ""),
+                glow,
+                f("head", "", "When You're Away", "", "", ""),
+                f("chips", "catSleep", "After", "When you haven't touched anything for this long.", &p("catSleep", "120"), "0=Never|30=30 Seconds|60=1 Minute|120=2 Minutes|300=5 Minutes|600=10 Minutes|1200=20 Minutes|1800=30 Minutes"),
+                f("head", "", "Your Voice", "", "", ""),
+                f("toggle", "catMic", "Talk When You Talk", "Its mouth moves with your microphone. It matches the sounds you make, so a long \"ooo\" stays round and an \"aah\" opens wide. It never works out your words, and nothing is recorded or sent anywhere.", t("catMic", false), ""),
+            ];
+            if p("catGlow", "each") != "off" {
+                if let Some(at) = v.iter().position(|x| x.key == "catGlow") {
+                    v.insert(at + 1, f("chips", "catGlowHow", "How It Glows", "Beam of Light runs around the outline, and in time with your music while a song plays.", &p("catGlowHow", "beam"), "beam=Beam of Light|twin=Two Beams|draw=Draws Itself On|beat=Flashes on the Beat|breathe=Breathes|steady=Steady"));
+                }
+            }
+            // (what goes with something picked above it: right under it)
+            let mut under = |key: &str, more: Vec<Field>| if let Some(at) = v.iter().position(|x| x.key == key) { for (i, x) in more.into_iter().enumerate() { v.insert(at + 1 + i, x); } };
+            let size = |key: &str, label: &str| f("slide", key, label, "", &p(key, "100"), "50|200|%");
+            if !matches!(p("catGlasses", was("glasses")).as_str(), "" | "none") { under("catGlasses", vec![size("catGlassesSize", "Glasses Size")]); }
+            if p("catBite", "none") != "none" { under("catBite", vec![size("catBiteSize", "Mouth Item Size")]); }
+            if !matches!(p("catEar", was("ear")).as_str(), "" | "none") { under("catEar", vec![size("catEarSize", "Ear Item Size")]); }
+            if !s(cur, "catWords").trim().is_empty() {
+                let look = p("catWordsLook", "plain");
+                let mut w = vec![
+                    f("chips", "catWordsFont", "Words Font", "Same as Your Widgets uses the font in Look for All Widgets.", s(cur, "catWordsFont"), &std::iter::once("=Same as Your Widgets".to_string()).chain(FONTS.iter().map(|n| format!("{n}={n}"))).collect::<Vec<_>>().join("|")),
+                    f("chips", "catWordsLook", "Letter Colours", "Your Colours are the two in Look for All Widgets.", &look, "plain=Matches the Desk|own=One Colour|blend=Your Colours, Blended|turns=Your Colours, in Turn|rainbow=Rainbow"),
+                ];
+                if look == "own" { let mut c = f("colour", "catWordsColour", "Letter Colour", "", s(cur, "catWordsColour"), "#000000"); c.n = 0; w.push(c); }
+                w.push(f("toggle", "catWordsLine", "Letter Outline", "A line around each letter, so they stand out on wood or a picture.", if on(cur, "catWordsLine", false) { "true" } else { "false" }, ""));
+                under("catWords", w);
+            }
+            if p("catMode", "auto") == "bongos" || p("catMusic", "sway") == "drum" {
+                let on_ = on(cur, "catDrumSound", false);
+                let mut w = vec![f("toggle", "catDrumSound", "Bongo Sound", "A soft tap each time a paw hits a drum. You hear it from your streaming software, not here. To set how loud it is in OBS too, tick Control Audio via OBS on the Browser source.", if on_ { "true" } else { "false" }, "")];
+                if on_ { w.push(f("slide", "catDrumVol", "Bongo Volume", "", &p("catDrumVol", "60"), "5|100|%")); }
+                under("catMusic", w);
+            }
+            if p("catEyesBy", "off") != "off" {
+                if let Some(at) = v.iter().position(|x| x.key == "catEyesBy") { v.insert(at + 1, ticks(cur, "catEyesOff", "Eyes It Can Use", "Click one to tick or untick it. It never shows the ones that aren't ticked.")); }
+            }
+            if p("catSleep", "120") != "0" {
+                if let Some(at) = v.iter().position(|x| x.key == "catSleep") {
+                    let idle = p("catIdle", "sleep");
+                    v.insert(at + 1, f("chips", "catIdle", "What It Does Then", "Surprise Me picks a different one each time you go.", &idle, &format!("{PET_IDLES}|mix=Surprise Me")));
+                    let mut more = Vec::new();
+                    // (what's under it: for the one picked, or each one ticked)
+                    let does = |id: &str| idle == id || (idle == "mix" && ticked(s(cur, "catIdleOff"), id));
+                    if idle == "mix" { more.push(ticks(cur, "catIdleOff", "What It Can Do", "Click one to tick or untick it. Surprise Me only picks from the ones that are ticked.")); }
+                    if does("sleep") {
+                        more.push(f("chips", "catNightwear", "Wears to Bed", "It puts these on when it falls asleep, in place of its hat or its glasses.", &p("catNightwear", "none"), "none=Nothing Extra|mask=Sleep Mask|cap=Nightcap|both=Both"));
+                        more.push(f("toggle", "catDrool", "Drool", "Every so often while it's asleep.", t("catDrool", true), ""));
+                    }
+                    if does("sign") {
+                        more.push(f("text", "catSign", "What the Sign Says", "Up to 60 letters. Leave it empty for a funny one, a different one each time.", s(cur, "catSign"), "Your own words"));
+                        if s(cur, "catSign").trim().is_empty() { more.push(ticks(cur, "catSignOff", "Funny Signs", "Click one to tick or untick it. It never holds up the ones that aren't ticked.")); }
+                    }
+                    for (i, x) in more.into_iter().enumerate() { v.insert(at + 2 + i, x); }
+                }
+            }
+            if on(cur, "catMic", false) {
+                let mics = crate::cat::mics();
+                let ids: Vec<String> = mics.iter().map(|m| crate::cat::mic_id(m)).collect();
+                let now = s(cur, "catMicName");
+                let mut c = f("choose", "catMicName", "Microphone", if now.is_empty() || ids.iter().any(|i| i == now) { "" } else { "The one you picked isn't plugged in now." }, now, &format!("=Windows' Own Choice{}", ids.iter().map(|i| format!("|{i}={i}")).collect::<String>()));
+                c.n = if now.is_empty() { 0 } else { ids.iter().position(|i| i == now).map_or(-1, |i| i as i32 + 1) };
+                v.push(c);
+                v.push(f("chips", "catMicGain", "Sensitivity", "Pick a higher one if its mouth hardly opens, a lower one if it moves with background noise.", &p("catMicGain", "2"), "1=Low|2=Normal|4=High|8=Very High"));
+            }
+            v.push(f("head", "", "Theme and Credit", "", "", ""));
+            v.push(theme_field(cur));
+            v.push(f("link", "", "Bongobs Cat Plugin", "This widget is inspired by the OBS plugin by Weng Y.", "", "url:https://obsproject.com/forum/resources/bongobs-cat-plugin.992/"));
+            v.push(f("note", "", "It's also inspired by Bongo Cat, first drawn by StrayRogue and given its bongos by DitzyFlama. OmniPulse isn't affiliated with any of them.", "", "", ""));
+            v
+        }),
         // (the GPU scenes in OBS: its address made from what's picked)
         "vis" => {
             let pick = |k: &str, d: &'static str| -> String { let v = s(cur, k); if v.is_empty() { d.to_string() } else { v.to_string() } };
@@ -1991,7 +2281,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
             let flat = !matches!(scene.as_str(), "smoke" | "swarm" | "ink");
             if flat {
                 let pal = if s(cur, "visColors").is_empty() { "accent" } else { s(cur, "visColors") };
-                v.push(f("chips", "visColors", "Colours", "Your App Theme's means the two colours of OmniPulse's own theme (App & Look), never the album art's. Click a pair to use it, or Your Own to choose both colours yourself.", pal, "accent=Your App Theme's|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
+                v.push(f("chips", "visColors", "Colours", "Your App Theme's means the two colours of OmniPulse's own theme (App & Look). Album Art takes them from the cover of the song that's playing. Click a pair to use it, or Your Own to choose both colours yourself.", pal, "accent=Your App Theme's|art=Album Art|sunset=Sunset|ocean=Ocean|candy=Candy|mint=Mint|fire=Fire|gold=Gold|mono=Mono|custom=Your Own"));
                 if pal == "custom" {
                     v.push(f("text", "visC1", "First colour", "As hex, like #8e9bff.", s(cur, "visC1"), "#8e9bff"));
                     v.push(f("text", "visC2", "Second colour", "", s(cur, "visC2"), "#ff7ac8"));
@@ -2003,7 +2293,7 @@ fn sheet_of(id: &str, cur: &Map<String, Value>) -> (String, Vec<Field>) {
                 f("chips", "visScale", "Detail", "Lower draws it smaller and stretches it to fit, for less work on your graphics card.", &scale, "0.5=Low|0.75=Medium|1=Full"),
                 f("chips", "visFps", "Frame Rate", "", &fps, "30=30 a Second|60=60 a Second"),
                 f("toggle", "visOffset", "Keep in time with OmniPulse Offset", "Holds it back by the Offset's delay, so it lands with what viewers hear. This only applies while OmniPulse Offset is on.", if on(cur, "visOffset", true) { "true" } else { "false" }, ""),
-                f("note", "", "It rests while nothing's playing, and the app only reads the music while your streaming software has it open.", "", "", ""),
+                f("note", "", "It disappears while nothing's playing, and the app only reads the music while your streaming software has it open.", "", "", ""),
             ]);
             ("Visualiser".into(), v)
         }
@@ -2698,6 +2988,47 @@ mod tests {
         assert_eq!((light("twitch"), light("kick"), light("software"), light("youtube"), light("tiktok"), light("tips")), ("ok", "off", "warn", "off", "off", "off"));
         assert_eq!(t[0].3, "Me");
         assert!(method("link:kick:bot") == Some("signInKickBotCopy") && method("out:twitch:channel") == Some("signOutChannel"));
+    }
+}
+
+#[cfg(test)]
+mod pet_tests {
+    use serde_json::{json, Value};
+
+    /// Everything the Desk Pet's page offers is drawn, every breed that's drawn is offered, and each choice can be kept
+    #[test]
+    fn what_the_pet_offers_is_what_it_draws() {
+        let html = include_str!("../../core/widget/cat.html");
+        let manifest = include_str!("../../../plugins/chatbot/manifest.json");
+        let page = |v: Value| super::sheet("cat", v.as_object().unwrap()).1;
+        let mut lines = page(json!({ "catAnimal": "dog", "catIdle": "mix", "catMic": true, "catGlasses": "shades", "catBite": "lolly", "catEar": "bow", "catWords": "Hi", "catWordsLook": "own", "catMode": "bongos", "catDrumSound": true }));
+        lines.extend(page(json!({ "catAnimal": "cat", "catIdle": "sign", "catEyesBy": "both" })));
+        let ids = |key: &str| -> Vec<String> { lines.iter().find(|x| x.key == key).unwrap_or_else(|| panic!("{key} isn't on the page")).extra.split('|').filter_map(|o| o.split_once('=')).map(|o| o.0.to_string()).collect() };
+        for (list, key) in [("const DOGS = {", "catDog"), ("const CATS = {", "catFur")] {
+            let from = html.find(list).unwrap() + list.len();
+            let drawn: Vec<&str> = html[from..from + html[from..].find("  };").unwrap()].lines().filter_map(|l| l.trim().split_once(": {")).map(|l| l.0).collect();
+            assert!(drawn.len() >= 9, "{key}: {drawn:?}");
+            let offered = ids(key);
+            for d in &drawn { assert!(offered.iter().any(|o| o == d), "{key}: {d} is drawn but can't be picked"); }
+            for o in offered.iter().filter(|o| *o != "own") { assert!(drawn.contains(&o.as_str()), "{key}: {o} can be picked but isn't drawn"); }
+        }
+        // (each spot's first choice is what's drawn when nothing else is)
+        for key in ["catHat", "catGlasses", "catBite", "catEar", "catEyes", "catBoard", "catMouse", "catGlowHow", "catIdle", "catNightwear", "catFace"] {
+            for id in ids(key).iter().skip(1).filter(|o| !matches!(o.as_str(), "none" | "classic" | "steady")) {
+                assert!(html.contains(&format!("\"{id}\"")) || html.contains(&format!(" {id}: {{")), "{key}: {id} can be picked but isn't drawn");
+            }
+        }
+        // (ticks: all of them to start with; one unticked is gone from what the pet's told; the last one stays)
+        let cur = json!({ "catIdle": "mix", "catEyesBy": "random" }).as_object().unwrap().clone();
+        let two = || (String::from("#000000"), String::from("#ffffff"));
+        assert_eq!(super::cat_config(&cur, two())["idles"].as_array().unwrap().len(), ids("catIdle").len() - 1);
+        let mut cur2 = cur.clone();
+        for id in ids("catIdle").iter().filter(|i| !matches!(i.as_str(), "mix" | "knock")) { let v = super::tick(&cur2, "catIdleOff", id).unwrap(); cur2.insert("catIdleOff".into(), json!(v)); }
+        assert_eq!(super::cat_config(&cur2, two())["idles"], json!(["knock"]));
+        assert!(super::tick(&cur2, "catIdleOff", "knock").is_none());
+        cur2.insert("catIdleOff".into(), json!(super::tick(&cur2, "catIdleOff", "book").unwrap()));
+        assert_eq!(super::cat_config(&cur2, two())["idles"], json!(["book", "knock"]));
+        for x in lines.iter().filter(|x| x.key.starts_with("cat")) { assert!(manifest.contains(&format!("\"key\": \"{}\"", x.key)), "{} isn't kept", x.key); }
     }
 }
 

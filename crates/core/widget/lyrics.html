@@ -114,15 +114,17 @@
     caveat: "Caveat", dancing: "Dancing Script", playfair: "Playfair Display", rubik: "Rubik", fredoka: "Fredoka", luckiest: "Luckiest Guy", russo: "Russo One",
   };
   function fontOf(f) {
-    if (GOOGLE[f]) {
+    // (a name that isn't in the list: the font of the look for all your widgets, a Google Font)
+    const name = GOOGLE[f] || (f && !SYSTEM[f] ? String(f).replace(/["\\]/g, "") : "");
+    if (name) {
       if (loadedFont !== f) {
         loadedFont = f;
         const l = document.createElement("link");
         l.rel = "stylesheet";
-        l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(GOOGLE[f]) + ":wght@400;700;800;900&display=swap";
+        l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(name) + ":wght@400;700;800;900&display=swap";
         document.head.appendChild(l);
       }
-      return '"' + GOOGLE[f] + '", system-ui, sans-serif';
+      return '"' + name + '", system-ui, sans-serif';
     }
     return SYSTEM[f] || SYSTEM.sans;
   }

@@ -95,23 +95,38 @@ pub fn measure(source: Box<dyn MediaSource>, ext: Option<&str>, duration_ms: Opt
 }
 
 /// Decodes `source` to mono samples (its channels averaged), up to `max_secs` (blocking): for rhythm.rs
+/// How alerts' sounds are measured now (kept with each one's levels: one measured another way is done again)
+pub const LEVELS_V: u64 = 2;
+
 /// An alert's sound, measured as the web app's alertMeasure (js/alertmedia.js) does when it's added: its
 /// peak, its loudest 400 ms, its length, its shape (160 points), and the gain that brings its loudest
-/// moment to -16 dB without its peak going over -1 dB (half-dB steps, -24 to +18)
-pub fn alert_levels(kind: &str) -> Result<serde_json::Value, String> {
+/// moment to -16 dB (half-dB steps, -24 to +18). A short, sharp sound's peaks may go up to 5 dB over: what plays
+/// it holds them down. Measured over what's kept of it (`tstart` and `tend` ms trimmed off); its shape and
+/// length are the whole sound's
+pub fn alert_levels(kind: &str, tstart: u64, tend: u64) -> Result<serde_json::Value, String> {
     let bytes = crate::widget::alert_media_bytes(kind, "sound")?;
     let (x, rate) = decode_mono(Box::new(std::io::Cursor::new(bytes)), None, 600.0)?;
-    if x.is_empty() || rate == 0 { return Err("that sound is empty".into()); }
+    levels_of(&x, rate, tstart, tend)
+}
+
+fn levels_of(all: &[f32], rate: u32, tstart: u64, tend: u64) -> Result<serde_json::Value, String> {
+    if all.is_empty() || rate == 0 { return Err("that sound is empty".into()); }
+    let ms = (all.len() as f64 * 1000.0 / rate as f64).round() as u64;
+    let at = |t: u64| ((t as f64 / 1000.0 * rate as f64) as usize).min(all.len());
+    let (from, to) = (at(tstart), all.len() - at(tend));
+    let kept = if from < to { &all[from..to] } else { all };
+    let x = all;
     let n = x.len();
-    let mut peak = 0f32;
     let mut env = vec![0f32; 160];
     let per = n.div_ceil(env.len()).max(1);
     for (i, v) in x.iter().enumerate() {
         let a = v.abs();
-        if a > peak { peak = a; }
         let b = (i / per).min(159);
         if a > env[b] { env[b] = a; }
     }
+    let x = kept;
+    let n = x.len();
+    let peak = x.iter().fold(0f32, |p, v| p.max(v.abs()));
     let (win, hop) = ((rate as f64 * 0.4).round() as usize, (rate as f64 * 0.1).round().max(1.0) as usize);
     let mut loud = 0f64;
     let mut start = 0;
@@ -124,12 +139,13 @@ pub fn alert_levels(kind: &str) -> Result<serde_json::Value, String> {
     }
     let db = |v: f64| if v > 0.0 { 20.0 * v.log10() } else { -96.0 };
     let (peak_db, loud_db) = (db(peak as f64), db(loud));
-    let auto = ((-16.0 - loud_db).min(-1.0 - peak_db).clamp(-24.0, 18.0) * 2.0).round() / 2.0;
+    let auto = ((-16.0 - loud_db).min(5.0 - peak_db).clamp(-24.0, 18.0) * 2.0).round() / 2.0;
     Ok(serde_json::json!({
         "auto": auto,
         "peak": (peak_db * 10.0).round() / 10.0,
         "loud": (loud_db * 10.0).round() / 10.0,
-        "ms": (n as f64 * 1000.0 / rate as f64).round() as u64,
+        "ms": ms,
+        "v": LEVELS_V,
         "env": env.iter().map(|v| (*v as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
     }))
 }
@@ -864,12 +880,21 @@ mod alert_level_tests {
         let src = dir.join("tone.wav");
         std::fs::write(&src, wav).unwrap();
         crate::widget::alert_media_set("follow", "sound", &src.display().to_string()).unwrap();
-        let m = super::alert_levels("follow").unwrap();
+        let m = super::alert_levels("follow", 0, 0).unwrap();
         // peak -6 dB; its loudest 400 ms (a sine's RMS) about -9 dB; brought to -16: about -7
         assert!((m["peak"].as_f64().unwrap() + 6.0).abs() < 0.3, "{m}");
         assert!((m["loud"].as_f64().unwrap() + 9.0).abs() < 0.3, "{m}");
         assert!((m["auto"].as_f64().unwrap() + 7.0).abs() < 0.6, "{m}");
         assert!((m["ms"].as_u64().unwrap() as i64 - 1000).abs() < 20);
+        // (a loud second then a quiet one: with the loud one trimmed off, the quiet one's level counts; the
+        // length and shape stay the whole sound's)
+        let two: Vec<f32> = (0..rate * 2).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * if i < rate { 0.5 } else { 0.05 }).collect();
+        let (whole, cut) = (super::levels_of(&two, rate, 0, 0).unwrap(), super::levels_of(&two, rate, 1000, 0).unwrap());
+        assert!((whole["auto"].as_f64().unwrap() + 7.0).abs() < 0.6 && (cut["auto"].as_f64().unwrap() - 13.0).abs() < 0.6, "{} {}", whole["auto"], cut["auto"]);
+        assert_eq!((whole["ms"].clone(), whole["env"].clone()), (cut["ms"].clone(), cut["env"].clone()));
+        // (a click: brought up, its peak held to 5 dB over at most)
+        let click: Vec<f32> = (0..rate).map(|i| if i < 200 { 0.9 } else { 0.0 }).collect();
+        assert!(super::levels_of(&click, rate, 0, 0).unwrap()["auto"].as_f64().unwrap() <= 6.0);
         *crate::DATA_DIR.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&dir);
     }

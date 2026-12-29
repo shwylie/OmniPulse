@@ -16,7 +16,11 @@
 <title>OmniPulse Visualiser</title>
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  html, body { transition: background-color 0.5s; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; transition: opacity 0.5s; }
+  /* (nothing playing: gone, its black too) */
+  html.rest, html.rest body { background: transparent !important; }
+  html.rest canvas { opacity: 0; }
   #note { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: #fff; font: 600 2.4vh "Segoe UI", system-ui, sans-serif; opacity: 0.85; text-align: center; max-width: 80vw; }
 </style>
 </head>
@@ -40,6 +44,23 @@
   const OFFSET = Q.has("offset") ? Q.get("offset") !== "0" : opts.offset !== false;
   const note = (t) => { document.getElementById("note").textContent = t || ""; };
   const canvas = document.getElementById("c");
+  // (the music paused or stopped, or OmniPulse closed: faded out, still moving, then nothing drawn at all, till it plays
+  // again. A moment's wait first, so the gap between two songs doesn't blink it. Says whether to draw)
+  const LIVE = Q.has("live"), GRACE = 700, FADE = 600;
+  let stoppedAt = performance.now() - GRACE - FADE;
+  document.documentElement.classList.add("rest");
+  const showing = (playing, now, wipe) => {
+    const rest = document.documentElement.classList;
+    if (playing) { stoppedAt = 0; rest.remove("rest"); canvas.style.visibility = ""; if (LIVE) note(""); return true; }
+    if (!stoppedAt) stoppedAt = now;
+    if (now - stoppedAt < GRACE) return true;
+    rest.add("rest");
+    if (LIVE) note("Play a song to see it here.");
+    if (now - stoppedAt < GRACE + FADE) return true;
+    canvas.style.visibility = "hidden";
+    if (wipe) wipe();
+    return false;
+  };
   // ---------- the app's own styles (Bars, Mirror, Peaks, Blocks, Dots, Wave, Centre, Halo): drawn in 2D, from the
   // same sound, held back by the same Offset; see-through, so they lay over the stream as they are ----------
   const FLAT = ["bars", "mirror", "peaks", "blocks", "dots", "wave", "solid", "centre", "halo"];
@@ -50,7 +71,7 @@
     const g = canvas.getContext("2d");
     const N = 48;
     let bands = new Array(N).fill(0), shown = new Array(N).fill(0), tops = new Array(N).fill(0).map(() => ({ v: 0, held: 0, fall: 0 }));
-    let c1 = "#8e9bff", c2 = "#b48eff", playing = false, delay = 0, idle = 0, kick = 0, cover = null, coverN = -1, off = false;
+    let c1 = "#8e9bff", c2 = "#b48eff", playing = false, delay = 0, kick = 0, cover = null, coverN = -1, off = false;
     // (its own colours, as picked in the app: else your theme's, from /now.json; and how long a trail it leaves)
     const OWN = Array.isArray(opts.colours) && opts.colours.length === 2 ? opts.colours : null;
     if (OWN) { c1 = OWN[0]; c2 = OWN[1]; }
@@ -76,7 +97,7 @@
         playing = !!r.playing;
         if (r.frame && (!queue.length || r.frame.t > queue[queue.length - 1].t)) { queue.push(r.frame); while (queue.length > 400) queue.shift(); }
         if (r.art !== coverN && SCENE === "halo") { coverN = r.art; const img = new Image(); img.onload = () => { cover = img; }; img.src = "/vis/art.png?n=" + coverN; }
-      } catch (e) {}
+      } catch (e) { playing = false; }
       setTimeout(poll, 33);
     }
     async function look() {
@@ -162,9 +183,7 @@
       while (queue.length && queue[0].t <= at) f = queue.shift();
       if (f && f !== latest) { latest = f; bands = spectrumOf(f); }
       if (!playing) bands = bands.map((v) => v * 0.9);
-      // (resting while nothing's playing: the last frame held, after a moment)
-      idle = playing ? 0 : idle + 1;
-      if (idle > FPS * 3) return;
+      if (!showing(playing, now, () => g.clearRect(0, 0, canvas.width, canvas.height))) return;
       draw();
     }
     poll(); look(); requestAnimationFrame(loop);
@@ -325,7 +344,7 @@
         };
         img.src = "/vis/art.png?n=" + artN;
       }
-    } catch (e) {}
+    } catch (e) { playing = false; }
     setTimeout(poll, 33);
   }
 
@@ -337,14 +356,12 @@
     setTimeout(offPoll, 2000);
   }
 
-  let next = 0, idle = 0;
+  let next = 0;
   function loop(now) {
     requestAnimationFrame(loop);
     if (off || now < next) return;
     next = now + 1000 / FPS - 2;
-    // (resting while nothing's playing: the last frame held, after a moment)
-    idle = playing ? 0 : idle + 1;
-    if (idle > FPS * 2) return;
+    if (!showing(playing, now)) return;
     try { draw(pick()); } catch (e) { note(String(e.message || e)); }
   }
 

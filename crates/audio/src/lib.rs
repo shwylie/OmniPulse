@@ -5,6 +5,7 @@ pub mod dsp;
 pub mod engine;
 pub mod hls;
 pub mod http;
+pub mod mic;
 pub mod push;
 pub mod source;
 pub mod stretch;

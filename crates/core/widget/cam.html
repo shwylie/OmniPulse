@@ -141,6 +141,7 @@
 </head>
 <body>
 <div id="stage"></div>
+<script src="/see.js"></script>
 <script>
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -259,7 +260,9 @@
     (el || document.body).style.fontFamily = name ? '"' + name + '", "Segoe UI", system-ui, sans-serif' : "";
     return name;
   }
+  const see = window.seeThrough ? seeThrough(".tag") : () => {};
   function draw(c, now) {
+    see(c.bg);
     document.body.className = (PREVIEW ? "preview " : "") + "t-" + (c.theme || "dark") + " ta-" + (c.tagAnim || "none") + " en-" + (c.enter || "none") + (now && now.suite && now.suite.anim === "none" ? " still" : "");
     if (c.colors && c.colors.c1) { document.body.style.setProperty("--c1", c.colors.c1); document.body.style.setProperty("--c2", c.colors.c2); }
     useFont(c.font);

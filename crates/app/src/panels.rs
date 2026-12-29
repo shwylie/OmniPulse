@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 /// A widget's look: what each of its outputs can have of its own (the rest, its address and port, are the first's)
 pub fn look_keys(kind: &str) -> Vec<&'static str> {
     match kind {
-        "widget" => vec!["widgetDesign", "widgetTheme", "widgetBg", "widgetAlign", "widgetRounded", "widgetText", "wEnter", "wFade", "wScroll", "wSpin", "wSpinPic", "wUpNext", "wRequester", "wColor", "widgetOwnCol", "widgetCol1", "widgetCol2"],
+        "widget" => vec!["widgetDesign", "widgetTheme", "widgetBg", "widgetAlign", "widgetRounded", "widgetText", "widgetFont", "widgetFontOwn", "wEnter", "wFade", "wScroll", "wSpin", "wSpinPic", "wUpNext", "wRequester", "wColor", "widgetOwnCol", "widgetCol1", "widgetCol2"],
         "lyricsw" => keys("lyricsw").into_iter().map(|(k, _)| k).collect(),
         _ => Vec::new(),
     }
@@ -97,7 +97,7 @@ fn keys(name: &str) -> Vec<(&'static str, Value)> {
         "smart" => vec![("shareRatings", json!(true)), ("smartBlend", json!(true)), ("smartKeys", json!(true)), ("smartMax", json!(10)), ("smartTape", json!(false)), ("smartRoll", json!(false)), ("smartVoices", json!(true))],
         "requests" => vec![("reqBot", json!("streamerbot")), ("reqRadioEdit", json!(false)), ("reqNoAi", json!(false)), ("reqLimits", json!(true)), ("reqMax", json!(10)), ("reqPerUser", json!(2)), ("reqPort", json!(7879)), ("botRemote", json!(false))],
         "socials" => vec![("socialStyle", json!("card")), ("socialAlign", json!("left")), ("socialSecs", json!(8)), ("socialAll", json!(false)), ("socialRounded", json!(true)), ("socialColoured", json!(false)), ("socialMotion", json!("rise"))],
-        "widget" => vec![("widgetPort", json!(7878)), ("widgetDesign", json!("card")), ("widgetTheme", json!("colours")), ("widgetBg", json!("theme")), ("wEnter", json!("fade")), ("widgetAlign", json!("left")), ("widgetRounded", json!(true)), ("widgetText", json!(1)), ("wFade", json!(true)), ("wScroll", json!(true)), ("wSpin", json!(true)), ("wSpinPic", json!(false)), ("wUpNext", json!("soon")), ("wRequester", json!(true)), ("wColor", json!(1.2)), ("alertInWidget", json!(false)), ("widgetOwnCol", json!(false)), ("widgetCol1", json!("#8e9bff")), ("widgetCol2", json!("#b48eff"))],
+        "widget" => vec![("widgetPort", json!(7878)), ("widgetDesign", json!("card")), ("widgetTheme", json!("colours")), ("widgetBg", json!("theme")), ("wEnter", json!("fade")), ("widgetAlign", json!("left")), ("widgetRounded", json!(true)), ("widgetText", json!(1)), ("widgetFont", json!("")), ("widgetFontOwn", json!("")), ("wFade", json!(true)), ("wScroll", json!(true)), ("wSpin", json!(true)), ("wSpinPic", json!(false)), ("wUpNext", json!("soon")), ("wRequester", json!(true)), ("wColor", json!(1.2)), ("alertInWidget", json!(false)), ("widgetOwnCol", json!(false)), ("widgetCol1", json!("#8e9bff")), ("widgetCol2", json!("#b48eff"))],
         "report" => vec![("reportKind", json!("bug")), ("reportTitle", json!("")), ("reportText", json!("")), ("reportContact", json!("")), ("reportInfo", json!(true))],
         "alerts" => vec![("alertsOn", json!(false)), ("alertInWidget", json!(false)), ("alertGif", json!("")), ("alertTheme", json!("widget")), ("alertBot", json!("streamerbot")), ("sbHost", json!("127.0.0.1:8080")), ("sbOn", json!(true)), ("alertTrans", json!("seamless")), ("alertCSize", json!("medium")), ("alertCDir", json!("diag")), ("alertCAngle", json!(0)), ("alertAnim", json!("slide")), ("alertOwnCol", json!(false)), ("alertCol1", json!("#8e9bff")), ("alertCol2", json!("#b38cff")), ("alertDir", json!("115deg")), ("alertIcon", json!(1)), ("alertSecs", json!(5)), ("alertVol", json!(0.8)), ("botRemote", json!(false))],
         "remote" => vec![("remotePort", json!(7880))],
@@ -152,6 +152,15 @@ pub fn lyrics_family(key: &str) -> (&'static str, bool) {
     if !sys.is_empty() || key == "sans" { return (sys, false); }
     // (the web ones: their names, as in the list, without "(web)")
     FONTS.iter().find(|(k, _)| *k == key).map_or(("", false), |(_, n)| (n.trim_end_matches(" (web)"), true))
+}
+
+/// Now Playing's font, as picked: its family ("" for the layout's own), and whether it's a Google Font, to be fetched
+pub fn widget_font(m: &Value) -> (String, bool) {
+    match m["widgetFont"].as_str().unwrap_or("") {
+        "" => (String::new(), false),
+        "own" => { let n: String = m["widgetFontOwn"].as_str().unwrap_or("").trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == ' ').take(60).collect(); let web = !n.is_empty(); (n, web) }
+        k => { let (n, web) = lyrics_family(k); (n.to_string(), web) }
+    }
 }
 
 /// Lyrics' sources: asked in this order, the first with timed lyrics used; each switchable, moved up or
@@ -650,12 +659,18 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 sel("widgetAlign", "Alignment", "", &[(json!("left"), "Left"), (json!("right"), "Right")]),
                 tog("widgetRounded", "Rounded Corners", ""),
                 stepper("widgetText", "Text Size", "", pct(0.7, 1.6, 0.1)),
+                sel_owned("widgetFont", "Font", if crate::lookall::from_prefs(prefs).is_some_and(|l| l.takes("np")) { "One Look for All Your Widgets is on, so on stream it has the font you picked there." } else { "Those marked (web) come from Google Fonts." },
+                    std::iter::once((json!(""), "The Layout's Own".to_string())).chain(FONTS.iter().filter(|f| f.0 != "sans").map(|(k, n)| (json!(k), n.to_string()))).chain(std::iter::once((json!("own"), "Another Google Font...".to_string()))).collect()),
                 note("Theme"),
                 themepick("widgetTheme", "Panel and Colours"),
                 // (how see-through its panels are: as the theme has them, or solid, or a set amount)
                 sel("widgetBg", "Background", "How see-through its panel is. As Designed keeps each theme's own; Solid hides what's behind it.", &[(json!("theme"), "As Designed"), (json!("100"), "Solid"), (json!("90"), "90%"), (json!("75"), "75%"), (json!("50"), "50%"), (json!("25"), "25%")]),
                 palette("widgetOwnCol", "widgetCol1", "widgetCol2", "Your App Theme's", "Your App Theme's follows OmniPulse's own colours (and the album art, if your theme does). Click a pair to use it, or Your Own to choose both colours yourself."),
             ];
+            if s("widgetFont", "") == "own" {
+                let at = f.iter().position(|x| x["key"] == "widgetFont").map_or(f.len(), |i| i + 1);
+                f.insert(at, text("widgetFontOwn", "Google Font", "Type its name as fonts.google.com shows it, like Lobster."));
+            }
             if vals["widgetOwnCol"].as_bool() == Some(true) {
                 f.push(color("widgetCol1", "Main Colour", "The progress bar, the glow and the highlights."));
                 f.push(color("widgetCol2", "Second Colour", "The main colour blends into this one."));
@@ -693,12 +708,13 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             let theme = s("alertTheme", "widget");
             let mut look: Vec<Value> = vec![
                 tog("alertsOn", "Alerts", "Follows, subs, bits, raids and more, on stream."),
+                range("alertSecs", "Alert Duration", &crate::alerts::duration_note(prefs, vals.get("alertSecs").and_then(|v| v.as_f64()).unwrap_or(5.0)), 2.0, 30.0, 1.0, " s", false),
                 tog("alertInWidget", "Show Them in the Stream Widget", "They take Now Playing's place for a moment. When this is off, they have a Browser source of their own, below, so you can put them anywhere."),
             ];
             if !in_widget { look.push(info("Alerts Address", &format!("http://127.0.0.1:{port}/alerts"), &format!("http://127.0.0.1:{port}/alerts"), "Add this as a Browser source in your streaming software, where you'd like your alerts.")); }
             look.extend([
                 // (the alerts themselves, as tiles, here and not a page away)
-                note("Click an alert to change its words, picture and sound. Test shows it on stream. When several are waiting, the one further left shows first: move one with its arrows."),
+                note("Click an alert to change its words, duration, picture and sound, or to add a variant: a second look for the same event. Test shows it on stream. When several are waiting, the one further left shows first: move one with its arrows."),
                 json!({ "key": "alTiles", "label": "", "note": "", "type": "alerttiles" }),
                 button("alNew", "Your Own Alert", "New Alert", "One of your own, set off by a web request with its trigger."),
                 button("alSlImport", "Import from Streamlabs", "Import", "Copies your Streamlabs Alert Box into these alerts: each one's picture, sound, message, how long it shows and its colours."),
@@ -726,7 +742,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 }
                 // (your own alerts: their trigger, the viewer's name)
                 for k in crate::alerts::order(prefs) {
-                    if crate::alerts::KINDS.iter().any(|x| x.0 == k) { continue; }
+                    if crate::alerts::KINDS.iter().any(|x| x.0 == k) || crate::alerts::variant_of(prefs, &k).is_some() { continue; }
                     let rest = format!("{k}&user=$username");
                     f.push(info(&format!("{} (yours)", crate::alerts::name(prefs, &k)), &at(&hide(&key), &rest), &at(&key, &rest), "Any event or command you like."));
                 }
@@ -739,7 +755,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                     f.push(info(event, &at(&hide(&key), rest), &at(&key, rest), ""));
                 }
                 for k in crate::alerts::order(prefs) {
-                    if crate::alerts::KINDS.iter().any(|x| x.0 == k) { continue; }
+                    if crate::alerts::KINDS.iter().any(|x| x.0 == k) || crate::alerts::variant_of(prefs, &k).is_some() { continue; }
                     let rest = format!("{k}&user=NAME");
                     f.push(info(&format!("{} (yours)", crate::alerts::name(prefs, &k)), &at(&hide(&key), &rest), &at(&key, &rest), "Any event or command you like."));
                 }
@@ -776,9 +792,8 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 f.push(color("alertCol2", "Second Colour", "The main colour blends into this one."));
                 f.push(sel("alertDir", "Gradient", "", &[(json!("115deg"), "Diagonal"), (json!("90deg"), "Left to Right"), (json!("180deg"), "Top to Bottom"), (json!("65deg"), "Diagonal, Rising"), (json!("glow"), "Glow")]));
             }
-            f.push(note("Time and Sound"));
+            f.push(note("Size and Sound"));
             if !matches!(theme.as_str(), "meme" | "classic" | "classiccard") || in_widget && theme != "meme" { f.push(stepper("alertIcon", if matches!(theme.as_str(), "gif" | "gifpop") { "GIF Size" } else { "Icon Size" }, "", pct(0.6, 2.0, 0.2))); }
-            f.push(sel("alertSecs", "Show For", "Each alert can have its own time too: click it in Your Alerts.", &[(json!(3), "3 s"), (json!(5), "5 s"), (json!(8), "8 s"), (json!(12), "12 s")]));
             f.push(range("alertVol", "Sound Volume", "", 0.0, 1.0, 0.01, "%", false));
             // (the Stream Suite sends its own: no other bot to set up, so none of this)
             if !crate::SHARED.with(|s| s.borrow().as_ref().is_some_and(|sh| crate::plugin_runs(&sh.borrow().web.prefs, crate::botpage::BOT))) {
@@ -1135,7 +1150,7 @@ fn tab_breaks(name: &str) -> &'static [(&'static str, &'static str)] {
         "dockviewers" => &[("Who It Lists", "Who It Lists"), ("Look", "Look")],
         "requests" => &[("Your Bot", "Your Bot"), ("Which Songs", "Which Songs"), ("Playlist", "Requests Playlist"), ("Limits", "Limits"), ("Connection", "Connection")],
         // (one alert's own page: the alert itself above the tabs)
-        n if n.starts_with("alert:") => &[("Words", "Words"), ("Picture", "Picture"), ("Sound", "Sound"), ("Collage", "Collage")],
+        n if n.starts_with("alert:") => &[("When It Shows", "When It Shows"), ("Words", "Words"), ("Duration", "Duration"), ("Picture", "Picture"), ("Sound", "Sound"), ("Collage", "Collage"), ("Variants", "Variants")],
         _ => &[],
     }
 }

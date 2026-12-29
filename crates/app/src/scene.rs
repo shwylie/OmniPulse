@@ -38,7 +38,7 @@ pub fn k(name: &str) -> String {
 const SMALL: f64 = 24.0;
 
 /// The widgets a scene can hold: (id, its page, its name, its own width and height)
-pub const WIDGETS: [(&str, &str, &str, f64, f64); 23] = [
+pub const WIDGETS: [(&str, &str, &str, f64, f64); 24] = [
     ("np", "/", "Now Playing", 920.0, 260.0),
     ("alerts", "/alerts", "Alerts", 920.0, 260.0),
     ("lyrics", "/lyrics", "Lyrics (WIP)", 1280.0, 400.0),
@@ -62,6 +62,7 @@ pub const WIDGETS: [(&str, &str, &str, f64, f64); 23] = [
     ("emotes", "/emotes", "Emote Rain", 1920.0, 1080.0),
     ("credits", "/credits", "Credits", 1920.0, 1080.0),
     ("vis", "/vis", "Visualiser", 1920.0, 1080.0),
+    ("cat", "/pet", "Desk Pet (WIP)", 800.0, 600.0),
 ];
 
 /// The scene's things, as kept (bottom first)

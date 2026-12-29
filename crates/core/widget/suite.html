@@ -456,6 +456,7 @@
 <div id="full"><div id="fbg"></div><div id="fhead"><h1 id="ftitle"></h1><div id="fround"></div></div><div id="fmain"></div><div id="fside"><div class="fbox panel" id="fwins"><h2>This Break's Wins</h2><div class="list"></div></div><div class="fbox panel" id="ftop"><h2></h2><div class="list"></div></div></div><div id="fhow" class="panel"></div></div>
 <div id="stage"></div>
 <button id="ffs" title="F or a double-click. Esc leaves it.">Full Screen</button>
+<script src="/see.js"></script>
 <script>
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -1496,6 +1497,7 @@
 
   function draw() {
     if (!suite) return;
+    see(suite.bg);
     document.body.classList.toggle("still", animOf() === "none");
     ["glass", "neon", "comic", "minimal", "pastel", "y2k", "pixel", "edge", "sticker"].forEach((t) => document.body.classList.toggle("t-" + t, suite.theme === t));
     useFont((suite.fonts || {})[suite.theme || "dark"]);
@@ -1528,6 +1530,7 @@
     if (on) on.classList.toggle("gifme", !!gif);
   }
   addEventListener("resize", draw);
+  const see = window.seeThrough ? seeThrough(".panel") : () => {};
 
   // (switched off in OmniPulse (its Widgets page): nothing shown or animating, so OBS spends nothing on it)
   const offIn = (s, id) => { const off = !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes(id)); document.documentElement.style.display = off ? "none" : ""; return off; };

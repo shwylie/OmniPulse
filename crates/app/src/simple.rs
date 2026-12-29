@@ -247,6 +247,7 @@ pub fn step_words(st: &Value) -> String {
         "obsshot" => format!("take a screenshot of {}", nm("source", "the stream")),
         "obsraw" => format!("send OBS {}", nm("request", "a request")),
         "obsscene" | "slobsscene" => if s("scene").is_empty() { "change the scene".into() } else { format!("switch to {}", cut(&s("scene"), 26)) },
+        "obslayout" => if s("layout").is_empty() { "apply an OBS layout".into() } else { format!("apply the OBS layout {}", cut(&s("layout"), 26)) },
         "meldscene" => if s("scene").is_empty() { "change the Meld scene".into() } else { format!("switch Meld to {}", cut(&s("scene"), 26)) },
         "obssource" | "slobssource" => {
             let t = format!("{} {}", show("show"), nm("source", "a source"));

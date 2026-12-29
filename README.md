@@ -77,5 +77,7 @@ with its source available.
   Settings).
 - [Beat This!](https://github.com/CPJKU/beat_this) (MIT) finds beats and downbeats; its model is in
   `crates/core/models/` with its licence.
+- The Desk Pet is inspired by the [Bongobs Cat plugin](https://github.com/a1928370421/Bongobs-Cat-Plugin) by Weng Y, and by
+  Bongo Cat, first drawn by StrayRogue and given its bongos by DitzyFlama. The drawing here is our own.
 - OmniPulse isn't affiliated with SoundCloud, Spotify, YouTube, Apple, Twitch, Kick, Streamlabs,
   StreamElements, Streamer.bot, Mix It Up, Ko-fi or Elgato, although we do love every one of them.

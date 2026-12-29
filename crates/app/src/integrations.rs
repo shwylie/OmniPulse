@@ -162,12 +162,7 @@ pub fn alerts_cfg(prefs: &Value) -> Value {
     // the built-in kinds and your own (custom alerts, by their trigger names)
     let custom: Vec<(String, String)> = prefs["alertCustom"].as_array().map(|a| a.iter().filter_map(|c| Some((c["id"].as_str()?.to_string(), c["name"].as_str().unwrap_or("").to_string()))).collect()).unwrap_or_default();
     let all: Vec<String> = core::widget::ALERT_KINDS.iter().map(|k| k.to_string()).chain(custom.iter().map(|c| c.0.clone())).collect();
-    let mut order: Vec<String> = prefs["alertOrder"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter(|k| all.iter().any(|x| x == k)).map(String::from).collect()).unwrap_or_default();
-    for k in &all {
-        if !order.contains(k) {
-            order.push(k.clone());
-        }
-    }
+    let order = crate::alerts::order(prefs);
     // each one's own settings: words, colour, length, animation, icon or picture
     let mut kinds = serde_json::Map::new();
     for k in &all {
@@ -189,7 +184,7 @@ pub fn alerts_cfg(prefs: &Value) -> Value {
         if let Some(p) = alert_palette(e) { c.insert("colors".into(), p); }
         if e["secs"].as_str() == Some("sound") {
             c.insert("secs".into(), json!("sound"));
-        } else if let Some(s) = e["secs"].as_u64() {
+        } else if let Some(s) = e["secs"].as_f64() {
             c.insert("secs".into(), json!(s));
         }
         if let Some(d) = e["sdelay"].as_u64() { c.insert("sdelay".into(), json!(d)); }
@@ -225,7 +220,9 @@ pub fn alerts_cfg(prefs: &Value) -> Value {
     json!({
         "on": true,
         "order": order.into_iter().filter(|k| !off.contains(&k.as_str())).collect::<Vec<_>>(),
-        "custom": custom.iter().map(|c| c.0.clone()).collect::<Vec<_>>(),
+        // (your own triggers; the variants of an alert apart: when each one shows in its place)
+        "custom": custom.iter().map(|c| c.0.clone()).filter(|k| crate::alerts::variant_of(prefs, k).is_none()).collect::<Vec<_>>(),
+        "variants": crate::alerts::variant_rules(prefs),
         "kinds": kinds,
         "anim": prefs["alertAnim"].as_str().unwrap_or("slide"),
         "transition": prefs["alertTrans"].as_str().unwrap_or("seamless"),
@@ -236,7 +233,7 @@ pub fn alerts_cfg(prefs: &Value) -> Value {
         "accent2": if set(prefs, "alertOwnCol") { prefs["alertCol2"].as_str().or(prefs["alertCol1"].as_str()).unwrap_or("#b38cff") } else { "" },
         "dir": prefs["alertDir"].as_str().unwrap_or("115deg"),
         "icon_scale": prefs["alertIcon"].as_f64().unwrap_or(1.0).clamp(0.6, 2.0),
-        "secs": prefs["alertSecs"].as_u64().unwrap_or(5),
+        "secs": prefs["alertSecs"].as_f64().unwrap_or(5.0),
         "volume": prefs["alertVol"].as_f64().unwrap_or(0.8),
         "sounds": sounds,
         "sb": { "on": on(prefs, "sbOn"), "host": prefs["sbHost"].as_str().unwrap_or("127.0.0.1:8080") },
@@ -264,7 +261,9 @@ pub fn like_banter(prefs: &Value, by: &str) {
         *order = all;
     }
     let line = LIKE_LINES[order.pop().unwrap_or(0)].replace("{user}", by);
-    let alert_off = prefs["alertOff"].as_array().is_some_and(|l| l.iter().any(|x| x == "liked"));
+    // (off with its variants)
+    let is_off = |k: &str| prefs["alertOff"].as_array().is_some_and(|l| l.iter().any(|x| x == k));
+    let alert_off = is_off("liked") && crate::alerts::variants(prefs, "liked").iter().all(|v| is_off(v));
     if set(prefs, "widget") && set(prefs, "alertsOn") && !alert_off {
         let mut f = serde_json::Map::new();
         f.insert("type".into(), json!("liked"));
@@ -362,7 +361,9 @@ pub fn merged(prefs: &Value, over: &serde_json::Map<String, Value>) -> Value {
 /// app's), its motion
 fn np_look(prefs: &Value, accent: (&str, &str)) -> Value {
     let own = set(prefs, "widgetOwnCol");
+    let (font, web) = crate::panels::widget_font(prefs);
     json!({
+        "font": font, "font_web": web,
         "accent": if own { prefs["widgetCol1"].as_str().unwrap_or("#8e9bff") } else { accent.0 },
         "accent2": if own { prefs["widgetCol2"].as_str().unwrap_or("#b48eff") } else { accent.1 },
         "design": prefs["widgetDesign"].as_str().unwrap_or("card"),
@@ -581,7 +582,7 @@ mod tests {
         assert_eq!(alerts_cfg(&json!({}))["on"], false);
         let c = alerts_cfg(&json!({ "alertsOn": true, "alertCustom": [{ "id": "hydrate", "name": "Hydrate" }], "alertEdit": { "ban": { "color": "#ff0000", "secs": 8 } }, "alertImages": { "ban": { "at": 7 } } }));
         assert_eq!(c["custom"][0], "hydrate");
-        assert_eq!((c["kinds"]["ban"]["color"].as_str(), c["kinds"]["ban"]["secs"].as_u64(), c["kinds"]["ban"]["image"].as_str()), (Some("#ff0000"), Some(8), Some("7")));
+        assert_eq!((c["kinds"]["ban"]["color"].as_str(), c["kinds"]["ban"]["secs"].as_f64(), c["kinds"]["ban"]["image"].as_str()), (Some("#ff0000"), Some(8.0), Some("7")));
         assert_eq!(c["kinds"]["hydrate"]["name"], "Hydrate");
         assert!(c["order"].as_array().unwrap().iter().any(|k| k == "hydrate"));
     }

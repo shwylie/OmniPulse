@@ -140,6 +140,7 @@
   /* a black outline round the letters, for busy pictures */
   body.outline .m { text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 3px #000 !important; }
   /* the font, over the theme's own */
+  body.webfont, body.webfont .who { font-family: var(--webfont) !important; }
   body.f-segoe, body.f-segoe .who { font-family: "Segoe UI", system-ui, sans-serif !important; }
   body.f-condensed, body.f-condensed .who { font-family: Bahnschrift, "Arial Narrow", sans-serif !important; }
   body.f-rounded, body.f-rounded .who { font-family: "Trebuchet MS", "Segoe UI", sans-serif !important; }
@@ -288,8 +289,19 @@
   <label>At most <input type="number" id="oMax" min="1" max="100" step="1"></label>
   <div class="addr" id="addr"></div>
 </div>
+<script src="/see.js"></script>
 <script>
   "use strict";
+  // (a Google Font: its sheet added once)
+  const fontsLoaded = new Set();
+  function webFont(name) {
+    if (!name || fontsLoaded.has(name)) return;
+    fontsLoaded.add(name);
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(name).replace(/%20/g, "+") + ":wght@400;600;700;800;900&display=swap";
+    document.head.appendChild(l);
+  }
   const $ = (id) => document.getElementById(id);
   const DEFAULTS = { from: "all", cmds: false, bot: true, badges: true, marks: true, style: "plain", size: 20, bg: "0", shadow: true, dir: "bottom", align: "left", flow: "stack", out: "fade", speed: "normal", rcol: "sunset", ricon: "chat", rdots: true, rglow: false, rshine: false, fade: 0, max: 30, bttv: true, ffz: true, stv: true, name: "beside", anim: "rise", events: false, pronouns: false, first: true, accent: "platform", accentc: "#a970ff", ncol: "user", nsize: "normal", upper: false, bpos: "before", bsize: "normal", font: "theme", corner: "theme", width: "full", space: "normal", outline: false, time: false, tspeed: "normal" };
   // (/chat/2, /chat/3...: another output, its settings kept apart from the first's)
@@ -335,7 +347,9 @@
   // (and again as emotes and badges load in, and the source is resized, as those make the messages taller)
   document.addEventListener("load", (e) => { if (e.target && e.target.tagName === "IMG") fit(); }, true);
   addEventListener("resize", () => fit());
+  const see = window.seeThrough ? seeThrough(".m") : () => {};
   function apply() {
+    see(opt.seebg);
     document.documentElement.style.setProperty("--fs", Math.max(10, Math.min(60, Number(opt.size) || 20)) + "px");
     document.documentElement.style.setProperty("--bg", opt.bg);
     document.body.classList.toggle("shadow", !!opt.shadow);
@@ -355,7 +369,10 @@
     // (the options over every theme)
     const cls = (pre, vals, v) => vals.forEach((x) => document.body.classList.toggle(pre + x, v === x));
     cls("b-", ["after"], opt.bpos); cls("bs-", ["small", "large"], opt.bsize); cls("ns-", ["small", "large"], opt.nsize);
-    cls("f-", ["segoe", "condensed", "rounded", "mono", "serif", "hand", "heavy"], opt.font);
+    cls("f-", ["segoe", "condensed", "rounded", "mono", "serif", "hand", "heavy"], opt.webfont ? "" : opt.font);
+    webFont(opt.webfont);
+    document.body.classList.toggle("webfont", !!opt.webfont);
+    document.documentElement.style.setProperty("--webfont", opt.webfont ? '"' + String(opt.webfont).replace(/["\\]/g, "") + '", "Segoe UI", sans-serif' : "inherit");
     cls("c-", ["square", "soft", "round", "pill"], opt.corner); cls("w-", ["fit", "half"], opt.width);
     document.body.classList.toggle("upper", !!opt.upper); document.body.classList.toggle("outline", !!opt.outline);
     document.documentElement.style.setProperty("--gap", ({ tight: "2px", roomy: "14px" })[opt.space] || "6px");
@@ -686,10 +703,10 @@
   offCheck();
   // (the app's preview of this page: made-up chat, a new line every 2 s, as the page's drawing had it)
   const SAMPLES = [
-    ["PixelPanda", "that transition was so clean", "twitch", "#ff7a59", ["subscriber"]], ["kickfan_92", "hello from Kick!", "kick", "#53fc18", ["og"]],
-    ["ModMaya", "remember to hydrate chat", "twitch", "#3ccd6c", ["moderator"]], ["lofi_larry", "what's this song?", "twitch", "#7aa2ff", []],
-    ["Zed", "GG that was close", "kick", "#ffd24a", ["vip"]], ["Nova", "first time here, love the vibes", "youtube", "#e05ce0", []],
-    ["RaidLeader", "we came from the raid!", "twitch", "#ff4f8b", ["vip"]], ["quietcat", "lurking but enjoying it", "kick", "#5ad1ff", ["moderator"]],
+    ["ZiplineZoe", "the zipline is right there", "twitch", "#ff7a59", ["subscriber"]], ["FishingLvl99", "99 fishing, no regrets", "kick", "#53fc18", ["og"]],
+    ["IronBannerDad", "one more match, then dinner", "twitch", "#3ccd6c", ["moderator"]], ["LostInALostSector", "which way is out", "twitch", "#7aa2ff", []],
+    ["CowKiller2007", "cowhide prices are wild", "kick", "#ffd24a", ["vip"]], ["TankDiffTim", "tank diff", "youtube", "#e05ce0", []],
+    ["SixDpsNoHealer", "we have six dps", "twitch", "#ff4f8b", ["vip"]], ["VexMilkEnjoyer", "radiolaria is not milk", "kick", "#5ad1ff", ["moderator"]],
   ];
   // (Twitch's own pictures for its badges; Kick's by name)
   const TW_BADGE = { subscriber: ["5d9f2208-5dd8-11e7-8513-2ff4adfae661", "Subscriber"], moderator: ["3267646d-33f0-4b17-b3df-f923a41db1d0", "Moderator"], vip: ["b817aba4-fad8-49e2-b88a-7cc744dfa6ec", "VIP"] };

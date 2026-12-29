@@ -516,6 +516,8 @@
   @keyframes aFlipOut { to { opacity: 0; transform: perspective(40rem) rotateX(90deg); } }
   @keyframes aIconIn { from { transform: scale(0.3) rotate(-25deg); } }
   body.nofade #alert.in, body.nofade #alert.out { animation-duration: 0.01s; }
+  /* the font picked for the card, over its layout's own */
+  body.ownfont, body.ownfont #title, body.ownfont #artist { font-family: var(--ownfont); }
 </style>
 </head>
 <body class="card">
@@ -547,7 +549,7 @@
     v = String(v || "theme");
     bgWant = v;
     const cs = document.documentElement.style;
-    const key = v + "|" + document.body.className + "|" + ["--bg1", "--bg2", "--hi"].map((k) => cs.getPropertyValue(k)).join(",");
+    const key = v + "|" + (acfg.bg || "") + "|" + document.body.className + "|" + ["--bg1", "--bg2", "--hi"].map((k) => cs.getPropertyValue(k)).join(",");
     if (key === bgDone) return;
     bgDone = key;
     bgFollow();
@@ -569,7 +571,8 @@
     const els = [document.getElementById("card")];
     if (document.body.classList.contains("wave")) els.push(document.getElementById("info"), document.getElementById("track"));
     const al = document.getElementById("alert");
-    if (al.classList.contains("on")) els.push(al);
+    // (the alert's its own, where One Look for All Your Widgets gives it one)
+    if (al.classList.contains("on")) seeThrough([al], acfg.bg || bgWant);
     seeThrough(els, bgWant);
   }
   // Those panels' colours at the chosen see-through amount (none: as their theme has them)
@@ -886,7 +889,7 @@
   const fillIn = (tpl, a) => String(tpl).replace(/\{(user|amount|message)\}/g, (m, k) => a[k] || "")
     .replace(/^[\s\u00b7:,\-]+|[\s\u00b7:,\-]+$/g, "").replace(/\s{2,}/g, " ");
   function alertWords(a) {
-    const k = kindCfg(a.type);
+    const k = kindCfg(lookOf(a));
     const [h, m, x] = alertDefaultWords(a);
     return [k.head ? fillIn(k.head, a) : h, k.main ? fillIn(k.main, a) : m, x];
   }
@@ -915,8 +918,41 @@
   let showing = false;
   let lastAlertId = null;   // the newest seen from /alert (none replayed after a reload)
 
+  // the alert it's shown as: one of its event's variants, or the main one
+  const lookOf = (a) => a.look || a.type;
+
   function alertAllowed(a) {
-    return acfg.on && (a.test || (acfg.order || []).includes(a.type));
+    return acfg.on && (a.test || (acfg.order || []).includes(lookOf(a)));
+  }
+
+  // "$1,234.50", "10,50 EUR" or 500, as a number
+  function amountOf(v) {
+    const t = String(v == null ? "" : v).replace(/[^\d.,]/g, "");
+    return Number(/,\d{1,2}$/.test(t) && !/\.\d*$/.test(t) ? t.replace(/\./g, "").replace(",", ".") : t.replace(/,/g, "")) || 0;
+  }
+
+  // Which of an event's alerts shows. A variant whose conditions fit goes first (one for this person, then the
+  // highest amount, then the platform); with none, the main one and the variants with no conditions take turns.
+  // The turn comes from the event itself, so every one of the widget's outputs shows the same one
+  function alertPick(a) {
+    if (a.look) return a;
+    const on = acfg.order || [], all = Object.entries(acfg.variants || {}).filter(([id, v]) => v.of === a.type && on.includes(id));
+    if (!all.length) return a;
+    const n = amountOf(a.amount), who = String(a.user || "").trim().toLowerCase();
+    const fits = all.filter(([, v]) => (!v.min || n >= v.min) && (!v.plat || v.plat === a.platform) && (!(v.who || []).length || v.who.includes(who)));
+    const order = (x, y) => (y.who || []).length > 0 && !(x.who || []).length ? 1 : (x.who || []).length > 0 && !(y.who || []).length ? -1 : (y.min || 0) - (x.min || 0) || (y.plat ? 1 : 0) - (x.plat ? 1 : 0);
+    fits.sort((x, y) => order(x[1], y[1]));
+    let pool = fits.length ? fits.filter((x) => order(fits[0][1], x[1]) === 0) : [];
+    const free = !pool.length || !(pool[0][1].min || pool[0][1].plat || (pool[0][1].who || []).length);
+    if (free && on.includes(a.type)) pool = [[a.type, { freq: 1 }]].concat(pool);
+    if (!pool.length) return a;
+    let h = 2166136261;
+    for (const c of [a.id, a.type, a.user, a.amount, a.at].join("|")) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    h ^= h >>> 15; h = Math.imul(h, 2246822507); h ^= h >>> 13; h = Math.imul(h, 3266489909); h ^= h >>> 16;
+    const w = (x) => Number(x[1].freq) || 1;
+    let at = ((h >>> 0) / 4294967296) * pool.reduce((s, x) => s + w(x), 0);
+    const got = pool.find((x) => (at -= w(x)) < 0) || pool[pool.length - 1];
+    return Object.assign({}, a, { look: got[0] });
   }
 
   // Something shown on stream (not an alert: never waiting for one, never in their order)
@@ -940,6 +976,7 @@
 
   function alertQueue(a) {
     if (a && a.type === "show") { if (acfg.on && !SECOND) showOver(a); return; }
+    a = alertPick(a);
     if (!alertAllowed(a)) return;
     waiting.push(a);
     if (!showing) alertNext();
@@ -947,7 +984,7 @@
 
   // An alert's look, worked out once: its words, colours, picture or icon, and timing
   function alertLook(a) {
-    const k = kindCfg(a.type);
+    const k = kindCfg(lookOf(a));
     // its own colours (two, or one and a shade of it), or the alerts' colours, or the widget's (from the album art)
     // (a game change: as the platform's own alerts look, unless you've given it colours of its own)
     const PLAT = { twitch: ["#9146ff", "#5c16c5"], kick: ["#53fc18", "#0b7a20"], youtube: ["#ff0033", "#9b0d1f"], tiktok: ["#25f4ee", "#0b7f7b"] };
@@ -993,7 +1030,7 @@
       const old = icon.querySelector("img"); if (old) old.remove();
       const v = icon.querySelector("video") || icon.appendChild(document.createElement("video"));
       v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
-      const src = "/image/" + a.type + "?s=" + encodeURIComponent(k.image);
+      const src = "/image/" + lookOf(a) + "?s=" + encodeURIComponent(k.image);
       if (v.getAttribute("src") !== src) v.src = src;
       v.currentTime = 0; v.play().catch(() => {});
       cropImg(v, k.crop);
@@ -1001,7 +1038,7 @@
       // your own picture (a GIF, say) in place of the icon; the address changes with the file so a new one shows
       const vid = icon.querySelector("video"); if (vid) vid.remove();
       const img = icon.querySelector("img") || icon.appendChild(document.createElement("img"));
-      img.src = "/image/" + a.type + "?s=" + encodeURIComponent(k.image);
+      img.src = "/image/" + lookOf(a) + "?s=" + encodeURIComponent(k.image);
       cropImg(img, k.crop);
     } else if (GIF_THEMES.includes(acfg.theme) && acfg.gif) {
       // (a GIF theme: the alerts' own GIF for the ones with no picture of their own)
@@ -1037,20 +1074,23 @@
   let alertCtx = null;
   function alertSound(look) {
     const { a, k } = look;
-    if (!acfg.sounds || !acfg.sounds[a.type]) return;
+    if (!acfg.sounds || !acfg.sounds[lookOf(a)]) return;
     // (the editor's preview shows the alert again and again: seen there, never heard; the sound is tried from
     // its own waveform in the editor)
     if (/[?&]preview=1/.test(location.search)) return;
-    if (k.music) { fetch("/shown?type=" + encodeURIComponent(a.type)).catch(() => {}); return; }
+    if (k.music) { fetch("/shown?type=" + encodeURIComponent(lookOf(a))).catch(() => {}); return; }
     const vol = Math.max(0, Math.min(1, acfg.volume === undefined ? 0.8 : Number(acfg.volume)));
     const gain = vol * Math.pow(10, (Number(k.gain) || 0) / 20);
-    const snd = new Audio("/sound/" + a.type + "?s=" + encodeURIComponent(acfg.sounds[a.type]));
+    const snd = new Audio("/sound/" + lookOf(a) + "?s=" + encodeURIComponent(acfg.sounds[lookOf(a)]));
     try {
       // through a gain, so a quiet sound can be turned up past 100%
       alertCtx = alertCtx || new AudioContext();
       const g = alertCtx.createGain();
       g.gain.value = gain;
-      alertCtx.createMediaElementSource(snd).connect(g).connect(alertCtx.destination);
+      // (and a limiter after it: a short, sharp sound turned up stays clean)
+      const lim = alertCtx.createDynamicsCompressor();
+      lim.threshold.value = -1.5; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.1;
+      alertCtx.createMediaElementSource(snd).connect(g).connect(lim).connect(alertCtx.destination);
       if (alertCtx.state === "suspended") alertCtx.resume().catch(() => {});
     } catch (e) {
       snd.volume = Math.min(1, gain);
@@ -1062,16 +1102,19 @@
     setTimeout(() => snd.play().catch(() => {}), Math.max(0, Number(k.sdelay) || 0));
   }
 
-  // How long it stays: its own time, the alerts' time, or as long as its sound
+  // How long it stays: its own time, or the alerts' time, and never less than its sound (or just as long
+  // as its sound). The editor's preview shows it over and over with no sound: only its own time there
   function alertSecs(look) {
     const k = look.k;
-    if (k.secs === "sound" && k.sndMs) return Math.max(2, Math.min(60, (Number(k.sndMs) + (Number(k.sdelay) || 0)) / 1000 + 0.6));
-    return Math.max(2, Math.min(30, Number(k.secs) || Number(acfg.secs) || 5));
+    const snd = acfg.sounds && acfg.sounds[lookOf(look.a)] && k.sndMs ? Math.min(600, (Number(k.sndMs) + (Number(k.sdelay) || 0)) / 1000 + 0.6) : 0;
+    if (k.secs === "sound" && snd) return Math.max(2, snd);
+    const own = Math.max(2, Math.min(30, Number(k.secs) || Number(acfg.secs) || 5));
+    return /[?&]preview=1/.test(location.search) ? own : Math.max(own, snd);
   }
 
   function takeNext() {
     const order = acfg.order || [];
-    const rank = (a) => { const i = order.indexOf(a.type); return i < 0 ? order.length : i; };
+    const rank = (a) => { const i = order.indexOf(lookOf(a)); return i < 0 ? order.length : i; };
     let best = 0;
     waiting.forEach((a, i) => { if (rank(a) < rank(waiting[best])) best = i; });
     return waiting.splice(best, 1)[0];
@@ -1183,9 +1226,9 @@
     const { a, k } = look;
     const style = (key) => (k.cstyle && k.cstyle[key]) || {};
     const own = a.image ? { img: a.image, crop: Object.assign({ fit: "contain" }, style("own")), bg: style("own").bg }
-      : k.image && !/\.(webm|mp4)$/i.test(k.image) ? { img: "/image/" + a.type + "?s=" + encodeURIComponent(k.image), crop: Object.assign({}, k.crop, style("own")), bg: style("own").bg }
+      : k.image && !/\.(webm|mp4)$/i.test(k.image) ? { img: "/image/" + lookOf(a) + "?s=" + encodeURIComponent(k.image), crop: Object.assign({}, k.crop, style("own")), bg: style("own").bg }
       : { icon: ALERT_ICONS[k.icon] ? k.icon : ALERT_ICONS[a.type] ? a.type : "bell", fit: style("own"), bg: style("own").bg };
-    const pics = (k.cpics || []).map((at, i) => (at ? { img: "/collage/" + a.type + "-" + (i + 1) + "?s=" + encodeURIComponent(at), crop: style("pic:" + (i + 1)), bg: style("pic:" + (i + 1)).bg } : null)).filter(Boolean);
+    const pics = (k.cpics || []).map((at, i) => (at ? { img: "/collage/" + lookOf(a) + "-" + (i + 1) + "?s=" + encodeURIComponent(at), crop: style("pic:" + (i + 1)), bg: style("pic:" + (i + 1)).bg } : null)).filter(Boolean);
     const icons = (k.cicons || []).filter((n) => ALERT_ICONS[n]).map((n) => ({ icon: n, fit: style("icon:" + n), bg: style("icon:" + n).bg }));
     // nothing chosen: two in three tiles its own, the rest the ones that go with it
     if (!pics.length && !icons.length) return [own, own].concat((COLLAGE_WITH[a.type] || ["sparkle", "follow"]).slice(0, 1).map((n) => ({ icon: n })));
@@ -1425,9 +1468,33 @@
       try { m = JSON.parse(e.data); } catch (x) { return; }
       if (!m || !m.event) return;
       const a = sbAlert(m.event.source, m.event.type, m.data);
-      if (a) alertQueue(Object.assign({ user: "", amount: "", message: "" }, a));
+      // (where it came from, and when: for its variants)
+      if (a) alertQueue(Object.assign({ user: "", amount: "", message: "", platform: String(m.event.source || "").toLowerCase(), at: m.timeStamp || "" }, a));
     };
     sb.onclose = retry;
+  }
+
+  // (a Google Font: its sheet added once)
+  const fontsLoaded = new Set();
+  function webFont(name) {
+    if (!name || fontsLoaded.has(name)) return;
+    fontsLoaded.add(name);
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(name).replace(/%20/g, "+") + ":wght@400;600;700;800;900&display=swap";
+    document.head.appendChild(l);
+  }
+  const fontStack = (name) => name ? '"' + String(name).replace(/["\\]/g, "") + '", "Segoe UI", system-ui, sans-serif' : "";
+  // the font picked for the card ("": the layout's own); the alerts' only with one look for all the widgets, else
+  // they have the card's while they're shown over it, and their design's own in a source of their own
+  function fonts(alone) {
+    if (s.font_web) webFont(s.font);
+    const card = alone ? "" : fontStack(s.font);
+    document.body.classList.toggle("ownfont", !!card);
+    document.documentElement.style.setProperty("--ownfont", card || "inherit");
+    const a = s.alerts_cfg || {};
+    if (a.font_web) webFont(a.font);
+    document.getElementById("alert").style.fontFamily = document.getElementById("aText").style.fontFamily = fontStack(a.font);
   }
 
   function alertConfig(c) {
@@ -1472,6 +1539,7 @@
         alertQueue(Object.assign({ user: "", amount: "", message: "", test: true, id: "preview" + previewAlertAt }, s.preview_alert));
       }
       if (s.v && s.v !== MY_VERSION) { location.reload(); return; }   // the app has a newer widget
+      fonts(alone);
       alertConfig(s.alerts_cfg);
       if (s.alerts_cfg && s.alerts_cfg.on && !s.title) {
         // nothing playing: alerts still show, in the chosen look and colours

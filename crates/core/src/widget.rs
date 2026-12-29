@@ -28,6 +28,7 @@ pub const LYRICS_HTML: &str = include_str!("../widget/lyrics.html");
 /// The Social Plug (/socials): your handles on other platforms, in turn
 const SOCIALS_HTML: &str = include_str!("../widget/socials.html");
 /// The Stream Suite's widgets (/goals, /timer, /latest-follow, /latest-sub, /raid): one page, each as its address says
+const CAT_HTML: &str = include_str!("../widget/cat.html");
 const SUITE_HTML: &str = include_str!("../widget/suite.html");
 /// A webcam overlay made in the Suite's Creators (/cam/<id>): its frame and parts, live ones included, as one source
 const CAM_HTML: &str = include_str!("../widget/cam.html");
@@ -39,6 +40,8 @@ const HUD_HTML: &str = include_str!("../widget/hud.html");
 const SCENE_HTML: &str = include_str!("../widget/scene.html");
 /// Game HUD frames' drawing, shared by /hud and /scene (/frames.js)
 const FRAMES_JS: &str = include_str!("../widget/frames.js");
+/// How see-through the widgets' panels are: shared by every page with panels
+const SEE_JS: &str = include_str!("../widget/see.js");
 /// The GPU visualiser scenes, for OBS (/vis/<scene>), run in WebGL2
 const VIS_HTML: &str = include_str!("../widget/vis.html");
 /// Bumper Rally, the chat race game: its page for a Browser source
@@ -332,6 +335,9 @@ pub fn alert_push(fields: &serde_json::Map<String, Value>) -> Result<Value, Stri
         other => other.to_string(),
     };
     let custom = custom_kinds();
+    // (one of an alert's variants, by its own name: its event, shown as that one)
+    let (kind, look) = match variant_of(&kind) { Some(of) => (of, kind), None => (kind, get("look")) };
+    let look = if look == kind || variant_of(&look).as_deref() == Some(kind.as_str()) { look } else { String::new() };
     if !ALERT_KINDS.contains(&kind.as_str()) && !custom.contains(&kind) {
         let mut all: Vec<String> = ALERT_KINDS.iter().map(|k| k.to_string()).collect();
         all.extend(custom);
@@ -341,6 +347,8 @@ pub fn alert_push(fields: &serde_json::Map<String, Value>) -> Result<Value, Stri
         "id": ALERT_ID.fetch_add(1, Ordering::SeqCst) + 1,
         "ts": crate::now_secs() * 1000,
         "type": kind,
+        // (the variant it's shown as, if it's asked for; else the widget picks: alertPick)
+        "look": look,
         "user": get("user").chars().take(60).collect::<String>(),
         "amount": get("amount").chars().take(30).collect::<String>(),
         "message": get("message").chars().take(200).collect::<String>(),
@@ -368,6 +376,12 @@ fn custom_kinds() -> Vec<String> {
         .ok()
         .and_then(|g| g.as_ref().and_then(|s| s["alerts_cfg"]["custom"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())))
         .unwrap_or_default()
+}
+
+/// The alert this one's a variant of, from the settings the app last sent
+fn variant_of(id: &str) -> Option<String> {
+    if id.is_empty() { return None; }
+    WIDGET_STATE.lock().ok().and_then(|g| g.as_ref().and_then(|s| s["alerts_cfg"]["variants"][id]["of"].as_str().map(String::from)))
 }
 
 /// A custom alert's trigger name: lower-case letters, digits, - and _ (it goes in a web address and a file name)
@@ -427,6 +441,19 @@ pub fn alert_media_clear(kind: &str, slot: &str) {
     }
 }
 
+/// An alert's sound and pictures copied for another one (a variant, starting as it is)
+pub fn alert_media_copy(from: &str, to: &str) {
+    if !kind_ok(from) || !kind_ok(to) || from == to { return; }
+    let names = [("sound", from.to_string(), to.to_string()), ("image", from.to_string(), to.to_string())].into_iter()
+        .chain((1..=6).map(|n| ("collage", format!("{from}-{n}"), format!("{to}-{n}"))));
+    for (slot, a, b) in names {
+        let Some(f) = media_file(&a, slot) else { continue };
+        alert_media_clear(&b, slot);
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let _ = std::fs::copy(&f, f.with_file_name(format!("{b}.{ext}")));
+    }
+}
+
 /// An alert's sound or picture as it's kept, for the app to measure (a sound's loudness) or show
 pub fn alert_media_bytes(kind: &str, slot: &str) -> Result<Vec<u8>, String> {
     let f = kind_ok(kind).then(|| media_file(kind, slot)).flatten().ok_or("That alert has no file there.")?;
@@ -468,18 +495,50 @@ fn reply_own(stream: &mut std::net::TcpStream, status: &str, ctype: &str, body: 
 pub fn widget_serve(listener: TcpListener, gen: u64) {
     let _ = listener.set_nonblocking(true);
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let mut last = std::time::Instant::now();
     loop {
         if WIDGET_GEN.load(Ordering::SeqCst) != gen {
             break; // switched off or restarted
         }
         match listener.accept() {
             Ok((stream, peer)) => {
+                last = std::time::Instant::now();
                 // (each on its own thread: one slow to send its request, or a big picture or sound on its way,
                 // never holds up the rest; the docks gave up on a wait of a few seconds and said OmniPulse was gone)
                 let _ = std::thread::Builder::new().name("widget request".into()).spawn(move || widget_handle(stream, peer, port));
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(60)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => // (looked for often while a page is asking: at 60 ms, what moves on one got about 12 pictures a second)
+                std::thread::sleep(Duration::from_millis(if last.elapsed() < Duration::from_secs(2) { 10 } else { 60 })),
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// The Desk Pet's page asks about 30 times a second: answered on the one connection for as long as it does, not on a
+/// new one each time. Something else asked for on it is answered as usual, and closes it
+fn pet_serve(mut stream: std::net::TcpStream, peer: std::net::SocketAddr, port: u16, mut live: bool) {
+    let gen = WIDGET_GEN.load(Ordering::SeqCst);
+    let _ = stream.set_nodelay(true);
+    const ASK: &[u8] = b"GET /pet.json";
+    let mut buf = [0u8; 8192];
+    loop {
+        let ask = CAT.lock().ok().and_then(|mut c| { c.1 = Some(std::time::Instant::now()); c.0 });
+        let body = ask.map(|f| f(live)).unwrap_or_else(|| "{}".into());
+        // (in one piece: in two, the second can wait on the first)
+        let r = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n{body}", body.len());
+        if stream.write_all(r.as_bytes()).is_err() { return; }
+        // (the next one: none in 2 seconds, and it's let go)
+        let mut n = 0;
+        loop {
+            match stream.peek(&mut buf) { Ok(0) | Err(_) => return, Ok(k) => { if k == n { std::thread::sleep(Duration::from_millis(1)); } n = k; } }
+            if WIDGET_GEN.load(Ordering::SeqCst) != gen { return; }
+            if n >= ASK.len() && !buf.starts_with(ASK) { return widget_handle(stream, peer, port); }
+            if let Some(end) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n") {
+                live = buf[..end].split(|b| *b == b'\r').next().is_some_and(|l| l.windows(6).any(|w| w == b"live=1"));
+                if stream.read_exact(&mut buf[..end + 4]).is_err() { return; }
+                break;
+            }
+            if n == buf.len() { return; }
         }
     }
 }
@@ -645,6 +704,7 @@ fn widget_handle(mut stream: std::net::TcpStream, peer: std::net::SocketAddr, po
                         reply_own(&mut stream, "200 OK", "application/json", v.to_string().as_bytes());
                     }
                     "/scene" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", SCENE_HTML.as_bytes()),
+                    "/see.js" => reply(&mut stream, "200 OK", "text/javascript; charset=utf-8", SEE_JS.as_bytes()),
                     "/frames.js" => reply(&mut stream, "200 OK", "text/javascript; charset=utf-8", FRAMES_JS.as_bytes()),
                     "/panels" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", PANELS_HTML.as_bytes()),
                     p if p == "/cam" || p.starts_with("/cam/") => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAM_HTML.as_bytes()),
@@ -671,6 +731,9 @@ fn widget_handle(mut stream: std::net::TcpStream, peer: std::net::SocketAddr, po
                         let png = VIS.lock().map(|v| v.art.clone()).unwrap_or_default();
                         if png.is_empty() { reply(&mut stream, "404 Not Found", "text/plain", b"No cover yet") } else { reply(&mut stream, "200 OK", "image/png", &png) }
                     }
+                    // (the Desk Pet: its page, and how things are now. For this PC's own pages only)
+                    "/pet" => reply(&mut stream, "200 OK", "text/html; charset=utf-8", CAT_HTML.as_bytes()),
+                    "/pet.json" => return pet_serve(stream, peer, port, query.contains("live=1")),
                     "/levels.json" => {
                         let v = LEVELS.lock().map(|g| g.clone()).unwrap_or_default();
                         reply_own(&mut stream, "200 OK", "application/json", serde_json::to_string(&v).unwrap_or_else(|_| "[]".into()).as_bytes());
@@ -792,6 +855,12 @@ pub struct Vis { pub scenes: String, pub opts: String, pub frame: String, pub pl
 
 pub static VIS: Mutex<Vis> = Mutex::new(Vis { scenes: String::new(), opts: String::new(), frame: String::new(), playing: false, offset: 0, art: Vec::new(), art_n: 0, asked: None });
 
+/// The Desk Pet (/pet): who tells its page how things are now (the app), and when it last asked
+static CAT: Mutex<(Option<fn(bool) -> String>, Option<std::time::Instant>)> = Mutex::new((None, None));
+pub fn cat_reader(f: fn(bool) -> String) { if let Ok(mut c) = CAT.lock() { c.0 = Some(f); } }
+/// Whether its page is open somewhere: asked for in the last few seconds
+pub fn cat_wanted() -> bool { CAT.lock().ok().and_then(|c| c.1).is_some_and(|t| t.elapsed().as_secs() < 4) }
+
 /// Whether OBS has the visualiser up: a frame asked for in the last few seconds
 pub fn vis_wanted() -> bool { VIS.lock().ok().and_then(|v| v.asked).is_some_and(|t| t.elapsed().as_secs() < 4) }
 
@@ -825,6 +894,30 @@ mod tests {
         drop(idle);
     }
 
+    /// The Desk Pet's page asks again and again on one connection, and something else asked for on it is still answered
+    #[test]
+    fn the_pet_is_answered_on_one_connection() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let gen = WIDGET_GEN.load(Ordering::SeqCst);
+        std::thread::spawn(move || widget_serve(listener, gen));
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            s.write_all(b"GET /pet.json?live=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let got = String::from_utf8_lossy(&buf[..n]).to_string();
+            assert!(got.starts_with("HTTP/1.1 200") && got.contains("keep-alive") && got.ends_with("{}"), "{got}");
+        }
+        assert!(t.elapsed() < Duration::from_millis(1000), "took {:?}", t.elapsed());
+        s.write_all(b"GET /pet HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut got = String::new();
+        let _ = s.read_to_string(&mut got);
+        assert!(got.starts_with("HTTP/1.1 200") && got.contains("<!doctype html>"));
+    }
+
     #[test]
     fn web_request_fields_are_read() {
         assert_eq!(url_decode("a%20b+c%26d"), "a b c&d");
@@ -836,8 +929,12 @@ mod tests {
         assert_eq!(alert_push(&query_map("type=host&user=x&amount=12")).unwrap()["type"], "raid");
         // a custom alert works once the app has said it exists
         assert!(alert_push(&query_map("type=hydrate")).is_err());
-        widget_update(json!({ "alerts_cfg": { "custom": ["hydrate"] } }));
+        widget_update(json!({ "alerts_cfg": { "custom": ["hydrate"], "variants": { "raid_2": { "of": "raid" } } } }));
         assert_eq!(alert_push(&query_map("type=Hydrate&user=Me")).unwrap()["type"], "hydrate");
+        // a variant, asked for by its own name: its event, shown as that one; never as another alert's
+        let v = alert_push(&query_map("type=raid_2&user=Me")).unwrap();
+        assert_eq!((v["type"].as_str(), v["look"].as_str()), (Some("raid"), Some("raid_2")));
+        assert_eq!(alert_push(&query_map("type=follow&user=Me&look=raid_2")).unwrap()["look"], "");
         assert!(kind_ok("hydrate_2") && !kind_ok("../x") && !kind_ok("Ab"));
     }
 }

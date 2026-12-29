@@ -1359,6 +1359,108 @@ mod tests {
         stop("chatbot");
     }
 
+    /// OBS layouts, with a stand-in OBS: a scene captured (a group's insides too); a layout applied as one batch from a
+    /// step, fitted to a smaller canvas, only what's changed sent, what's gone named; and the one a game's linked to
+    /// applied when an action sets that game, even with Twitch refusing it
+    #[test]
+    fn the_chatbot_captures_and_applies_obs_layouts() {
+        let _one = one_at_a_time();
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let batches: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let b2 = batches.clone();
+        let tr = |x: f64, w: f64, h: f64| json!({ "positionX": x, "positionY": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0, "alignment": 5, "width": w, "height": h, "sourceWidth": w, "sourceHeight": h,
+            "cropLeft": 0, "cropTop": 0, "cropRight": 0, "cropBottom": 0, "boundsType": "OBS_BOUNDS_NONE", "boundsAlignment": 0, "boundsWidth": 0.0, "boundsHeight": 0.0 });
+        let item = move |id: i64, name: &str, group: bool, t: Value| json!({ "sceneItemId": id, "sceneItemIndex": id, "sourceName": name, "sourceUuid": format!("u{id}"), "sceneItemEnabled": true, "isGroup": group, "inputKind": "x", "sceneItemTransform": t });
+        rt.spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let (mut w, mut r) = tokio_tungstenite::accept_async(tcp).await.unwrap().split();
+            let _ = w.send(Message::Text(r#"{"op":0,"d":{"obsWebSocketVersion":"5.0.0","rpcVersion":1}}"#.into())).await;
+            while let Some(Ok(Message::Text(t))) = r.next().await {
+                let m: Value = serde_json::from_str(&t).unwrap();
+                let back = match m["op"].as_i64() {
+                    Some(1) => json!({ "op": 2, "d": { "negotiatedRpcVersion": 1 } }),
+                    Some(8) => {
+                        b2.lock().unwrap().push(m["d"].clone());
+                        let n = m["d"]["requests"].as_array().unwrap().len();
+                        json!({ "op": 9, "d": { "requestId": m["d"]["requestId"], "results": vec![json!({ "requestStatus": { "result": true, "code": 100 } }); n] } })
+                    }
+                    _ => {
+                        let data = match m["d"]["requestType"].as_str().unwrap_or("") {
+                            "GetSceneList" => json!({ "currentProgramSceneName": "Gameplay", "scenes": [{ "sceneName": "Ending", "sceneUuid": "s2" }, { "sceneName": "Gameplay", "sceneUuid": "s1" }] }),
+                            "GetVideoSettings" => json!({ "baseWidth": 1280, "baseHeight": 720 }),
+                            // (two of one name; a camera at twice the size it was)
+                            "GetSceneItemList" => json!({ "sceneItems": [item(1, "Game", false, tr(0.0, 1280.0, 720.0)), item(2, "Cam", false, tr(5.0, 1280.0, 720.0)), item(3, "Logo", false, tr(0.0, 100.0, 100.0)), item(4, "Logo", false, tr(0.0, 100.0, 100.0)), item(5, "Stuff", true, tr(0.0, 300.0, 100.0))] }),
+                            "GetGroupSceneItemList" => json!({ "sceneItems": [item(1, "Inside", false, tr(7.0, 50.0, 50.0))] }),
+                            _ => json!({}),
+                        };
+                        json!({ "op": 7, "d": { "requestType": m["d"]["requestType"], "requestId": m["d"]["requestId"], "requestStatus": { "result": true, "code": 100 }, "responseData": data } })
+                    }
+                };
+                let _ = w.send(Message::Text(back.to_string().into())).await;
+            }
+        });
+        set_app_handler(Arc::new(|_p: &str, _ask: Value, answer: Box<dyn FnOnce(Value) + Send>| answer(json!({ "ok": true }))));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
+        let t = crate::flows::defaults(crate::flows::TRIGGERS, "command");
+        let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
+        let kept = |name: &str, id: i64, nth: i64, parent: &str, on: bool, t: Value| json!({ "obsSourceName": name, "obsSourceUuid": "", "obsSceneItemId": id, "nth": nth, "parentGroup": parent, "enabled": on, "transform": t });
+        // (captured on a canvas twice the size; the camera's number has changed since, and one thing's gone)
+        let layouts = json!([
+            { "id": "l1", "name": "Destiny 2", "obsSceneName": "Gameplay", "obsSceneUuid": "s1", "base": { "w": 2560, "h": 1440 }, "games": ["Destiny 2"], "groups": [], "items": [
+                kept("Game", 1, 0, "", true, { let mut g = tr(0.0, 1280.0, 720.0); g["scaleX"] = json!(2.0); g["scaleY"] = json!(2.0); g }),
+                kept("Cam", 99, 0, "", true, tr(200.0, 640.0, 360.0)),
+                kept("Logo", 98, 1, "", false, { let mut g = tr(0.0, 100.0, 100.0); g["scaleX"] = json!(2.0); g["scaleY"] = json!(2.0); g }),
+                kept("Inside", 1, 0, "Stuff", true, tr(20.0, 50.0, 50.0)),
+                kept("Old Overlay", 12, 0, "", true, tr(0.0, 10.0, 10.0)),
+            ] },
+            { "id": "l2", "name": "Apex", "obsSceneName": "Gameplay", "base": { "w": 1280, "h": 720 }, "games": ["Apex Legends"], "groups": ["Shooters"], "items": [kept("Cam", 2, 0, "", true, tr(900.0, 1280.0, 720.0))] },
+        ]).to_string();
+        let actions = json!([
+            { "name": "Put It", "on": true, "trigger": t, "steps": [st("obslayout", json!({ "layout": "destiny 2" }))] },
+            { "name": "Set Game", "on": true, "trigger": t, "steps": [st("game", json!({ "text": "apex legends" }))] },
+        ]);
+        let p = start(&pkg, &json!({ "obsOn": true, "obsAddress": format!("127.0.0.1:{port}"), "obsLayouts": layouts, "actions": actions }), rt.handle().clone()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut state = Value::Null;
+        while state["scenes"].as_array().is_none_or(|a| a.is_empty()) && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); state = rt.block_on(p.call("status", vec![])).unwrap()["obs"].clone(); }
+        assert_eq!((state["state"].as_str(), &state["scenes"]), (Some("connected"), &json!(["Gameplay", "Ending"])), "{state}");
+        let snap = rt.block_on(p.call("obsCapture", vec![json!("")])).unwrap();
+        assert_eq!((snap["obsSceneName"].as_str(), &snap["base"], snap["items"].as_array().unwrap().len()), (Some("Gameplay"), &json!({ "w": 1280, "h": 720 }), 6), "{snap}");
+        assert_eq!((snap["items"][3]["nth"].as_i64(), snap["items"][5]["parentGroup"].as_str(), snap["items"][1]["transform"]["positionX"].as_f64()), (Some(1), Some("Stuff"), Some(5.0)));
+
+        rt.block_on(p.call("runAction", vec![json!("Put It")])).unwrap();
+        let first = batches.lock().unwrap().first().cloned().expect("a batch");
+        let asks = first["requests"].as_array().unwrap().clone();
+        let of = |kind: &str, id: i64, scene: &str| asks.iter().find(|a| a["requestType"] == kind && a["requestData"]["sceneItemId"] == id && a["requestData"]["sceneName"] == scene).map(|a| a["requestData"].clone());
+        // (half the canvas: the game's the same as it is now, so it isn't sent. The camera's half as far across, and as
+        // big on screen at its new resolution)
+        assert!(of("SetSceneItemTransform", 1, "Gameplay").is_none(), "{asks:#?}");
+        let cam = of("SetSceneItemTransform", 2, "Gameplay").expect("the camera")["sceneItemTransform"].clone();
+        assert_eq!((cam["positionX"].as_f64(), cam["scaleX"].as_f64()), (Some(100.0), Some(0.25)), "{cam}");
+        // (never what OBS works out itself, nor a box it hasn't got)
+        for k in ["width", "height", "sourceWidth", "sourceHeight", "boundsWidth", "boundsHeight"] { assert!(cam[k].is_null(), "{k}"); }
+        assert_eq!(of("SetSceneItemEnabled", 4, "Gameplay").map(|a| a["sceneItemEnabled"].clone()), Some(json!(false)), "the second Logo, by which one it is");
+        assert_eq!(of("SetSceneItemTransform", 1, "Stuff").map(|a| a["sceneItemTransform"]["positionX"].as_f64()), Some(Some(20.0)), "a group's insides aren't scaled twice");
+        assert_eq!(asks.len(), 3, "{asks:#?}");
+        let said = rt.block_on(p.call("obsApply", vec![serde_json::from_str::<Value>(&layouts).unwrap()[0].clone()])).unwrap();
+        assert_eq!(said, json!("Applied to Gameplay in OBS. Not in OBS any more, so left out: Old Overlay."));
+
+        let had = batches.lock().unwrap().len();
+        let _ = rt.block_on(p.call("runAction", vec![json!("Set Game")]));
+        let until = Instant::now() + Duration::from_secs(5);
+        while batches.lock().unwrap().len() == had && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        let last = batches.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((batches.lock().unwrap().len(), last["requests"][0]["requestData"]["sceneItemTransform"]["positionX"].as_f64()), (had + 1, Some(900.0)), "{last}");
+        drop(p);
+        stop("chatbot");
+    }
+
     /// Wave Link 3 (a made-up one): found on the port the app reads, opened with Stream Deck's Origin, its
     /// channels read, then Connected's action changing a channel in one mix and muting a microphone
     #[test]

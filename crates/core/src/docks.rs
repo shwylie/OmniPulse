@@ -313,16 +313,22 @@ pub fn page_preview_set(v: Option<(String, Value)>) {
 pub const LOOK_KEYS: [&str; 6] = ["look", "accent", "font", "corners", "density", "style"];
 
 /// One Look for All Your Widgets: the Multichat Overlay's design while it follows that look (None: its own)
-static OVERALL_STYLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static OVERALL_STYLE: std::sync::Mutex<Option<(String, String, u32)>> = std::sync::Mutex::new(None);
 
-pub fn overall_style_set(v: Option<String>) {
+/// (its theme, and its font: a Google Font's name, or "" for the theme's own, and how solid its panels are:
+/// 10 to 100, or 0 as its design has them)
+pub fn overall_style_set(v: Option<(String, String, u32)>) {
     let mut g = OVERALL_STYLE.lock().unwrap();
     if *g != v { *g = v; PAGE_SETTINGS_N.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 }
 
 fn with_overall(page: &str, mut opt: Value) -> Value {
     if page.starts_with("multichat") {
-        if let (Some(s), Some(o)) = (OVERALL_STYLE.lock().unwrap().clone(), opt.as_object_mut()) { o.insert("style".into(), json!(s)); }
+        if let (Some(s), Some(o)) = (OVERALL_STYLE.lock().unwrap().clone(), opt.as_object_mut()) {
+            o.insert("style".into(), json!(s.0));
+            if !s.1.is_empty() { o.insert("webfont".into(), json!(s.1)); }
+            if s.2 > 0 { o.insert("seebg".into(), json!(s.2)); }
+        }
     }
     opt
 }

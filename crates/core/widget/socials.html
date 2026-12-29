@@ -35,12 +35,9 @@
   .plug .h { font-weight: 700; font-size: 1.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .plug .p { font-size: 0.8rem; opacity: 0.75; letter-spacing: 0.04em; text-transform: uppercase; }
   /* the Sponsor Plug's: a bigger logo, its line as written (a code reads better that way) */
-  body.sponsors .plug .ic { width: 3.1rem; height: 3.1rem; background: #fff; }
-  body.sponsors .plug .ic img { object-fit: contain; padding: 0.25rem; box-sizing: border-box; }
-  body.sponsors .plug .p { text-transform: none; letter-spacing: 0; font-size: 0.9rem; opacity: 0.9; }
-  body.sponsors .plug .tag { font-size: 0.62rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.6; }
-  /* the Sponsor Plug's: a bigger logo, its line as written (a code reads better that way) */
-  body.sponsors .plug .ic { width: 3.1rem; height: 3.1rem; background: #fff; }
+  body.sponsors .plug .ic { width: 3.1rem; height: 3.1rem; }
+  /* (a logo on white, whatever the style; one with none, its first letter on the colours) */
+  body.sponsors .plug .ic.pic { background: #fff; }
   body.sponsors .plug .ic img { object-fit: contain; padding: 0.25rem; box-sizing: border-box; }
   body.sponsors .plug .p { text-transform: none; letter-spacing: 0; font-size: 0.9rem; opacity: 0.9; }
   body.sponsors .plug .tag { font-size: 0.62rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.6; }
@@ -88,6 +85,7 @@
 </head>
 <body>
 <div id="stage"></div>
+<script src="/see.js"></script>
 <script>
   "use strict";
   // the platforms it knows: their icons (24 x 24) and colours; anything else, its first letter, or your own icon
@@ -113,6 +111,7 @@
   // (in the app's own page, over its preview: no checks behind it)
   const INLINE = /[?&]inline=1/.test(location.search);
   if (PREVIEW && !INLINE) document.body.classList.add("preview");
+  const see = window.seeThrough ? seeThrough(".plug") : () => {};
   let cfg = null, list = [], at = 0, sig = "", turnT = null;
 
   function card(p) {
@@ -122,14 +121,13 @@
     el.style.setProperty("--c2", p.col2 || p.col1 || "#b48eff");
     const ic = document.createElement("div");
     ic.className = "ic";
-    if (p.icon) { const im = document.createElement("img"); im.src = p.icon; im.alt = ""; ic.appendChild(im); }
+    if (p.icon) { const im = document.createElement("img"); im.src = p.icon; im.alt = ""; ic.appendChild(im); ic.classList.add("pic"); }
     else if (ICONS[p.platform]) {
       ic.innerHTML = '<svg viewBox="0 0 24 24"><path fill-rule="evenodd" d=""/></svg>';
       ic.querySelector("path").setAttribute("d", ICONS[p.platform]);
-    } else { const b = document.createElement("b"); b.textContent = (p.name || "?").trim().charAt(0).toUpperCase(); ic.appendChild(b); }
+    } else { const b = document.createElement("b"); b.textContent = ((SPONSORS && p.handle) || p.name || "?").trim().charAt(0).toUpperCase(); ic.appendChild(b); }
     const tx = document.createElement("div");
     tx.className = "tx";
-    if (SPONSORS && cfg && cfg.tag) { const t = document.createElement("span"); t.className = "tag"; t.textContent = cfg.tag; tx.append(t); }
     if (SPONSORS && cfg && cfg.tag) { const t = document.createElement("span"); t.className = "tag"; t.textContent = cfg.tag; tx.append(t); }
     const h = document.createElement("span"); h.className = "h"; h.textContent = p.handle || "";
     const n = document.createElement("span"); n.className = "p"; n.textContent = p.name || "";
@@ -183,6 +181,21 @@
   fit();
 
   // (switched off in OmniPulse (its Widgets page): nothing shown or animating, so OBS spends nothing on it)
+  // (a Google Font: its sheet added once)
+  const fontsLoaded = new Set();
+  function webFont(name) {
+    if (!name || fontsLoaded.has(name)) return;
+    fontsLoaded.add(name);
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(name).replace(/%20/g, "+") + ":wght@400;600;700;800;900&display=swap";
+    document.head.appendChild(l);
+  }
+  // (the look for all the widgets: its font)
+  function useFont(name) {
+    webFont(name);
+    document.body.style.fontFamily = name ? '"' + String(name).replace(/["\\]/g, "") + '", "Segoe UI", system-ui, sans-serif' : "";
+  }
   const offIn = (s, id) => { const off = !!(s && s.suite && Array.isArray(s.suite.off) && s.suite.off.includes(id)); document.documentElement.style.display = off ? "none" : ""; return off; };
   async function poll() {
     try {
@@ -190,11 +203,15 @@
       if (SPONSORS && !PREVIEW && offIn(s, "sponsors")) return;
       cfg = SPONSORS ? (s.suite && s.suite.sponsors) || null : s.socials || null;
       const next = (cfg && cfg.list) || [];
-      const now = JSON.stringify([next, cfg && cfg.style, cfg && cfg.align, cfg && cfg.all, cfg && cfg.rounded, cfg && cfg.coloured, cfg && cfg.secs, cfg && cfg.motion]);
+      // (a sponsor's colours are the Suite's: with none picked there, your accent)
+      if (SPONSORS && s.accent) for (const p of next) if (!p.col1) { p.col1 = s.accent; p.col2 = s.accent2 || s.accent; }
+      see(cfg && cfg.bg);
+      const now = JSON.stringify([next, cfg && cfg.tag, cfg && cfg.style, cfg && cfg.font, cfg && cfg.align, cfg && cfg.all, cfg && cfg.rounded, cfg && cfg.coloured, cfg && cfg.secs, cfg && cfg.motion]);
       if (now !== sig) {
         sig = now;
         list = next;
-        document.body.className = (PREVIEW && !INLINE ? "preview " : "") + (SPONSORS ? "sponsors " : "") + (SPONSORS ? "sponsors " : "") + ((cfg && cfg.style) || "card") + (cfg && cfg.align === "right" ? " right" : cfg && cfg.align === "centre" ? " centre" : "") + (cfg && cfg.rounded === false ? " sharp" : "") + (cfg && cfg.coloured ? " coloured" : "") + (cfg && cfg.motion === "none" ? " still" : "");
+        useFont(cfg && cfg.font);
+        document.body.className = (PREVIEW && !INLINE ? "preview " : "") + (SPONSORS ? "sponsors " : "") + ((cfg && cfg.style) || "card") + (cfg && cfg.align === "right" ? " right" : cfg && cfg.align === "centre" ? " centre" : "") + (cfg && cfg.rounded === false ? " sharp" : "") + (cfg && cfg.coloured ? " coloured" : "") + (cfg && cfg.motion === "none" ? " still" : "");
         const stage = $("stage");
         stage.className = cfg && cfg.all ? "all" : "one";
         stage.innerHTML = "";

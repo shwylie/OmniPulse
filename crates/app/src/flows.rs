@@ -407,6 +407,7 @@ pub const STEPS: &[Kind] = &[
         f("data", "With", "text", "{}", "The request's data, as JSON."),
     ] },
     Kind { id: "obsscene", label: "OBS: Switch Scene", note: "", fields: &[f("scene", "Scene", "scene", "", "Pick it, or type its name as OBS shows it.")] },
+    Kind { id: "obslayout", label: "OBS: Apply a Layout (WIP)", note: "Puts the sources in an OBS scene back where a layout has them. Make layouts in the Scene Creator.", fields: &[f("layout", "Layout", "layout", "", "Pick it, or type its name.")] },
     Kind { id: "obssource", label: "OBS: Show or Hide", note: "A source in a scene.", fields: &[
         f("source", "Source", "source", "", "Pick it, or type its name as OBS shows it."),
         f("scene", "In Scene", "scene", "", "Leave it empty to use the current scene."),
@@ -730,7 +731,7 @@ pub fn step_menu() -> Vec<MenuItem> {
         ("Logic", &["ifblock", "else", "endif", "if", "repeat", "endrepeat", "eachline", "endeachline", "randomblock", "endrandom", "wait", "stop", "run", "groupstate", "queue", "queuestate", "note"]),
         ("Variables", &["setvar", "addvar", "math", "randomnum", "text", "userinfo"]),
         ("Twitch and Kick", &["title", "game", "marker", "clip", "randomclip", "poll", "pollend", "predict", "predictend", "reward", "ad", "raid"]),
-        ("OBS", &["obsscene", "obssource", "obstext", "obsmute", "obsfilter", "obsmedia", "obsbrowser", "obsreplay", "obsshot", "obsrecord", "obsstream", "obsraw", "aitum", "aitumsource"]),
+        ("OBS", &["obsscene", "obslayout", "obssource", "obstext", "obsmute", "obsfilter", "obsmedia", "obsbrowser", "obsreplay", "obsshot", "obsrecord", "obsstream", "obsraw", "aitum", "aitumsource"]),
         ("VTube Studio", &["vtshotkey", "vtsexpression", "vtsmodel", "vtsraw"]),
         ("Elgato Wave Link", &["wlmonitor", "wlchannel", "wlmix", "wlinput", "wleffect", "wloutput", "wladdapp", "wlsound", "wlinfo", "wlraw"]),
         ("Meld Studio", &["meldscene", "meldlayer", "meldeffect", "meldmute", "meldstream", "meldrecord", "meldclip", "meldshot", "meldwidget"]),
