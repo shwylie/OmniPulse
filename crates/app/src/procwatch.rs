@@ -60,6 +60,80 @@ fn place(pid: u32, name: &str) -> String {
 #[cfg(not(windows))]
 fn place(_: u32, name: &str) -> String { name.to_string() }
 
+/// A window's title
+#[cfg(windows)]
+fn title(h: windows::Win32::Foundation::HWND) -> String {
+    let mut t = [0u16; 256];
+    let n = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(h, &mut t) }.max(0) as usize;
+    String::from_utf16_lossy(&t[..n.min(256)]).trim().to_string()
+}
+
+/// Not a game, whatever's asked: Windows' own shell, the Stream Deck's app, and OmniPulse
+fn not_a_game(n: &str) -> bool {
+    n.is_empty() || n.starts_with("omnipulse") || matches!(n, "explorer" | "streamdeck" | "searchhost" | "startmenuexperiencehost" | "shellexperiencehost" | "applicationframehost" | "lockapp" | "taskmgr" | "dwm" | "textinputhost" | "idle" | "system")
+}
+
+/// The program whose window is in front: its name as actions have it, and its window's title. None if it isn't one
+/// you'd add (the desktop, the Stream Deck's app, OmniPulse itself)
+#[cfg(windows)]
+pub fn front() -> Option<(String, String)> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() { return None; }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() { return None; }
+        let all = running();
+        let name = |pid: u32| all.iter().find(|x| x.0 == pid).map(|x| plain(&x.1)).unwrap_or_default();
+        let mut n = name(pid);
+        // (a Microsoft Store game: Windows' frame round it, the game's own window inside)
+        if n == "applicationframehost" {
+            extern "system" fn inside(h: HWND, at: LPARAM) -> BOOL {
+                let mut p = 0u32;
+                unsafe {
+                    GetWindowThreadProcessId(h, Some(&mut p));
+                    let at = &mut *(at.0 as *mut (u32, u32));
+                    if p != 0 && p != at.0 { at.1 = p; return BOOL(0); }
+                }
+                BOOL(1)
+            }
+            let mut at = (pid, 0u32);
+            let _ = EnumChildWindows(Some(fg), Some(inside), LPARAM(&mut at as *mut _ as isize));
+            n = name(at.1);
+        }
+        (!not_a_game(&n)).then(|| (n, title(fg)))
+    }
+}
+#[cfg(not(windows))]
+pub fn front() -> Option<(String, String)> { None }
+
+/// An open program's window title (its longest, of the ones on screen), for its game's name
+#[cfg(windows)]
+pub fn title_of(program: &str) -> String {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    let p = plain(program);
+    let mut at: (Vec<u32>, String) = (running().into_iter().filter(|x| plain(&x.1) == p).map(|x| x.0).collect(), String::new());
+    if at.0.is_empty() { return String::new(); }
+    extern "system" fn each(h: HWND, at: LPARAM) -> BOOL {
+        unsafe {
+            let at = &mut *(at.0 as *mut (Vec<u32>, String));
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if at.0.contains(&pid) && IsWindowVisible(h).as_bool() { let t = title(h); if t.len() > at.1.len() { at.1 = t; } }
+        }
+        BOOL(1)
+    }
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut at as *mut _ as isize)) };
+    at.1
+}
+#[cfg(not(windows))]
+pub fn title_of(_: &str) -> String { String::new() }
+
 static LISTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The programs open now, by name (A to Z, once each), for picking one: Windows' own left out (what's in
@@ -210,6 +284,15 @@ mod tests {
         while !heard.lock().unwrap().iter().any(|x| x.2 == "stop") && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(100)); }
         let got = heard.lock().unwrap().clone();
         assert!(got.iter().any(|(n, p, w)| n == "ping" && *w == "stop" && p.to_lowercase().ends_with("ping.exe")), "{got:?}");
+    }
+
+    /// What's in front can be asked for whatever it is, and a program that isn't open has no title
+    #[test]
+    fn the_program_in_front_is_never_the_shell_or_omnipulse() {
+        if let Some((n, _)) = front() { assert!(!not_a_game(&n) && n == plain(&n), "{n}"); }
+        for n in ["explorer", "streamdeck", "omnipulse-native", ""] { assert!(not_a_game(n), "{n}"); }
+        assert!(!not_a_game("destiny2"));
+        assert_eq!(title_of("no-such-program-is-open"), "");
     }
 
     #[test]

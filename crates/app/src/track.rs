@@ -62,6 +62,9 @@ impl Default for Src {
 /// Sets & Podcasts: anything over 15 minutes
 pub const MIX_MS: u64 = 15 * 60 * 1000;
 
+/// The tempo SoundCloud has for a song, given by whoever put it up (by the song's key)
+pub static SC_BPM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, f32>>> = std::sync::LazyLock::new(Default::default);
+
 impl Track {
     pub fn plat(&self) -> &'static str {
         match &self.src {
@@ -144,6 +147,8 @@ impl Track {
     pub fn soundcloud(t: &Value) -> Option<Track> {
         let t = if t.get("track").is_some() { &t["track"] } else { t };
         let id = t["id"].as_u64()?;
+        // (its tempo, where its maker gave one)
+        if let Some(b) = t["bpm"].as_f64().filter(|b| (50.0..220.0).contains(b)) { if let Ok(mut m) = SC_BPM.lock() { m.insert(id.to_string(), b as f32); } }
         if t["kind"].as_str().is_some_and(|k| k != "track") {
             return None;
         }
@@ -340,7 +345,7 @@ impl Track {
             key: id,
             title: s["title"].as_str().unwrap_or("Untitled").to_string(),
             artist: s["displayArtist"].as_str().or(s["user"]["username"].as_str()).unwrap_or("").to_string(),
-            album: s["album"].as_str().or(s["spAlbum"]["name"].as_str()).unwrap_or("").to_string(),
+            album: s["album"].as_str().or(s["spAlbum"]["name"].as_str()).filter(|a| !made_up(a)).unwrap_or("").to_string(),
             ms: s["duration"].as_u64().unwrap_or(0),
             art: s["artwork_url"].as_str().unwrap_or("").to_string(),
             genre: s["genre"].as_str().unwrap_or("").to_string(),
@@ -423,10 +428,15 @@ mod tests {
     }
 }
 
+/// An album that isn't one: Remix My Library used to put the song it was a remix of there ("Remix of X by Y"), and
+/// it stayed with the songs added from it
+fn made_up(album: &str) -> bool { (album.starts_with("Remix of ") || album.starts_with("Cover of ")) && album.contains(" by ") }
+
 /// Your own title and artist for tracks (the web app's Track preferences: prefs.trackFixes, by the
 /// track's id, which is its key here too). An empty artist there means its own. And a cover picked: its
 /// address ("art"; the picture's fetched from there, never kept), its own kept beside it ("artOwn").
 pub fn apply_fixes(prefs: &Value, list: &mut [Track]) {
+    list.iter_mut().filter(|t| made_up(&t.album)).for_each(|t| t.album.clear());
     let Some(fixes) = prefs["trackFixes"].as_object() else { return };
     if fixes.is_empty() {
         return;
@@ -439,6 +449,8 @@ pub fn apply_fixes(prefs: &Value, list: &mut [Track]) {
             if let Some(artist) = fx["artist"].as_str().filter(|s| !s.trim().is_empty()) {
                 t.artist = artist.to_string();
             }
+            // (an album of your own, or none at all)
+            if let Some(album) = fx["album"].as_str() { t.album = album.trim().to_string(); }
             if let Some(art) = fx["art"].as_str().filter(|s| !s.trim().is_empty()) {
                 t.art = art.to_string();
             }
@@ -461,6 +473,11 @@ mod fix_tests {
         let prefs = serde_json::json!({ "trackFixes": { "yt:abc": { "title": "Other", "artist": null, "art": "https://x/cover.jpg", "artOwn": "https://y/own.jpg" } } });
         apply_fixes(&prefs, &mut list);
         assert_eq!((list[0].title.as_str(), list[0].artist.as_str()), ("Other", "Marc Benjamin"));
+        // (an album of yours, and none at all; and one Remix My Library made up, gone)
+        list[0].album = "Remix of Faded by Alan Walker".into();
+        apply_fixes(&serde_json::json!({}), &mut list);
+        assert_eq!(list[0].album, "");
+        for a in ["Night Drives", ""] { apply_fixes(&serde_json::json!({ "trackFixes": { "yt:abc": { "album": a } } }), &mut list); assert_eq!(list[0].album, a); }
         // (a cover picked: its address, used in place of its own)
         assert_eq!(list[0].art, "https://x/cover.jpg");
     }

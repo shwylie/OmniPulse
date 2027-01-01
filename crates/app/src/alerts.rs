@@ -144,7 +144,6 @@ pub fn list_fields(prefs: &Value) -> Vec<Value> {
     let mut f = vec![json!({ "key": "", "label": "Click an alert to change its words, picture and sound. Test shows it on stream. When several are waiting, the one further left shows first: move one with its arrows. For a second look for the same event, open its alert and click Variants.", "note": "", "type": "note" })];
     // (each one as a tile: a small picture of the alert itself, its place, its name and switch)
     f.push(json!({ "key": "alTiles", "label": "", "note": "", "type": "alerttiles" }));
-    f.push(json!({ "key": "alNew", "label": "", "note": "One of your own, set off by a web request with its trigger.", "type": "button", "value": "New Alert" }));
     f
 }
 

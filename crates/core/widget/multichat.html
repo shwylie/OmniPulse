@@ -226,6 +226,12 @@
   .badge.b-b { background: #ff4f4f; } .badge.b-m { background: #3ccd6c; } .badge.b-v { background: #e05ce0; } .badge.b-s { background: #7aa2ff; }
   .text { font-weight: 500; }
   .from { display: inline-block; font-size: 0.62em; font-weight: 800; padding: 0 0.4em; margin-right: 0.3em; border-radius: 999px; background: rgba(145, 70, 255, 0.35); vertical-align: 0.2em; }
+  /* a message from a channel you share chat with: that channel's picture (a small mark until it's known),
+     in with the name, so it takes no line of its own */
+  .via { display: inline-block; flex: none; width: 1.15em; height: 1.15em; margin-right: 0.3em; border-radius: 50%; overflow: hidden; vertical-align: -0.22em; background: var(--pc); }
+  .via img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .via svg { display: block; width: 70%; height: 70%; margin: 15%; fill: #fff; }
+  .head .from { margin-right: 0.45em; }
   .text img { height: 1.5em; vertical-align: middle; margin: -0.25em 0; }
   .text img.gif { display: block; height: auto; max-height: 6em; max-width: 100%; margin: 0.25em 0; border-radius: 6px; }
 
@@ -303,7 +309,7 @@
     document.head.appendChild(l);
   }
   const $ = (id) => document.getElementById(id);
-  const DEFAULTS = { from: "all", cmds: false, bot: true, badges: true, marks: true, style: "plain", size: 20, bg: "0", shadow: true, dir: "bottom", align: "left", flow: "stack", out: "fade", speed: "normal", rcol: "sunset", ricon: "chat", rdots: true, rglow: false, rshine: false, fade: 0, max: 30, bttv: true, ffz: true, stv: true, name: "beside", anim: "rise", events: false, pronouns: false, first: true, accent: "platform", accentc: "#a970ff", ncol: "user", nsize: "normal", upper: false, bpos: "before", bsize: "normal", font: "theme", corner: "theme", width: "full", space: "normal", outline: false, time: false, tspeed: "normal" };
+  const DEFAULTS = { from: "all", cmds: false, bot: true, badges: true, marks: true, style: "plain", size: 20, bg: "0", shadow: true, dir: "bottom", align: "left", flow: "stack", out: "fade", speed: "normal", rcol: "sunset", ricon: "chat", rdots: true, rglow: false, rshine: false, fade: 0, max: 30, bttv: true, ffz: true, stv: true, name: "beside", anim: "rise", events: false, pronouns: false, first: true, accent: "platform", accentc: "#a970ff", ncol: "user", nsize: "normal", upper: false, bpos: "before", bsize: "normal", font: "theme", corner: "theme", width: "full", space: "normal", outline: false, time: false, tspeed: "normal", sharedtag: "icon" };
   // (/chat/2, /chat/3...: another output, its settings kept apart from the first's)
   const OUT = (location.pathname.match(/^\/chat\/(\d+)/) || [])[1];
   const KEY = "omnipulse.multichat" + (OUT ? "." + OUT : "");
@@ -528,6 +534,20 @@
     if (!opt.bot && m.self) return false;
     return true;
   }
+  // (whose chat a message is from, for one from a channel you share chat with: their picture, or their name)
+  function sharedTag(m) {
+    const f = document.createElement("span");
+    if (opt.sharedtag === "name") { f.className = "from"; f.textContent = m.sharedFrom ? "@" + m.sharedFrom : "Shared"; return f; }
+    f.className = "via"; f.title = m.sharedFrom || "Shared chat";
+    const mark = () => {
+      const NS = "http://www.w3.org/2000/svg", s = document.createElementNS(NS, "svg"), p = document.createElementNS(NS, "path");
+      s.setAttribute("viewBox", "0 0 24 24");
+      p.setAttribute("d", "M8.5 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm8 0a3.3 3.3 0 1 0 0-6.6 3.3 3.3 0 0 0 0 6.6zM1 19.5c0-4 3.4-6 7.500-6s7.500 2 7.500 6V21H1v-1.500zm17 1.500h5v-1.300c0-3.200-2.700-5.200-6-5.200-.4 0-.8 0-1.200.1 1.400 1.200 2.200 2.900 2.200 4.900V21z");
+      s.append(p); f.replaceChildren(s);
+    };
+    if (/^https:\/\//.test(m.sharedPic || "")) { const i = document.createElement("img"); i.alt = m.sharedFrom || ""; i.onerror = mark; i.src = m.sharedPic; f.append(i); } else mark();
+    return f;
+  }
   function add(m) {
     if (!shown(m)) return;
     const r = document.createElement("div");
@@ -536,7 +556,6 @@
     r.style.setProperty("--pc", pc);
     if (opt.marks) { const NS = "http://www.w3.org/2000/svg"; const s = document.createElementNS(NS, "svg"); s.setAttribute("viewBox", "0 0 24 24"); s.classList.add("pf"); const p = document.createElementNS(NS, "path"); p.setAttribute("d", MARK[["kick", "youtube", "tiktok"].includes(m.platform) ? m.platform : "twitch"]); s.append(p); r.append(s); }
     const body = document.createElement("div");
-    if (m.shared && opt.shared !== false) { const f = document.createElement("span"); f.className = "from"; f.textContent = m.sharedFrom ? "@" + m.sharedFrom : "Shared"; body.append(f); }
     // (the accent: the platform's colour, the chatter's, your theme's or your own)
     const ac = opt.accent === "user" ? colourOf(m) : opt.accent === "custom" && /^#[0-9a-f]{6}$/i.test(opt.accentc || "") ? opt.accentc : opt.accent === "theme" && ribbonTheme && ribbonTheme.accent ? ribbonTheme.accent : pc;
     r.style.setProperty("--ac", ac);
@@ -544,6 +563,7 @@
     const head = document.createElement("span"); head.className = "head";
     if (opt.time) { const tm = document.createElement("span"); tm.className = "tm"; tm.textContent = new Date(m.ts || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); head.append(tm); }
     if (opt.first && m.first) { r.classList.add("first"); const nw = document.createElement("span"); nw.className = "new"; nw.textContent = "NEW"; head.append(nw); }
+    if (m.shared && opt.sharedtag !== "none") head.append(sharedTag(m));
     const bs = opt.badges ? platformBadges(m, () => BADGES.filter(([k]) => (m.badges || []).includes(k)).map(([, cls, l]) => { const b = document.createElement("span"); b.className = "badge b-" + cls; b.textContent = l; return b; })) : [];
     const who = document.createElement("span"); who.className = "who"; who.textContent = m.user || m.login || "";
     who.style.color = opt.ncol === "accent" ? ac : opt.ncol === "white" ? "#fff" : colourOf(m);
@@ -718,7 +738,7 @@
     sampleN++;
     const badgeImgs = x[2] === "twitch" ? x[4].filter((b) => TW_BADGE[b]).map((b) => ({ url: "https://static-cdn.jtvnw.net/badges/v1/" + TW_BADGE[b][0] + "/2", title: TW_BADGE[b][1] })) : [];
     const badgeList = x[2] === "kick" ? x[4].map((b) => ({ type: b, text: KICK_NAME[b] || b })) : undefined;
-    add({ n: sampleN, ts: Date.now(), user: x[0], login: x[0].toLowerCase(), text: x[1], platform: x[2], color: x[3], badges: x[4], badgeImgs, badgeList, first: sampleN === 6 });
+    add({ n: sampleN, ts: Date.now(), user: x[0], login: x[0].toLowerCase(), text: x[1], platform: x[2], color: x[3], badges: x[4], badgeImgs, badgeList, first: sampleN === 6, shared: sampleN % 4 === 2, sharedFrom: "partystream" });
     const keep = Math.max(1, Number(opt.max) || 30);
     for (const n of [...rows.keys()]) if (n <= sampleN - keep) gone(n);
     if (again) setTimeout(() => sample(true), 2000);

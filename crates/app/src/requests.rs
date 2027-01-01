@@ -88,7 +88,7 @@ pub fn is_version(s: &str) -> bool {
     static SAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static MARK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let same = SAME.get_or_init(|| regex::Regex::new(r"(?i)\b(radio (edit|mix|version)|single (edit|version)|short (edit|version)|clean (edit|version)|album (version|edit)|original (mix|version)|remaster(ed)?( \d{4})?|\d{4} remaster(ed)?)\b").expect("same"));
-    let mark = MARK.get_or_init(|| regex::Regex::new(r"(?i)\b(remix|rmx|bootleg|boot|flip|vip|mash ?up|cover|live|acoustic|instrumental|sped ?up|slowed|nightcore|karaoke|rework|refix|re-?edit|dub|edit|mix|version|vs|bass ?boost(ed)?|8d|reverb(ed)?|tribute|in the style of|piano|orchestral|lullaby|8 ?bit)\b").expect("mark"));
+    let mark = MARK.get_or_init(|| regex::Regex::new(r"(?i)\b(remix|rmx|bootleg|boot|flip|vip|mash ?up|cover|live|acoustic|instrumental|sped ?up|slowed|nightcore|karaoke|rework|refix|re-?edit|dub|edit|mix|version|vs|bass ?boost(ed)?|8d|reverb(ed)?|tribute|in the style of|piano|orchestral|lullaby|\d+[ -]?bit|emulation|chiptune|music box|ringtone|made famous by|originally performed by)\b").expect("mark"));
     mark.is_match(&same.replace_all(s, " "))
 }
 
@@ -153,7 +153,7 @@ fn rank<'a>(found: &'a [Track], asked: &str, liked: &dyn Fn(&Track) -> bool) -> 
 
 /// A title that's a version of a version nobody asked for: a flip, a VIP, a re-remix, a bootleg...
 fn extra_version(title: &str, asked: &str) -> bool {
-    const MORE: [&str; 14] = ["flip", "vip", "v.i.p", "re-remix", "reremix", "bootleg", "reboot", "mashup", "rework", "sped up", "slowed", "nightcore", "cover", "edit"];
+    const MORE: [&str; 26] = ["8-bit", "8 bit", "16-bit", "16 bit", "emulation", "chiptune", "karaoke", "tribute", "in the style of", "made famous by", "originally performed by", "lullaby", "flip", "vip", "v.i.p", "re-remix", "reremix", "bootleg", "reboot", "mashup", "rework", "sped up", "slowed", "nightcore", "cover", "edit"];
     let (t, a) = (title.to_lowercase(), asked.to_lowercase());
     MORE.iter().any(|w| t.contains(w) && !a.contains(w))
 }
@@ -170,11 +170,28 @@ pub fn radio_pick(list: &[Track], q: &str) -> Option<Track> {
 
 // ---------- the replies, which you can change in the web app's Settings ----------
 /// Each reply, in the order Settings lists them, with its name there (the web app's REQ_MSG_LABELS)
-pub const MSG_KEYS: [(&str, &str); 13] = [
-    ("added", "Added"), ("playing", "Added, playing now"), ("notFound", "Not found"), ("full", "Queue full"),
-    ("perUser", "Viewer limit"), ("duplicate", "Already queued"), ("closed", "Requests off"), ("notSafe", "Not safe on stream"),
-    ("empty", "Nothing asked for"), ("wrongSong", "!wrongsong: removed"), ("noRequest", "!wrongsong: none of theirs"), ("noRequests", "!wrongsong: none at all (a mod)"), ("noAi", "AI music kept out"),
+pub const MSG_KEYS: [(&str, &str); 14] = [
+    ("cantPlay", "Found, but Nothing to Play It From"), ("notFound", "Not Found"), ("notSafe", "Not Safe on Stream"), ("noAi", "AI Music Kept Out"),
+    ("duplicate", "Already in the Queue"), ("full", "Queue Full"), ("perUser", "Too Many From One Viewer"), ("closed", "Requests Switched Off"), ("empty", "Nothing Asked For"),
+    ("added", "Added to the Queue"), ("playing", "Added, Playing Now"),
+    ("wrongSong", "Request Taken Back"), ("noRequest", "They Have No Request to Take Back"), ("noRequests", "No Requests at All (for a Moderator)"),
 ];
+
+/// The replies' headings, each over the ones from its first on
+pub const MSG_HEADS: [(&str, &str); 3] = [("cantPlay", "When a Song Can't Be Added"), ("added", "When a Song's Added"), ("wrongSong", "When a Request's Taken Back (!wrongsong)")];
+
+/// The words in curly brackets a reply can have in it, as its box says them
+pub fn msg_words(key: &str) -> &'static str {
+    match key {
+        "closed" => "",
+        "cantPlay" | "duplicate" => "Can use {user}, {query}, {title} and {artist}.",
+        "added" | "playing" => "Can use {user}, {title}, {artist}, {position} and {query}.",
+        "perUser" => "Can use {user} and {count}.",
+        "full" | "empty" | "noRequest" | "noRequests" => "Can use {user}.",
+        "wrongSong" => "Can use {user}, {title}, {artist} and {by} (who asked for it).",
+        _ => "Can use {user}, {query} and {platform}.",
+    }
+}
 
 pub fn default_msg(key: &str) -> &'static str {
     match key {
@@ -190,6 +207,7 @@ pub fn default_msg(key: &str) -> &'static str {
         "noRequests" => "There's no request waiting.",
         "notSafe" => "Only music that's safe on stream plays right now, and nothing for \"{query}\" is.",
         "noAi" => "{user}, AI-made music isn't played here, and that's all there was for \"{query}\".",
+        "cantPlay" => "{user}, I couldn't find a version of \"{query}\" that plays here, so it isn't in the queue.",
         _ => "Tell me what to play, for example: artist - song",
     }
 }
@@ -368,9 +386,80 @@ pub async fn pick(q: &str, plats: &[&'static str], likes: &[Track], local: &[Tra
     Ok(t)
 }
 
+/// A title before what's in brackets or after a dash: the song's own name
+fn base(title: &str) -> Vec<String> {
+    let at = [" (", " [", " - "].iter().filter_map(|m| title.find(m)).min().unwrap_or(title.len());
+    words(&title[..at])
+}
+
+/// Another go at what was asked for, after `failed` turned out to have nothing to play it from: it has to be that song,
+/// not just the next thing a search has
+pub fn fits_again(t: &Track, asked: &str, failed: &Track) -> bool { has_all(t, asked) || (!base(&failed.title).is_empty() && base(&t.title) == base(&failed.title)) }
+
+/// What to look for when a link's own song can't be played: its artist and its name
+pub fn by_name(t: &Track) -> String { format!("{} - {}", t.artist.split(',').next().unwrap_or("").trim(), t.title) }
+
+/// How many songs are tried for one request before it's given up on
+pub const TRIES: usize = 4;
+
+/// The song for a request, one that has something to play it from (`plays`): a catalogue lists songs nothing here has,
+/// so the next that fits is tried instead. `failed`: ones that turned out not to play already
+pub async fn pick_playable<P: std::future::Future<Output = bool>>(q: &str, plats: &[&'static str], likes: &[Track], local: &[Track], prefer_radio: bool, safe: &(dyn Fn(&Track) -> bool + Sync), failed: &mut Vec<Track>, plays: impl Fn(Track) -> P) -> Result<Track, &'static str> {
+    let mut asked = q.to_string();
+    while failed.len() < TRIES {
+        if asked.starts_with("http") || asked.starts_with("spotify:") { if let Some(t) = failed.last() { asked = by_name(t); } }
+        let t = {
+            let ok = |t: &Track| safe(t) && failed.iter().all(|f| f.key != t.key) && failed.last().is_none_or(|f| fits_again(t, &asked, f));
+            match pick(&asked, plats, likes, local, prefer_radio, &ok).await { Ok(t) => t, Err(e) => return Err(if failed.is_empty() { e } else { "cantPlay" }) }
+        };
+        if plays(t.clone()).await { return Ok(t); }
+        failed.push(t);
+    }
+    Err("cantPlay")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_covers_never_taken_for_the_song() {
+        // (what "your love 9pm atb topic" got on 31 December: an arcade cover that credits them, which nothing could play)
+        let cover = t("Your Love (9PM) [16-Bit ATB, Topic & A7S Emulation]", "Arcade Player", 150_000);
+        let song = t("Your Love (9PM)", "ATB, Topic, A7S", 151_000);
+        for asked in ["your love 9pm atb topic", "your love 9pm", "atb your love"] {
+            assert!(is_version(&cover.title) && !names_version(&cover, asked), "{asked}");
+            let l = [cover.clone(), song.clone()];
+            assert_eq!(rank(&l, asked, &|_| false).unwrap().0.artist, song.artist, "{asked}");
+        }
+        assert!(fits_again(&song, "your love atb topic", &cover) && fits_again(&song, "yuor love", &cover));
+        assert!(!fits_again(&t("Your Loving Arms", "Billie Ray Martin", 200_000), "your love atb", &cover));
+        // (asked for by name, it's still what's wanted)
+        assert!(names_version(&cover, "your love 16-bit atb emulation"));
+    }
+
+    /// The real searches (run by hand): the song asked for, not its arcade cover
+    #[test]
+    #[ignore]
+    fn a_real_request() {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        for q in ["your love 9pm atb topic a7s", "your love 9pm", "ATB, Topic, A7S - Your Love (9PM)"] {
+            for plats in [&["catalog"][..], &["youtube", "catalog", "musicbrainz"][..]] {
+                let r = rt.block_on(pick(q, plats, &[], &[], false, &|_| true));
+                println!("{q} on {plats:?}: {:?}", r.map(|t| format!("{} | {} | {}", t.title, t.artist, t.key)));
+            }
+        }
+    }
+
+    #[test]
+    fn one_that_plays_is_picked_or_its_said_that_none_does() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mine = [t("Paper Lanterns", "Velvet Static", 200_000), t("Paper Lanterns (Radio Edit)", "Velvet Static", 180_000), t("Paper Boats", "Somebody", 180_000)];
+        let go = |bad: &'static [&'static str]| { let mut f = Vec::new(); let r = rt.block_on(pick_playable("paper lanterns", &["local"], &[], &mine, false, &|_| true, &mut f, |t| async move { !bad.contains(&t.title.as_str()) })); (r.map(|t| t.title), f.len()) };
+        assert_eq!(go(&[]), (Ok("Paper Lanterns".into()), 0));
+        assert_eq!(go(&["Paper Lanterns"]), (Ok("Paper Lanterns (Radio Edit)".into()), 1));
+        assert_eq!(go(&["Paper Lanterns", "Paper Lanterns (Radio Edit)"]), (Err("cantPlay"), 2));
+    }
 
     #[test]
     fn spotify_links_give_their_track_id() {

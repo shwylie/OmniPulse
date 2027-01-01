@@ -1890,6 +1890,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
 dependencies = [
  "log",
+ "memmap2",
  "slotmap",
  "tinyvec",
 ]
@@ -4662,12 +4663,13 @@ dependencies = [
 
 [[package]]
 name = "omnipulse"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",
  "embed-resource",
  "flate2",
+ "fontdb",
  "futures-util",
  "global-hotkey",
  "image",
@@ -4679,6 +4681,7 @@ dependencies = [
  "realfft",
  "regex",
  "reqwest",
+ "resvg",
  "rfd",
  "rquickjs",
  "rusqlite",
@@ -4715,7 +4718,7 @@ dependencies = [
 
 [[package]]
 name = "omnipulse-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "aes-gcm",
  "anyhow",

@@ -191,6 +191,27 @@ fn tempo(o: &[f64]) -> (f64, f64) {
     (lag, (r[lag.round() as usize] / base).clamp(0.0, 1.0))
 }
 
+/// The beat's length at a tempo that's known from elsewhere, within 2% of it (or of half or double it, for one outside
+/// 70 to 185), and how clearly it's there: None if the sound hardly repeats at it
+fn tempo_near(o: &[f64], bpm: f64) -> Option<(f64, f64)> {
+    if !(30.0..400.0).contains(&bpm) { return None; }
+    let bpm = if bpm < 70.0 { bpm * 2.0 } else if bpm > 185.0 { bpm / 2.0 } else { bpm };
+    let lag_of = |bpm: f64| 60.0 * FPS / bpm;
+    let r = |l: usize| autocorr(o, l);
+    // (with its multiples, as `tempo` weighs them: another pulse in the song, three to its four, has those weaker)
+    let sum = |l: usize| r(l) + 0.5 * r(2 * l) + 0.25 * r(4 * l);
+    let most = |f: &dyn Fn(usize) -> f64| (lag_of(200.0).floor() as usize..=lag_of(60.0).ceil() as usize).map(f).fold(0.0, f64::max);
+    let (top, top_sum) = (most(&r), most(&sum));
+    let (lo, hi) = ((lag_of(bpm) * 0.98).floor() as usize, (lag_of(bpm) * 1.02).ceil() as usize);
+    let l = (lo..=hi).max_by(|&a, &b| r(a).total_cmp(&r(b)))?;
+    // (a peak of its own, not the side of another's: and one about as strong as any)
+    if l == lo || l == hi || top <= 0.0 || r(l) < 0.75 * top || sum(l) < 0.8 * top_sum { return None; }
+    let (a, b, c) = (r(l - 1), r(l), r(l + 1));
+    let d = a - 2.0 * b + c;
+    let lag = if d.abs() < 1e-12 { l as f64 } else { l as f64 + 0.5 * (a - c) / d };
+    Some((lag, (b / r(0).max(1e-12)).clamp(0.0, 1.0)))
+}
+
 /// Ellis's dynamic-programming beat tracker: beats where the onsets are, about a period apart
 fn track(o: &[f64], period: f64) -> Vec<usize> {
     let n = o.len();
@@ -622,22 +643,32 @@ fn snare_by_phase(x: &[f32], beats: &[f64]) -> [f64; 4] {
 }
 
 /// Tempo, beats and key of mono samples at `rate` (a few seconds at least; the more the better)
-pub fn analyse(mono: &[f32], rate: u32) -> Option<Rhythm> {
+pub fn analyse(mono: &[f32], rate: u32) -> Option<Rhythm> { analyse_near(mono, rate, None) }
+
+/// The same, with a tempo that's published for the song (or its maker's own): where our reading
+/// isn't that (nor half or double it), it's read again there, and that's taken if the sound bears it out, so a short stretch isn't read at another pulse. Where the beats are is
+/// always our own; one the sound doesn't have (another version's, a typo) is ignored
+pub fn analyse_near(mono: &[f32], rate: u32, bpm: Option<f64>) -> Option<Rhythm> {
     // (measuring is never in a hurry: in the background while it runs)
     struct Bg;
     impl Drop for Bg { fn drop(&mut self) { background_end(); } }
     background_begin();
     let _bg = Bg;
-    analyse_now(mono, rate)
+    let ours = analyse_now(mono, rate, None);
+    let Some(b) = bpm else { return ours };
+    let same = |r: &Rhythm| [1.0, 2.0, 0.5].iter().any(|k| (60_000.0 / r.period_ms * k / b - 1.0).abs() <= 0.02);
+    if ours.as_ref().is_some_and(same) { return ours; }
+    analyse_now(mono, rate, bpm).filter(same).or(ours)
 }
 
-fn analyse_now(mono: &[f32], rate: u32) -> Option<Rhythm> {
+fn analyse_now(mono: &[f32], rate: u32, near: Option<f64>) -> Option<Rhythm> {
     let t0 = std::time::Instant::now();
     let x = to_analysis_rate(mono, rate);
     if std::env::var_os("OMNIPULSE_RHYTHM_DEBUG").is_some() { eprintln!("rhythm debug: resampled in {:.2} s", t0.elapsed().as_secs_f64()); }
     if x.len() < RATE as usize * 6 { return None; }
     let (o, bass) = onsets(&x);
-    let (period, conf) = tempo(&o);
+    let known = match near { Some(b) => Some(tempo_near(&o, b)?), None => None };
+    let (period, conf) = known.unwrap_or_else(|| tempo(&o));
     let frames = track(&o, period);
     // Beat This!'s beats, where it can; where ours are on another pulse than its (as they are, or at half
     // or double: two thirds of the tempo, say, a syncopated song's), its beats instead, each placed on our
@@ -649,7 +680,7 @@ fn analyse_now(mono: &[f32], rate: u32) -> Option<Rhythm> {
     if std::env::var_os("OMNIPULSE_RHYTHM_DEBUG").is_some() { eprintln!("rhythm debug: the model took {:.2} s", t_model.elapsed().as_secs_f64()); }
     let tracked_bpm = 60_000.0 / (period / FPS * 1000.0);
     let agrees = |m: f64| [1.0, 2.0, 0.5].iter().any(|k| ((tracked_bpm * k) / m - 1.0).abs() <= 0.03);
-    if model.as_ref().is_some_and(|m| m.bpm > 0.0 && !agrees(m.bpm) && m.sampled) { model = model_windowed(mono, rate); }
+    if known.is_none() && model.as_ref().is_some_and(|m| m.bpm > 0.0 && !agrees(m.bpm) && m.sampled) { model = model_windowed(mono, rate); }
     // (on our pulse, or half of it: the whole song's run of Beat This!, to put our beats where its are: ours
     // are one line tracked through it, and a song that jumps (Shooting Stars' half a beat at 2:15, on the
     // off-beats from there, where it's mixed out) or that ours are late on (Last 7 Letters', 68 ms) was off
@@ -657,7 +688,7 @@ fn analyse_now(mono: &[f32], rate: u32) -> Option<Rhythm> {
     let pulse = |m: &ModelBeats| if (tracked_bpm / m.bpm - 1.0).abs() <= 0.03 { Some(1) } else if (tracked_bpm / (2.0 * m.bpm) - 1.0).abs() <= 0.03 { Some(2) } else { None };
     if model.as_ref().is_some_and(|m| m.bpm > 0.0 && m.sampled && pulse(m).is_some()) { model = model_windowed(mono, rate); }
     let (frames, from_model) = match &model {
-        Some(m) if m.bpm > 0.0 && m.beats.len() >= 32 && !agrees(m.bpm) => (steady_grid(&m.beats, m.bpm).iter().map(|t| (t / 1000.0 * FPS).round() as usize).filter(|&f| f < o.len()).collect::<Vec<_>>(), true),
+        Some(m) if known.is_none() && m.bpm > 0.0 && m.beats.len() >= 32 && !agrees(m.bpm) => (steady_grid(&m.beats, m.bpm).iter().map(|t| (t / 1000.0 * FPS).round() as usize).filter(|&f| f < o.len()).collect::<Vec<_>>(), true),
         _ => (frames, false),
     };
     if std::env::var_os("OMNIPULSE_RHYTHM_DEBUG").is_some() && from_model { eprintln!("rhythm debug: tracked at {tracked_bpm:.2} BPM, Beat This! at {:.2}: its beats used", model.as_ref().map_or(0.0, |m| m.bpm)); }
@@ -1067,6 +1098,21 @@ pub fn keys_mix(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_tempo_is_taken_only_where_the_sound_has_it() {
+        // (108 to the minute, with a softer pulse at three to its two)
+        let beat = 60.0 * FPS / 108.0;
+        let mut o = vec![0.0f64; (FPS * 40.0) as usize];
+        let mut put = |step: f64, high: f64| { let mut t = 0.0f64; while (t as usize) + 1 < o.len() { o[t.round() as usize] += high; t += step; } };
+        put(beat, 1.0);
+        put(beat * 2.0 / 3.0, 0.5);
+        let mean = o.iter().sum::<f64>() / o.len() as f64;
+        let o: Vec<f64> = (0..o.len()).map(|i| (o[i.saturating_sub(1)] + 2.0 * o[i] + o[(i + 1).min(o.len() - 1)]) / 4.0 - mean).collect();
+        let bpm = |b: f64| tempo_near(&o, b).map(|x| (60.0 * FPS / x.0).round());
+        assert_eq!([bpm(108.0), bpm(107.0), bpm(54.0), bpm(216.0)], [Some(108.0); 4]);
+        assert_eq!([bpm(97.0), bpm(128.0), bpm(0.0)], [None; 3]);
+    }
 
     #[test]
     fn the_models_lateness_is_measured_where_it_agrees() {

@@ -299,6 +299,46 @@ pub async fn similar_tracks(name: &str) -> Vec<Track> {
     crate::sources::interleave(lists)
 }
 
+/// Artists like this one, as Deezer has them: each one's name and picture
+pub async fn dz_related(id: u64) -> Vec<(String, String)> {
+    dz(&format!("/artist/{id}/related?limit=24")).await["data"].as_array().into_iter().flatten()
+        .filter_map(|x| Some((x["name"].as_str().filter(|n| !n.trim().is_empty())?.to_string(), x["picture_medium"].as_str().unwrap_or("").to_string()))).collect()
+}
+
+/// The best known songs of artists like this one, taking turns
+pub async fn dz_like(id: u64) -> Vec<Track> {
+    let rel: Vec<u64> = dz(&format!("/artist/{id}/related?limit=24")).await["data"].as_array().into_iter().flatten().filter_map(|x| x["id"].as_u64()).take(15).collect();
+    let lists = crate::sources::futures_join_all(rel.into_iter().map(|r| async move { dz_tracks(&dz(&format!("/artist/{r}/top?limit=8")).await, None) })).await;
+    crate::sources::once_each(crate::sources::interleave(lists))
+}
+
+/// All of an artist's songs on Deezer: their hundred best known, then every album, EP and single's (up to 200 of
+/// them), a few at a time as they come
+pub async fn dz_catalogue(id: u64, name: &str, add: impl Fn(Vec<Track>)) {
+    let k = core::ranking::artist_key(name);
+    add(dz_tracks(&dz(&format!("/artist/{id}/top?limit=100")).await, None));
+    let mut albums: Vec<Value> = Vec::new();
+    for at in [0, 100] {
+        let page = dz(&format!("/artist/{id}/albums?limit=100&index={at}")).await["data"].as_array().cloned().unwrap_or_default();
+        let last = page.len() < 100;
+        albums.extend(page);
+        if last { break; }
+    }
+    // (theirs only: a compilation has other artists' too)
+    let theirs = |t: &Track| t.artist.split([',', '&']).any(|a| core::ranking::artist_key(a.trim()) == k) || core::ranking::artist_key(&t.artist) == k;
+    for some in albums.chunks(25) {
+        let mut got = Vec::new();
+        for few in some.chunks(5) {
+            let lists = crate::sources::futures_join_all(few.iter().cloned().map(|a| async move {
+                let Some(n) = a["id"].as_u64() else { return Vec::new() };
+                dz_tracks(&dz(&format!("/album/{n}/tracks?limit=100")).await, Some(&a))
+            })).await;
+            got.extend(lists.into_iter().flatten().filter(|t| theirs(t)));
+        }
+        add(got);
+    }
+}
+
 async fn artist_top(name: &str, n: usize) -> Vec<Track> {
     let Some((id, _)) = dz_artist(name).await else { return Vec::new() };
     dz_tracks(&dz(&format!("/artist/{id}/top?limit={n}")).await, None)
@@ -727,6 +767,134 @@ pub fn remix_of(song: &Track, found: &Track) -> bool {
     })
 }
 
+/// What a found track says about itself, as its platform gives it (before its title is tidied)
+#[derive(Default)]
+struct Says { title: String, by: Vec<String>, album: String, about: String, /// who it's by is its artists (a song's entry), not whoever put it up
+    artists: bool }
+
+impl Says {
+    fn soundcloud(v: &Value) -> Says {
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        Says { title: s(&v["title"]), by: vec![s(&v["metadata_artist"]), s(&v["user"]["username"])], album: String::new(), about: s(&v["description"]), artists: false }
+    }
+    fn youtube(t: &core::youtube::YtTrack, artists: bool) -> Says { Says { title: t.title.clone(), by: vec![t.artists.clone()], album: t.album.clone(), about: String::new(), artists } }
+}
+
+/// Words alone, however they're written ("Tiësto & X" as "tiesto and x"), a space at each end
+fn folded(s: &str) -> String {
+    let words: Vec<String> = s.replace('&', " and ").replace(['\'', '\u{2019}'], "").split(|c: char| !c.is_alphanumeric()).map(core::ranking::artist_key).filter(|w| !w.is_empty()).collect();
+    format!(" {} ", words.join(" "))
+}
+
+/// A song's artists ("A, B feat. C" as A, B and C; "Above & Beyond" stays one name)
+fn artists_of(song: &Track) -> Vec<String> {
+    static BETWEEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\s*[,;/]\s*|\s+(?:x|vs\.?|feat\.?|ft\.?|featuring)\s+").unwrap());
+    BETWEEN.split(&song.artist).map(str::trim).filter(|a| core::ranking::artist_key(a).chars().count() >= 2).map(String::from).collect()
+}
+
+/// Whether these words name one of them: the whole name, or both of an "A & B" wherever they are
+fn names(text: &str, who: &[String]) -> bool {
+    who.iter().any(|a| {
+        let whole = folded(a);
+        let whole = whole.strip_prefix(" the ").map(|r| format!(" {r}")).unwrap_or(whole);
+        text.contains(&whole) || (a.contains('&') && a.split('&').map(folded).all(|p| p.trim().chars().count() >= 3 && text.contains(&p)))
+    })
+}
+
+/// A title with its brackets and dashes all as " - "
+fn parted(title: &str) -> String { title.replace([')', ']', '(', '['], " - ").replace(" \u{2013} ", " - ").replace(" \u{2014} ", " - ") }
+
+/// Words with a remixer's name
+const MADE: [&str; 6] = [" remix ", " flip ", " bootleg ", " rework ", " edit ", " vip "];
+
+/// Whether what a found track says about itself names the song's artist as whose song it is: in its title,
+/// in who it's by, in its album, or in a line of its description about the song ("Original by X"). A remix by that artist of
+/// somebody else's song of the same name isn't it, and nor is a thank-you or a list of who plays it
+fn by_them(song: &Track, says: &Says) -> bool {
+    let who = artists_of(song);
+    let name = folded(&song_name(&song.title));
+    if who.is_empty() { return false; }
+    // (the title in parts: what's in brackets, and either side of " - "; "(X Remix)" says who remixed it, not whose song it is)
+    let title = parted(&says.title);
+    let (mut theirs, mut remixed) = (false, false);
+    for part in title.split(" - ").map(folded) {
+        if !names(&part, &who) { continue; }
+        if MADE.iter().any(|w| part.contains(w)) && !part.contains(&name) { remixed = true; } else { theirs = true; }
+    }
+    if theirs { return true; }
+    // (a username with no spaces in it, "alanwalker" or "AlanWalkerVEVO", too)
+    let credited = says.by.iter().chain([&says.album]).any(|b| names(&folded(b), &who)) || says.by.iter().any(|b| {
+        let b = core::ranking::artist_key(b);
+        who.iter().any(|a| { let a = core::ranking::artist_key(a); a.chars().count() >= 5 && ["", "official", "music", "vevo", "topic", "tv"].iter().any(|end| b == format!("{a}{end}")) })
+    });
+    if credited && !remixed { return true; }
+    // (its description, a line or sentence at a time)
+    const ABOUT: [&str; 14] = [" original ", " originally ", " by ", " cover ", " covering ", " covered ", " credit ", " credits ", " artist ", " vocals ", " rights ", " composer ", " written ", " song "];
+    const MAKERS: [&str; 14] = ["remix", "remixed", "flip", "flipped", "bootleg", "edit", "edited", "prod", "produced", "mixed", "mastered", "artwork", "art", "video"];
+    says.about.split(['\n', '\r']).flat_map(|l| l.split(". ")).take(80).any(|line| {
+        let mut l = folded(line);
+        for w in MAKERS { l = l.replace(&format!(" {w} by "), &format!(" {w}by ")); }
+        if !names(&l, &who) { return false; }
+        // ("remix by X", "X remix": who made this one)
+        let made = who.iter().any(|a| { let a = folded(a); let a = a.trim(); MAKERS.iter().any(|w| l.contains(&format!(" {w}by {a} "))) || MADE.iter().any(|w| l.contains(&format!(" {a}{w}"))) });
+        !made && (l.contains(&name) || ABOUT.iter().any(|w| l.contains(w)))
+    })
+}
+
+/// A video that isn't one to listen to: someone playing along, a lesson, or a clip a minute long
+fn not_a_listen(title: &str, ms: u64) -> bool {
+    const NOT: [&str; 17] = ["drum cover", "drums cover", "drumcam", "bass cover", "guitar cover", "keyboard cover", "karaoke", "tutorial", "lesson", "how to play", "play along", "reaction", "shorts", "fyp", "tiktok", "viral", "slowed"];
+    let t = folded(title);
+    NOT.iter().any(|w| t.contains(&format!(" {w} "))) || title.matches('#').count() >= 2 || (ms > 0 && ms < 90_000)
+}
+
+/// Who else has a well-known song of this name, if this one's clearly the song people mean by it (None: it isn't). From
+/// how much each is played on Deezer, every artist's own: a remix of Eminem's "Without Me" often doesn't name him
+fn well_known(song: &Track, list: &[(String, String, u64)]) -> Option<Vec<String>> {
+    let name = folded(&song_name(&song.title));
+    let who = artists_of(song);
+    let (mut theirs, mut rest) = (0, HashMap::<String, u64>::new());
+    for (title, artist, rank) in list {
+        if folded(&song_name(title)) != name || says_remix(title) { continue; }
+        if names(&folded(artist), &who) { theirs = theirs.max(*rank); } else { let r = rest.entry(artist.clone()).or_default(); *r = (*r).max(*rank); }
+    }
+    let next = rest.values().copied().max().unwrap_or(0);
+    (theirs >= 600_000 && next * 10 <= theirs * 9).then(|| rest.into_iter().filter(|x| x.1 >= 200_000).map(|x| x.0).collect())
+}
+
+/// The same, asked of Deezer (once for each song, while OmniPulse is open)
+async fn well_known_song(song: &Track) -> Option<Vec<String>> {
+    static KNOWN: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Option<Vec<String>>>>> = std::sync::LazyLock::new(Default::default);
+    if let Some(k) = KNOWN.lock().ok().and_then(|m| m.get(&song.key).cloned()) { return k; }
+    let v = dz_now(&format!("/search?limit=100&q={}", crate::sources::urlencode(&song_name(&song.title)))).await;
+    // (not reached: not known for now, and asked again next time)
+    let list: Vec<(String, String, u64)> = v["data"].as_array()?.iter().map(|t| (t["title"].as_str().unwrap_or("").to_string(), t["artist"]["name"].as_str().unwrap_or("").to_string(), t["rank"].as_u64().unwrap_or(0))).collect();
+    let k = well_known(song, &list);
+    if let Ok(mut m) = KNOWN.lock() { m.insert(song.key.clone(), k.clone()); }
+    k
+}
+
+/// Whether a found track points to somebody else's song of the same name: one of `others` named as whose it is, another
+/// artist in front of the title, or (a song's entry) artists who aren't the remixer
+fn someone_elses(song: &Track, says: &Says, others: &[String]) -> bool {
+    if others.iter().any(|o| by_them(&Track { artist: o.clone(), ..song.clone() }, says)) { return true; }
+    let key = core::ranking::artist_key;
+    let name = folded(&song_name(&song.title));
+    let title = parted(&says.title);
+    let parts: Vec<&str> = title.split(" - ").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let made: String = parts.iter().filter(|p| { let f = folded(p); MADE.iter().any(|w| f.contains(w)) && !f.contains(&name) }).map(|p| key(p)).collect();
+    let by: Vec<String> = says.by.iter().flat_map(|b| b.split([',', '&'])).map(key).filter(|b| !b.is_empty()).collect();
+    let (lead, next) = (parts.first().copied().unwrap_or(""), parts.get(1).copied().unwrap_or(""));
+    // ("Someone - Home (X Remix)": Someone's, unless they're who remixed it or put it up)
+    if !folded(lead).contains(&name) && folded(next).starts_with(&name) {
+        let l = key(lead);
+        if !made.contains(&l) && !by.iter().any(|b| b.contains(&l) || l.contains(b.as_str())) { return true; }
+    }
+    // ("Home (X Remix)" by Someone)
+    let credit: String = MADE.iter().fold(made.clone(), |m, w| m.replace(w.trim(), ""));
+    says.artists && !credit.is_empty() && !by.iter().any(|b| made.contains(b.as_str()))
+}
+
 /// The songs the last few batches of Remix My Library were made from: a new batch starts from others
 static REMIX_USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -780,20 +948,36 @@ async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked, avoid: &
     let mut found: Vec<Vec<Track>> = Vec::new();
     for chunk in seeds.chunks(6) {
         let got = futures_util::future::join_all(chunk.iter().map(|song| async move {
-            let artist = first_artist(song);
+            // (whose song it is, in both searches, and then checked of each one found: plenty of songs share a name)
+            let artist = artists_of(song).into_iter().next().unwrap_or_default();
             let name = song_name(&song.title);
             let q = format!("{artist} {name} remix");
-            let qc = format!("{name} cover");
+            let qc = format!("{artist} {name} cover");
+            let yt = |l: Result<Vec<core::youtube::YtTrack>, String>, songs: bool| l.unwrap_or_default().iter().map(|y| (Track::youtube(y), Says::youtube(y, songs))).collect::<Vec<_>>();
             let (a, b, c) = tokio::join!(
-                async { if sc { crate::sources::sc_search(&q, 20).await } else { Vec::new() } },
-                async { core::youtube::search(&q).await.map(|l| l.iter().map(Track::youtube).collect::<Vec<_>>()).unwrap_or_default() },
-                async { core::youtube::search(&qc).await.map(|l| l.iter().map(Track::youtube).collect::<Vec<_>>()).unwrap_or_default() },
+                async { if sc { crate::sources::sc_search_raw(&q, 40).await.into_iter().map(|(t, v)| { let s = Says::soundcloud(&v); (t, s) }).collect() } else { Vec::new() } },
+                async { yt(core::youtube::search(&q).await, true) },
+                // (videos: a cover's title there says whose song it is, where its entry as a song often doesn't)
+                async { yt(core::youtube::search_videos(&qc).await, false).into_iter().filter(|(t, s)| !not_a_listen(&s.title, t.ms)).collect::<Vec<_>>() },
             );
-            let mut hits: Vec<Track> = a.into_iter().chain(b).chain(c).filter(|f| remix_of(song, f) && !liked.has(f) && !avoid.contains(&f.key)).collect();
+            let (mut hits, mut asked): (Vec<Track>, Option<Option<Vec<String>>>) = (Vec::new(), None);
+            for (f, says) in a.into_iter().chain(b).chain(c) {
+                if !remix_of(song, &f) || liked.has(&f) || avoid.contains(&f.key) { continue; }
+                // (it says it's theirs; or it names nobody else, and theirs is the song people mean by that name)
+                let sure = by_them(song, &says) || {
+                    if asked.is_none() { asked = Some(well_known_song(song).await); }
+                    asked.as_ref().and_then(|k| k.as_ref()).is_some_and(|others| !someone_elses(song, &says, others))
+                };
+                if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("remix: {} | {} - {} <= {} | {} | {}", if sure { "KEEP" } else { "drop" }, song.artist, song.title, says.title, says.by.join(" / "), f.plat()); }
+                if sure { hits.push(f); }
+            }
             // (the genres you like first, then the most played)
             hits.sort_by(|x, y| genre_fits(&y.genre, genres).cmp(&genre_fits(&x.genre, genres)).then(y.plays.cmp(&x.plays)));
             let mut seen = std::collections::HashSet::new();
             hits.retain(|h| seen.insert(plain(&h.title)));
+            // (one cover of a song at most: remixes come first here)
+            let mut covers = 0;
+            hits.retain(|h| { let t = folded(&h.title); if t.contains(" cover") && !MADE.iter().any(|w| t.contains(w)) { covers += 1; covers < 2 } else { true } });
             hits.truncate(2);
             hits
         })).await;
@@ -1331,6 +1515,58 @@ mod remix_tests {
         assert!(!remix_of(&genesis, &t("London Song (Genesis Owusu Remix with Darcy Baylis)", "Ninajirachi")));
         assert!(says_remix("Song (Someone Remix)") && says_remix("Song - Bootleg") && says_remix("Song (Remixes)"));
         assert!(!says_remix("Song - Radio Edit") && !says_remix("Remixed Feelings"));
+    }
+
+    /// A remix or cover only counts when it says whose song it is: another song of the same name doesn't
+    #[test]
+    fn a_remix_says_whose_song_it_is() {
+        let song = t("Home", "Above & Beyond");
+        let says = |title: &str, by: &str, about: &str| Says { title: title.into(), by: vec![by.into()], about: about.into(), ..Default::default() };
+        let ok = |title: &str, by: &str, about: &str| by_them(&song, &says(title, by, about));
+        // (named in the title, in who it's by, or as the original in its description)
+        assert!(ok("Above & Beyond - Home (Someone Remix)", "someone", ""));
+        assert!(ok("Home (Above and Beyond cover)", "Jo", ""));
+        assert!(ok("Home [Someone Flip]", "Above & Beyond, Someone", ""));
+        assert!(ok("Home (Someone Remix)", "someone", "My take on this one!\nOriginal by Above & Beyond."));
+        assert!(ok("Home (Someone Remix)", "someone", "Above & Beyond - Home"));
+        // (the same name alone, another artist's, a shout-out, or that artist's remix of somebody else's)
+        assert!(!ok("Home (Someone Remix)", "someone", ""));
+        assert!(!ok("Edward Sharpe - Home (Someone Remix)", "someone", "Original by Edward Sharpe"));
+        assert!(!ok("Home (Someone Remix)", "someone", "Supported by: lots of people\nPlayed out: Above & Beyond, Tiesto"));
+        assert!(!ok("Edward Sharpe - Home (Above & Beyond Remix)", "Above & Beyond", "Remix by Above & Beyond"));
+        // (accents, "The", names run together, and one of several artists)
+        assert!(by_them(&t("Red Lights", "Tiësto"), &says("Tiesto - Red Lights (X Remix)", "x", "")));
+        assert!(by_them(&t("Faded", "Alan Walker, Iselin Solheim"), &says("Faded (X Remix)", "AlanWalkerVEVO", "")));
+        assert!(by_them(&t("Sad Song", "The Weeknd"), &says("Sad Song (X Bootleg)", "x", "all rights belong to Weeknd")));
+        assert!(!by_them(&t("Faded", "Alan Walker"), &says("ZHU - Faded (X Remix)", "x", "")));
+        assert!(!by_them(&t("Faded", ""), &says("Faded (X Remix)", "x", "")));
+    }
+
+    /// The song everybody means by a name needs no naming (GRiZ's flip of Eminem's "Without Me" doesn't), unless it's
+    /// somebody else's of that name
+    #[test]
+    fn a_well_known_song_needs_no_naming() {
+        let l = |x: &[(&str, u64)], title: &str| x.iter().map(|(a, r)| (title.to_string(), a.to_string(), *r)).collect::<Vec<_>>();
+        let em = t("Without Me", "Eminem");
+        let others = well_known(&em, &l(&[("Eminem", 961_431), ("Halsey", 809_716), ("Ben Dunnill", 455_273)], "Without Me")).expect("well known");
+        let halsey = t("Without Me", "Halsey");
+        assert!(well_known(&halsey, &l(&[("Eminem", 961_431), ("Halsey", 809_716)], "Without Me")).is_none());
+        // (no one song of the name, or a little-known one)
+        assert!(well_known(&t("Home", "Edward Sharpe"), &l(&[("Edward Sharpe", 839_767), ("Good Neighbours", 832_265)], "Home")).is_none());
+        assert!(well_known(&t("Faded", "Someone"), &l(&[("Someone", 90_000)], "Faded")).is_none());
+        let says = |title: &str, by: &str, about: &str, artists: bool| Says { title: title.into(), by: vec![by.into()], about: about.into(), artists, ..Default::default() };
+        let other = |title: &str, by: &str, about: &str, artists: bool| someone_elses(&em, &says(title, by, about, artists), &others);
+        assert!(!other("Without Me (GRiZ Flip)", "GRiZ", "", false));
+        assert!(not_a_listen("Misery Business - Paramore Drum Cover HD", 200_000) && not_a_listen("stay by @rihanna cover #rihanna #stay", 0) && not_a_listen("Hello (Adele Cover)", 45_000));
+        assert!(!not_a_listen("HomeTown - Hello (Adele Studio Cover)", 240_000) && !not_a_listen("Home (Piano Cover)", 0));
+        assert!(!other("GRiZ - Without Me (Flip)", "GRiZ", "", false));
+        assert!(!other("Without Me (GRiZ Flip)", "GRiZ", "", true));
+        assert!(!other("Without Me (Acoustic Cover)", "Jo", "", false));
+        assert!(other("Halsey - Without Me (X Remix)", "x", "", false));
+        assert!(other("Without Me (X Remix)", "Halsey", "", true));
+        assert!(other("Without Me (X Remix)", "x", "Original by Halsey", false));
+        assert!(other("Somebody - Without Me (X Remix)", "x", "", false));
+        assert!(other("Without Me (X Remix)", "Somebody", "", true));
     }
 
     /// The pool is your originals (not remixes), the genres you like first

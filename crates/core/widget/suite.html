@@ -399,6 +399,7 @@
   /* (a Chat Pinball or Bumper Rally round: its own page over the whole stage, in the theme's colours, over the backdrop) */
   #fbig { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; z-index: 1; }
   body.full.big #fhead, body.full.big #fmain, body.full.big #fside, body.full.big #fhow { visibility: hidden; }
+  #sampletag { position: fixed; left: 50%; bottom: 1.2vh; transform: translateX(-50%); padding: 0.35em 0.9em; border-radius: 0.6em; background: rgba(10, 8, 18, 0.82); color: #fff; font: 600 max(13px, 1.5vmin) system-ui, sans-serif; white-space: nowrap; z-index: 9; }
   /* (the points games, shown on /games/fx, a screen of their own: never the Chat Games one) */
   #fx { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3; pointer-events: none; text-align: center; }
   #fx .fxc { padding: 1.1rem 1.4rem 1rem; border-radius: 1.2rem; min-width: 19rem; animation: fx-in 0.45s cubic-bezier(0.2, 0.9, 0.3, 1.25) both; }
@@ -1411,8 +1412,21 @@
   };
   // (Quick Count's shapes: the same made-up field every time, 9 triangles among them)
   const DEMO_DOTS = (() => { const k = "tcsttcsctstcsttcctsts", d = []; for (let i = 0; i < 21; i++) d.push([Math.round((((i % 7) + 0.5) / 7) * 1000) / 10, Math.round(((Math.floor(i / 7) + 0.5) / 3) * 1000) / 10, k[i], i % 2]); return d; })();
+  // (a made-up game while no real one's on, so the source can be placed: on the full screen while its break scene
+  // isn't live, and on either while your streaming software says it isn't on your stream. Never while it is)
+  let onAir = null;
+  addEventListener("obsSourceActiveChanged", (e) => { onAir = !!(e.detail && e.detail.active); poll(); });
+  const SAMPLES = ["unscramble", "trivia", "maths", "vowels"];
+  function sampling(g) { return (PATH === "/games" || FULL) && !PREVIEW && g.on && !g.brk && !g.round && !g.pick && !g.intro && !g.done && onAir !== true && (onAir === false || (FULL && !!g.sample)); }
+  function sampleTag(g, on) {
+    let e = $("sampletag");
+    if (!on) { if (e) e.remove(); return; }
+    if (!e) { e = document.createElement("div"); e.id = "sampletag"; document.body.append(e); }
+    e.textContent = g.scene ? "Sample. The real games start when " + g.scene + " goes live." : "Sample. The real games start with your next break.";
+  }
   const demoStart = Date.now();
-  function demoGames(g) {
+  function demoGames(g, kind) {
+    const DEMO = kind;
     const s = DEMO_ROUNDS[DEMO];
     if (!s) return g;
     const name = DQ.get("t") || (g.titles && g.titles[DEMO]) || DEMO;
@@ -1539,7 +1553,12 @@
     try {
       const s = await (await fetch("/now.json" + (PREVIEW ? "?preview=1" : ""), { cache: "no-store" })).json();
       if (!PREVIEW && offIn(s, WID)) { sig = ""; return; }
-      if (DEMO) { s.suite = s.suite || {}; s.suite.games = demoGames(s.suite.games || {}); }
+      if (DEMO) { s.suite = s.suite || {}; s.suite.games = demoGames(s.suite.games || {}, DEMO); }
+      else if (PATH === "/games" || FULL) {
+        const g = (s.suite && s.suite.games) || {}, on = sampling(g);
+        sampleTag(g, on);
+        if (on) s.suite.games = demoGames(g, SAMPLES[Math.floor((Date.now() - demoStart) / 31500) % SAMPLES.length]);
+      }
       // (in your accent colours, as the Stream Widget is)
       if (s.accent) accent = [s.accent, s.accent2 || s.accent];
       if (accent && !(s.suite && s.suite.colors)) { document.body.style.setProperty("--c1", accent[0]); document.body.style.setProperty("--c2", accent[1]); }

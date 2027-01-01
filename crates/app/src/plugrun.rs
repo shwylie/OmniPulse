@@ -936,6 +936,134 @@ mod tests {
         assert!(socket_allowed(&m.hosts, "wss://cell-a.eventsub.wss.twitch.tv/ws?challenge=x&id=y"));
     }
 
+    /// A going-live post in Discord: the banner layout, its ping, the second platform's link put on the same post, and
+    /// what it says once the stream's over everywhere; the older card if Discord turns the layout down
+    #[test]
+    fn going_live_posts_a_banner_and_says_when_its_over() {
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let refuse = Arc::new(Mutex::new(false));
+        let (a2, r2) = (asked.clone(), refuse.clone());
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| {
+            if ask["op"] == "postJson" {
+                a2.lock().unwrap().push(ask["args"].clone());
+                if *r2.lock().unwrap() && ask["args"][1]["components"].is_array() { return answer(json!({ "error": "Discord said 400 Bad Request: Invalid Form Body" })); }
+                return answer(json!({ "ok": { "id": "555" } }));
+            }
+            answer(json!({ "ok": true }));
+        }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let mut code = std::fs::read_to_string(root.join("main.js")).unwrap();
+        // (no Twitch or Kick asked: their answers as they'd be, and both told to go live and stop from here)
+        for (was, now) in [
+            ("async function helix(method, path, body, again, token, who) {", r#"async function helix(method, path, body, again, token, who) {
+                return { data: [path.startsWith("channels?") ? { title: "day *14* @everyone", game_id: "9", game_name: "Neon Drift" } : path.startsWith("games?") ? { box_art_url: "https://x.test/{width}x{height}.jpg" } : { display_name: "YourName" }] };"#),
+            ("async function kickApi(method, path, body, again, who) {", r#"async function kickApi(method, path, body, again, who) { return { data: [{ slug: "yourname", stream_title: "on kick", category: { name: "Neon Drift" } }] };"#),
+            ("OmniPulse.register({", r#"OmniPulse.register({ testLive(p, ev) { if (p === "kick") { if (ev === "offline") discordOver("kick"); fire(ev, { platform: "kick", channel: "" }); } else onEvent("stream." + ev, {}); return true; },"#),
+            ("if (await validate(token)) return token;", "return token;"),
+            ("wss://irc-ws.chat.twitch.tv:443", "ws://127.0.0.1:1/irc"),
+            ("wss://eventsub.wss.twitch.tv/ws", "ws://127.0.0.1:1/events"),
+        ] { assert_eq!(code.matches(was).count().min(1), 1, "{was}"); code = code.replacen(was, now, 1); }
+        let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        m.hosts.push("127.0.0.1".into());
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
+        let hook = "https://discord.com/api/webhooks/1/x";
+        let mut t = crate::flows::defaults(crate::flows::TRIGGERS, "event"); t["event"] = json!("online");
+        let mut st = crate::flows::defaults(crate::flows::STEPS, "discord");
+        for (k, v) in [("webhook", json!(hook)), ("text", json!("I'm live! Come and say hi.")), ("card", json!(true)), ("after", json!(true)), ("ping", json!("42"))] { st[k] = v; }
+        let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c", "actions": [{ "name": "We're Live", "on": true, "trigger": t, "steps": [st] }] }), rt.handle().clone()).unwrap();
+        let wait = |n: usize| { let until = Instant::now() + Duration::from_secs(8); while asked.lock().unwrap().len() < n && Instant::now() < until { std::thread::sleep(Duration::from_millis(30)); } std::thread::sleep(Duration::from_millis(200)); let a = asked.lock().unwrap().clone(); assert_eq!(a.len(), n, "{a:#?}"); a[n - 1].clone() };
+        let live = |plat: &str, ev: &str| { rt.block_on(p.call("testLive", vec![json!(plat), json!(ev)])).unwrap(); };
+        // (both at once: one post, and then its second link, with no second ping)
+        live("twitch", "online");
+        live("kick", "online");
+        let second = wait(2);
+        let first = asked.lock().unwrap()[0].clone();
+        assert_eq!((&first[0], &first[2], &first[1]["flags"]), (&json!(hook), &json!(""), &json!(32768)));
+        assert_eq!(first[1]["allowed_mentions"], json!({ "roles": ["42"] }));
+        assert!(first[1]["content"].is_null() && first[1]["embeds"].is_null(), "{first:#?}");
+        let banner = &first[3];
+        assert_eq!((banner["title"].as_str(), banner["who"].as_str(), banner["game"].as_str(), banner["box"].as_str()), (Some("day *14* @everyone"), Some("YourName"), Some("Neon Drift"), Some("https://x.test/570x760.jpg")));
+        let inner = first[1]["components"][0]["components"].clone();
+        assert_eq!(inner[0]["type"], 12);
+        assert!(!inner[0]["instead"].as_str().unwrap().contains("@everyone") && inner[0]["instead"].as_str().unwrap().contains("\\*14\\*"), "{inner:#?}");
+        assert_eq!(inner[1], json!({ "type": 10, "content": "I'm live! Come and say hi." }));
+        let words = inner[2]["content"].as_str().unwrap();
+        assert!(words.starts_with("[Watch on Twitch](https://twitch.tv/me)\n-# <@&42> · Started <t:") && words.ends_with(":R>"), "{words}");
+        assert_eq!((&second[2], &second[1]["allowed_mentions"]), (&json!("555"), &json!({ "parse": [] })));
+        assert!(second[1]["components"][0]["components"][2]["content"].as_str().unwrap().starts_with("[Watch on Twitch](https://twitch.tv/me)  ·  [Watch on Kick](https://kick.com/yourname)\n"), "{second:#?}");
+        // (over on one: still live on the other. Over on both: it says so, its banner gone)
+        live("twitch", "offline");
+        std::thread::sleep(Duration::from_millis(400));
+        wait(2);
+        live("kick", "offline");
+        let over = wait(3);
+        assert_eq!((&over[2], &over[1]["attachments"], &over[1]["allowed_mentions"]), (&json!("555"), &json!([]), &json!({ "parse": [] })));
+        assert!(over[3].is_null(), "{over:#?}");
+        let inner = &over[1]["components"][0]["components"];
+        assert!(inner[0]["content"].as_str().unwrap().starts_with("## That's a wrap!\nday ") && inner[0]["content"].as_str().unwrap().ends_with("\n-# Neon Drift · Live for 1m"), "{inner:#?}");
+        assert_eq!(inner[2]["content"], "[Follow on Twitch](https://twitch.tv/me)  ·  [Follow on Kick](https://kick.com/yourname)");
+        // (Discord turning the layout down: the older card goes instead, and is what's changed at the end)
+        *refuse.lock().unwrap() = true;
+        live("twitch", "online");
+        let old = wait(5);
+        assert_eq!((&old[1]["content"], &old[1]["embeds"][0]["fields"][0]["value"]), (&json!("<@&42> I'm live! Come and say hi."), &json!("Neon Drift")));
+        live("twitch", "offline");
+        let end = wait(6);
+        assert!(end[1]["components"].is_null() && end[1]["embeds"][0]["description"].as_str().unwrap().starts_with("The stream has ended."), "{end:#?}");
+        stop(&p.id);
+    }
+
+    /// A chatter from a partner's shared chat has the badges they have there, as that channel draws them, never yours;
+    /// and a message's words put on Auto-Ban from the dock ban whoever sent it, and take the message down
+    #[test]
+    fn shared_badges_are_theirs_and_auto_ban_bans_the_sender() {
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        set_app_handler(Arc::new(move |_p: &str, _ask: Value, answer: Box<dyn FnOnce(Value) + Send>| answer(json!({ "ok": true }))));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let mut code = std::fs::read_to_string(root.join("main.js")).unwrap();
+        for (was, now) in [
+            ("async function helix(method, path, body, again, token, who) {", r#"const asked = [];
+                async function helix(method, path, body, again, token, who) {
+                const sub = (who) => ({ data: [{ set_id: "subscriber", versions: [{ id: "0", image_url_2x: who + "0" }, { id: "12", image_url_2x: who + "12" }] }] });
+                if (path === "chat/badges/global") return { data: [{ set_id: "subscriber", versions: [{ id: "0", image_url_2x: "plain" }] }, { set_id: "vip", versions: [{ id: "1", image_url_2x: "vip" }] }] };
+                if (path.startsWith("chat/badges?")) return sub(path.endsWith("=1") ? "mine" : "theirs");
+                asked.push([method, path, body || null]); return { data: [] };"#),
+            ("OmniPulse.register({", r#"OmniPulse.register({ async testBadges(tags) { await twitchBadgesRead(); badgePics({ tags }); await new Promise((r) => setTimeout(r, 50)); return badgePics({ tags }).map((b) => b.url); },
+                async testDock(cmd) { const said = await dockDo(cmd); return { said, asked: asked.splice(0), terms: S().abTerms, on: S().abOn }; },"#),
+            ("if (await validate(token)) return token;", "return token;"),
+            ("wss://irc-ws.chat.twitch.tv:443", "ws://127.0.0.1:1/irc"),
+            ("wss://eventsub.wss.twitch.tv/ws", "ws://127.0.0.1:1/events"),
+        ] { assert_eq!(code.matches(was).count().min(1), 1, "{was}"); code = code.replacen(was, now, 1); }
+        let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        m.hosts.push("127.0.0.1".into());
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
+        let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c" }), rt.handle().clone()).unwrap();
+        let badges = |tags: Value| rt.block_on(p.call("testBadges", vec![tags])).unwrap();
+        assert_eq!(badges(json!({ "room-id": "1", "badges": "subscriber/12,vip/1" })), json!(["mine12", "vip"]));
+        // (a partner's: not what they have with you, and in the partner's own pictures)
+        assert_eq!(badges(json!({ "room-id": "1", "source-room-id": "7", "badges": "vip/1", "source-badges": "subscriber/12" })), json!(["theirs12"]));
+        assert_eq!(badges(json!({ "room-id": "1", "source-room-id": "7", "badges": "subscriber/12", "source-badges": "" })), json!([]));
+        // (its own room named on a shared message: yours)
+        assert_eq!(badges(json!({ "room-id": "1", "source-room-id": "1", "badges": "subscriber/0", "source-badges": "subscriber/0" })), json!(["mine0"]));
+
+        let dock = |cmd: Value| rt.block_on(p.call("testDock", vec![cmd])).unwrap();
+        let did = dock(json!({ "do": "autoban", "op": "add", "term": "buy followers", "who": { "platform": "twitch", "id": "m1", "user": "Spammer", "login": "spammer", "userId": "99" } }));
+        let asked = did["asked"].as_array().unwrap();
+        let of = |what: &str| asked.iter().find(|a| a[1].as_str().unwrap().starts_with(what)).unwrap_or_else(|| panic!("no {what}: {did:#?}"));
+        assert!(of("moderation/chat?")[1].as_str().unwrap().contains("message_id=m1"), "{did:#?}");
+        let ban = of("moderation/bans?");
+        assert_eq!((&ban[0], &ban[2]["data"]["user_id"], &ban[2]["data"]["duration"]), (&json!("POST"), &json!("99"), &Value::Null));
+        assert!(!ban[2]["data"]["reason"].as_str().unwrap().is_empty());
+        assert_eq!((&did["terms"], &did["on"]), (&json!("buy followers"), &json!(true)));
+        // (the box unticked: the words alone)
+        let did = dock(json!({ "do": "autoban", "op": "add", "term": "cheap viewers" }));
+        assert_eq!((&did["asked"], &did["terms"]), (&json!([]), &json!("buy followers | cheap viewers")));
+        stop(&p.id);
+    }
+
     /// Stopped (as Save restarts it): it really stops, its socket closed, though the socket held its inbox; not
     /// a second one left reading and answering chat beside the new one
     #[test]
@@ -1345,6 +1473,13 @@ mod tests {
                 st("obsscene", json!({ "scene": "Main" })),
             ] },
             { "name": "Other Scene", "on": true, "trigger": t("obs", json!({ "when": "scene", "scene": "Ending" })), "steps": [st("obsscene", json!({ "scene": "Never" }))] },
+            // (a reward by its id, on Twitch or Kick: a filter switched on, and on again a moment later, as Move Value
+            // filters are played forwards then back)
+            { "name": "Big Brain", "on": true, "trigger": t("event", json!({ "event": "reward", "reward": "Big Brain Time", "rewardid": "KICK1, twitch-2" })), "steps": [
+                st("obsfilter", json!({ "source": "Big Cam", "filter": "Fisheye Toggle", "what": "on" })),
+                st("wait", json!({ "seconds": 1 })),
+                st("obsfilter", json!({ "source": "Big Cam", "filter": "Fisheye Toggle", "what": "on" })),
+            ] },
         ]);
         let p = start(&pkg, &json!({ "obsOn": true, "obsAddress": format!("127.0.0.1:{port}"), "obsPassword": "pw123", "actions": actions }), rt.handle().clone()).unwrap();
         let req = |a: &[Value], kind: &str| a.iter().find(|x| x["op"] == 6 && x["d"]["requestType"] == kind).cloned();
@@ -1355,50 +1490,46 @@ mod tests {
         assert_eq!(req(&a, "SetInputSettings").map(|x| x["d"]["requestData"].clone()), Some(json!({ "inputName": "Banner", "inputSettings": { "text": "Live from Starting Soon" } })), "{a:#?}");
         assert_eq!(req(&a, "SetCurrentProgramScene").map(|x| x["d"]["requestData"]["sceneName"].clone()), Some(json!("Main")), "{a:#?}");
         assert!(!a.iter().any(|x| x["d"]["requestData"]["sceneName"] == "Never"), "{a:#?}");
+        // (that reward run again from the feed: its action's found by the reward's id; another reward's isn't)
+        let again = |id: &str| rt.block_on(p.call("dock", vec![json!({ "do": "rerun", "event": { "type": "reward", "user": "Bree", "reward": "Big Brain Time", "rewardId": id, "platform": "twitch", "chatbot": true } })])).unwrap().to_string();
+        assert!(again("someone-elses").contains("No actions are set"));
+        assert!(again("twitch-2").contains("Ran 1 action"));
+        let filters = || asked.lock().unwrap().iter().filter(|x| x["op"] == 6 && x["d"]["requestType"] == "SetSourceFilterEnabled").map(|x| x["d"]["requestData"].clone()).collect::<Vec<_>>();
+        let until = Instant::now() + Duration::from_secs(8);
+        while filters().len() < 2 && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        assert_eq!(filters(), vec![json!({ "sourceName": "Big Cam", "filterName": "Fisheye Toggle", "filterEnabled": true }); 2]);
         drop(p);
         stop("chatbot");
     }
 
-    /// OBS layouts, with a stand-in OBS: a scene captured (a group's insides too); a layout applied as one batch from a
-    /// step, fitted to a smaller canvas, only what's changed sent, what's gone named; and the one a game's linked to
-    /// applied when an action sets that game, even with Twitch refusing it
+    /// Smart Scenes, with a stand-in OBS: which scene a category goes to; then one pressed by an action's step, by the
+    /// overlay and by its name, going to the usual scene, or the one used last, when the category has none
     #[test]
-    fn the_chatbot_captures_and_applies_obs_layouts() {
+    fn the_chatbot_switches_to_the_scene_for_a_game() {
         let _one = one_at_a_time();
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
         let rt = tokio::runtime::Runtime::new().unwrap();
         let listener = rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let batches: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let b2 = batches.clone();
-        let tr = |x: f64, w: f64, h: f64| json!({ "positionX": x, "positionY": 0.0, "scaleX": 1.0, "scaleY": 1.0, "rotation": 0.0, "alignment": 5, "width": w, "height": h, "sourceWidth": w, "sourceHeight": h,
-            "cropLeft": 0, "cropTop": 0, "cropRight": 0, "cropBottom": 0, "boundsType": "OBS_BOUNDS_NONE", "boundsAlignment": 0, "boundsWidth": 0.0, "boundsHeight": 0.0 });
-        let item = move |id: i64, name: &str, group: bool, t: Value| json!({ "sceneItemId": id, "sceneItemIndex": id, "sourceName": name, "sourceUuid": format!("u{id}"), "sceneItemEnabled": true, "isGroup": group, "inputKind": "x", "sceneItemTransform": t });
+        let went: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let w2 = went.clone();
         rt.spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
             let (mut w, mut r) = tokio_tungstenite::accept_async(tcp).await.unwrap().split();
             let _ = w.send(Message::Text(r#"{"op":0,"d":{"obsWebSocketVersion":"5.0.0","rpcVersion":1}}"#.into())).await;
             while let Some(Ok(Message::Text(t))) = r.next().await {
                 let m: Value = serde_json::from_str(&t).unwrap();
-                let back = match m["op"].as_i64() {
-                    Some(1) => json!({ "op": 2, "d": { "negotiatedRpcVersion": 1 } }),
-                    Some(8) => {
-                        b2.lock().unwrap().push(m["d"].clone());
-                        let n = m["d"]["requests"].as_array().unwrap().len();
-                        json!({ "op": 9, "d": { "requestId": m["d"]["requestId"], "results": vec![json!({ "requestStatus": { "result": true, "code": 100 } }); n] } })
-                    }
-                    _ => {
-                        let data = match m["d"]["requestType"].as_str().unwrap_or("") {
-                            "GetSceneList" => json!({ "currentProgramSceneName": "Gameplay", "scenes": [{ "sceneName": "Ending", "sceneUuid": "s2" }, { "sceneName": "Gameplay", "sceneUuid": "s1" }] }),
-                            "GetVideoSettings" => json!({ "baseWidth": 1280, "baseHeight": 720 }),
-                            // (two of one name; a camera at twice the size it was)
-                            "GetSceneItemList" => json!({ "sceneItems": [item(1, "Game", false, tr(0.0, 1280.0, 720.0)), item(2, "Cam", false, tr(5.0, 1280.0, 720.0)), item(3, "Logo", false, tr(0.0, 100.0, 100.0)), item(4, "Logo", false, tr(0.0, 100.0, 100.0)), item(5, "Stuff", true, tr(0.0, 300.0, 100.0))] }),
-                            "GetGroupSceneItemList" => json!({ "sceneItems": [item(1, "Inside", false, tr(7.0, 50.0, 50.0))] }),
-                            _ => json!({}),
-                        };
-                        json!({ "op": 7, "d": { "requestType": m["d"]["requestType"], "requestId": m["d"]["requestId"], "requestStatus": { "result": true, "code": 100 }, "responseData": data } })
-                    }
+                let (kind, id) = (m["d"]["requestType"].as_str().unwrap_or("").to_string(), m["d"]["requestId"].clone());
+                let back = if m["op"] == 1 { json!({ "op": 2, "d": { "negotiatedRpcVersion": 1 } }) } else {
+                    let now = w2.lock().unwrap().last().cloned().unwrap_or("Starting".into());
+                    let data = match kind.as_str() {
+                        "GetSceneList" => json!({ "currentProgramSceneName": now, "scenes": (["BRB", "Apex | Gameplay", "Gameplay", "Starting"].map(|n| json!({ "sceneName": n }))) }),
+                        "GetCurrentProgramScene" => json!({ "currentProgramSceneName": now }),
+                        _ => json!({}),
+                    };
+                    if kind == "SetCurrentProgramScene" { w2.lock().unwrap().push(m["d"]["requestData"]["sceneName"].as_str().unwrap_or("").to_string()); }
+                    json!({ "op": 7, "d": { "requestType": kind, "requestId": id, "requestStatus": { "result": true, "code": 100 }, "responseData": data } })
                 };
                 let _ = w.send(Message::Text(back.to_string().into())).await;
             }
@@ -1407,56 +1538,34 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
         let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
         let pkg = core::plugins::Package { manifest: m, code: std::fs::read_to_string(root.join("main.js")).unwrap(), digest: String::new(), bundled: true, program: None };
-        let t = crate::flows::defaults(crate::flows::TRIGGERS, "command");
-        let st = |id: &str, set: Value| { let mut d = crate::flows::defaults(crate::flows::STEPS, id); for (k, v) in set.as_object().unwrap() { d[k] = v.clone(); } d };
-        let kept = |name: &str, id: i64, nth: i64, parent: &str, on: bool, t: Value| json!({ "obsSourceName": name, "obsSourceUuid": "", "obsSceneItemId": id, "nth": nth, "parentGroup": parent, "enabled": on, "transform": t });
-        // (captured on a canvas twice the size; the camera's number has changed since, and one thing's gone)
-        let layouts = json!([
-            { "id": "l1", "name": "Destiny 2", "obsSceneName": "Gameplay", "obsSceneUuid": "s1", "base": { "w": 2560, "h": 1440 }, "games": ["Destiny 2"], "groups": [], "items": [
-                kept("Game", 1, 0, "", true, { let mut g = tr(0.0, 1280.0, 720.0); g["scaleX"] = json!(2.0); g["scaleY"] = json!(2.0); g }),
-                kept("Cam", 99, 0, "", true, tr(200.0, 640.0, 360.0)),
-                kept("Logo", 98, 1, "", false, { let mut g = tr(0.0, 100.0, 100.0); g["scaleX"] = json!(2.0); g["scaleY"] = json!(2.0); g }),
-                kept("Inside", 1, 0, "Stuff", true, tr(20.0, 50.0, 50.0)),
-                kept("Old Overlay", 12, 0, "", true, tr(0.0, 10.0, 10.0)),
-            ] },
-            { "id": "l2", "name": "Apex", "obsSceneName": "Gameplay", "base": { "w": 1280, "h": 720 }, "games": ["Apex Legends"], "groups": ["Shooters"], "items": [kept("Cam", 2, 0, "", true, tr(900.0, 1280.0, 720.0))] },
-        ]).to_string();
-        let actions = json!([
-            { "name": "Put It", "on": true, "trigger": t, "steps": [st("obslayout", json!({ "layout": "destiny 2" }))] },
-            { "name": "Set Game", "on": true, "trigger": t, "steps": [st("game", json!({ "text": "apex legends" }))] },
-        ]);
-        let p = start(&pkg, &json!({ "obsOn": true, "obsAddress": format!("127.0.0.1:{port}"), "obsLayouts": layouts, "actions": actions }), rt.handle().clone()).unwrap();
+        let one = json!({ "id": "s1", "name": "Gameplay", "other": "usual", "scene": "Gameplay", "scenes": [{ "game": "Apex Legends", "scene": "Apex   Gameplay" }] });
+        let two = json!({ "id": "s2", "name": "Break", "other": "last", "scene": "", "scenes": [{ "game": "Rust", "scene": "BRB" }] });
+        let mut step = crate::flows::defaults(crate::flows::STEPS, "smartscene");
+        step["name"] = json!("gameplay");
+        let actions = json!([{ "name": "Go", "on": true, "trigger": crate::flows::defaults(crate::flows::TRIGGERS, "command"), "steps": [step] }]);
+        let p = start(&pkg, &json!({ "obsOn": true, "obsAddress": format!("127.0.0.1:{port}"), "smartScenes": json!([one, two]).to_string(), "actions": actions }), rt.handle().clone()).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         let mut state = Value::Null;
         while state["scenes"].as_array().is_none_or(|a| a.is_empty()) && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); state = rt.block_on(p.call("status", vec![])).unwrap()["obs"].clone(); }
-        assert_eq!((state["state"].as_str(), &state["scenes"]), (Some("connected"), &json!(["Gameplay", "Ending"])), "{state}");
-        let snap = rt.block_on(p.call("obsCapture", vec![json!("")])).unwrap();
-        assert_eq!((snap["obsSceneName"].as_str(), &snap["base"], snap["items"].as_array().unwrap().len()), (Some("Gameplay"), &json!({ "w": 1280, "h": 720 }), 6), "{snap}");
-        assert_eq!((snap["items"][3]["nth"].as_i64(), snap["items"][5]["parentGroup"].as_str(), snap["items"][1]["transform"]["positionX"].as_f64()), (Some(1), Some("Stuff"), Some(5.0)));
+        assert_eq!(state["state"], "connected", "{state}");
 
-        rt.block_on(p.call("runAction", vec![json!("Put It")])).unwrap();
-        let first = batches.lock().unwrap().first().cloned().expect("a batch");
-        let asks = first["requests"].as_array().unwrap().clone();
-        let of = |kind: &str, id: i64, scene: &str| asks.iter().find(|a| a["requestType"] == kind && a["requestData"]["sceneItemId"] == id && a["requestData"]["sceneName"] == scene).map(|a| a["requestData"].clone());
-        // (half the canvas: the game's the same as it is now, so it isn't sent. The camera's half as far across, and as
-        // big on screen at its new resolution)
-        assert!(of("SetSceneItemTransform", 1, "Gameplay").is_none(), "{asks:#?}");
-        let cam = of("SetSceneItemTransform", 2, "Gameplay").expect("the camera")["sceneItemTransform"].clone();
-        assert_eq!((cam["positionX"].as_f64(), cam["scaleX"].as_f64()), (Some(100.0), Some(0.25)), "{cam}");
-        // (never what OBS works out itself, nor a box it hasn't got)
-        for k in ["width", "height", "sourceWidth", "sourceHeight", "boundsWidth", "boundsHeight"] { assert!(cam[k].is_null(), "{k}"); }
-        assert_eq!(of("SetSceneItemEnabled", 4, "Gameplay").map(|a| a["sceneItemEnabled"].clone()), Some(json!(false)), "the second Logo, by which one it is");
-        assert_eq!(of("SetSceneItemTransform", 1, "Stuff").map(|a| a["sceneItemTransform"]["positionX"].as_f64()), Some(Some(20.0)), "a group's insides aren't scaled twice");
-        assert_eq!(asks.len(), 3, "{asks:#?}");
-        let said = rt.block_on(p.call("obsApply", vec![serde_json::from_str::<Value>(&layouts).unwrap()[0].clone()])).unwrap();
-        assert_eq!(said, json!("Applied to Gameplay in OBS. Not in OBS any more, so left out: Old Overlay."));
+        // where each category goes: its own scene, else the usual one or the last
+        let to = |b: &Value, games: Value, last: &str| rt.block_on(p.call("smartWhere", vec![b.clone(), games, json!(last)])).unwrap()["scene"].as_str().unwrap_or("").to_string();
+        assert_eq!(to(&one, json!(["apex legends"]), "BRB"), "Apex   Gameplay");
+        assert_eq!(to(&one, json!(["Hades II", "Apex Legends"]), ""), "Apex   Gameplay", "Kick's category, when Twitch's has none");
+        assert_eq!(to(&one, json!(["Hades II"]), "BRB"), "Gameplay");
+        assert_eq!((to(&two, json!([]), "BRB").as_str(), to(&two, json!([]), "").as_str()), ("BRB", ""));
 
-        let had = batches.lock().unwrap().len();
-        let _ = rt.block_on(p.call("runAction", vec![json!("Set Game")]));
+        // (not signed in, so no category: the usual one; from an action's step, then the overlay's button)
+        rt.block_on(p.call("runAction", vec![json!("Go")])).unwrap();
         let until = Instant::now() + Duration::from_secs(5);
-        while batches.lock().unwrap().len() == had && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
-        let last = batches.lock().unwrap().last().cloned().unwrap();
-        assert_eq!((batches.lock().unwrap().len(), last["requests"][0]["requestData"]["sceneItemTransform"]["positionX"].as_f64()), (had + 1, Some(900.0)), "{last}");
+        while went.lock().unwrap().is_empty() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        assert_eq!(rt.block_on(p.call("overlayDo", vec![json!("smart:s1"), json!("")])).unwrap(), json!("Switched to Gameplay."));
+        assert_eq!(*went.lock().unwrap(), ["Gameplay", "Gameplay"]);
+        // nothing usual and none used yet: said, and nothing's switched
+        let no = rt.block_on(p.call("smartScene", vec![json!("Break")])).unwrap_err();
+        assert!(no.contains("Break has no usual scene"), "{no}");
+        assert_eq!(went.lock().unwrap().len(), 2);
         drop(p);
         stop("chatbot");
     }
@@ -1653,6 +1762,150 @@ mod tests {
         assert_eq!(st["games"]["done"]["winner"], json!(""), "{st:#}");
         assert_eq!(st["games"]["done"]["head"], json!("Moth_Lamp tumbled the tower!"));
         assert_eq!(st["games"]["done"]["answer"], json!("2 players share it."));
+    }
+
+    /// Set the Category on both: with no Kick signed in, Twitch is still set and the steps after still run; with
+    /// neither able to, it stops there. And Category Switching's search answers with what Twitch has
+    /// The Desk Pet's told of a ban and of a timeout, on your own channel only, and never who it was
+    #[test]
+    fn the_pet_hears_of_a_ban_but_not_whose() {
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        let whole = std::fs::read_to_string(root.join("main.js")).unwrap();
+        let head = "function suiteTest(kind) {";
+        assert!(whole.contains(head));
+        let code = whole.replace(head, &format!(r##"{head}
+  if (kind === "t-timeout") {{ onChat({{ command: "CLEARCHAT", channel: "#me", text: "somebodyrude", tags: {{ "ban-duration": "600" }} }}); return ""; }}
+  if (kind === "t-ban") {{ onChat({{ command: "CLEARCHAT", channel: "#me", text: "somebodyrude", tags: {{}} }}); return ""; }}
+  if (kind === "t-other") {{ onChat({{ command: "CLEARCHAT", channel: "#them", text: "somebodyrude", tags: {{}} }}); onChat({{ command: "CLEARCHAT", channel: "#me", text: "", tags: {{}} }}); suitePush(); return ""; }}
+  if (kind === "t-kick") {{ onKick("App\\Events\\UserBannedEvent", {{ user: {{ username: "somebodyrude" }}, permanent: false, expires_at: "2030-01-01T00:00:00Z" }}); return ""; }}"##))
+            .replace("wss://irc-ws.chat.twitch.tv:443", "ws://127.0.0.1:1/irc").replace("wss://eventsub.wss.twitch.tv/ws", "ws://127.0.0.1:1/events");
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
+        let p = start(&pkg, &json!({ "login": "Me" }), rt.handle().clone()).unwrap();
+        let mut said = Vec::new();
+        for (what, want) in [("t-other", None), ("t-timeout", Some("timeout")), ("t-ban", Some("ban")), ("t-kick", Some("timeout"))] {
+            asked.lock().unwrap().clear();
+            rt.block_on(p.call("suiteTest", vec![json!(what)])).unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            let last = asked.lock().unwrap().iter().rev().find(|a| a["op"] == "suiteWidget").map(|a| a["args"][0].clone()).unwrap_or(Value::Null);
+            assert!(!last.is_null() && !last.to_string().contains("somebodyrude"), "{what}: {last}");
+            said.push((what, last["modded"]["kind"].as_str().map(String::from), want.map(String::from)));
+        }
+        assert!(said.iter().all(|x| x.1 == x.2), "{said:?}");
+    }
+
+    #[test]
+    fn a_category_is_set_where_it_can_be() {
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        // (Twitch stood in for: nothing here reaches it)
+        let whole = std::fs::read_to_string(root.join("main.js")).unwrap();
+        let head = "async function helix(method, path, body, again, token, who) {";
+        assert!(whole.contains(head));
+        let code = whole.replace(head, &format!(r#"{head}
+  if (path.startsWith("games?name=")) return {{ data: path.endsWith("Destiny%202") ? [{{ id: "5" }}] : [] }};
+  if (path.startsWith("search/categories")) return {{ data: [{{ name: "Destiny 2", box_art_url: "" }}, {{ name: "Destiny" , box_art_url: "" }}] }};
+  if (method === "PATCH") await OmniPulse.app.say("set " + JSON.stringify(body));
+  if (path) return {{ data: [] }};"#))
+            .replace("wss://irc-ws.chat.twitch.tv:443", "ws://127.0.0.1:1/irc").replace("wss://eventsub.wss.twitch.tv/ws", "ws://127.0.0.1:1/events")
+            .replace("if (await validate(token)) return token;", "return token;").replace("retry = 1000, apiToken = \"\"", "retry = 1000, apiToken = \"t\"");
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
+        let act = |name: &str, category: &str| {
+            let mut l = Vec::new();
+            crate::category::set(&mut l, name, category, "both", false);
+            let mut after = crate::flows::defaults(crate::flows::STEPS, "alert"); after["user"] = json!(format!("after {name}"));
+            l[0]["name"] = json!(name); l[0]["steps"].as_array_mut().unwrap().push(after);
+            l.remove(0)
+        };
+        let p = start(&pkg, &json!({ "token": "t", "login": "me", "userId": "1", "twitchClientId": "c", "actions": [act("destiny2", "Destiny 2"), act("other", "Nowhere")] }), rt.handle().clone()).unwrap();
+        for n in ["destiny2", "other"] {
+            // (it's not in chat for its first moments, and says so: asked again till it is)
+            for _ in 0..100 {
+                let r = rt.block_on(p.call("runAction", vec![json!(n)]));
+                if !matches!(&r, Ok(v) if v.as_str().is_some_and(|s| s.starts_with("Not in your chat yet"))) { break; }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let a = asked.lock().unwrap().clone();
+        let said = |s: &str| a.iter().any(|x| x["op"] == "say" && x["args"][0] == s);
+        let after = |s: &str| a.iter().any(|x| x["op"] == "alert" && x["args"][0]["user"] == s);
+        assert!(said(r#"set {"game_id":"5"}"#) && after("after destiny2"), "{a:#?}");
+        assert!(!after("after other"), "{a:#?}");
+        let got = rt.block_on(p.call("catFind", vec![json!("destiny")])).unwrap();
+        assert_eq!((&got["signed"], &got["list"][0]["name"], &got["list"][1]["name"]), (&json!(true), &json!("Destiny 2"), &json!("Destiny")), "{got}");
+        drop(p);
+        stop("chatbot");
+    }
+
+    /// A Twitch reward opened to other platforms: its command there takes the chatbot's points and runs it as the
+    /// reward would; not on Twitch, not without enough, and given back when you refund it. Viewers there earn, with
+    /// Points off
+    #[test]
+    fn a_reward_is_redeemed_with_points_where_there_are_no_channel_points() {
+        let _one = one_at_a_time();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| { a2.lock().unwrap().push(ask.clone()); answer(json!({ "ok": true })); }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        let whole = std::fs::read_to_string(root.join("main.js")).unwrap();
+        let code = whole.replace("  tryChat(text, platform, asMod, real) {", "  heard(p, nick, user, text) { return onChat({ command: 'PRIVMSG', platform: p, nick, text, tags: { 'display-name': user, badges: '', id: '' } }).then(() => true); },\n  tryChat(text, platform, asMod, real) {")
+            .replace("Math.max(1, num(S().pointsEvery) || 10) * 60000", "num(S().pointsEvery)");
+        assert_ne!(code, whole);
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
+        let alert = |u: &str| { let mut a = crate::flows::defaults(crate::flows::STEPS, "alert"); a["user"] = json!(u); a };
+        let mut t = crate::flows::defaults(crate::flows::TRIGGERS, "event");
+        for (k, v) in [("event", json!("reward")), ("reward", json!("Hydrate")), ("rewardid", json!("R9")), ("from", json!("twitch")), ("alt", json!(true)), ("altcommand", json!("!hydrate")), ("altcost", json!(300))] { t[k] = v; }
+        let mut any = crate::flows::defaults(crate::flows::TRIGGERS, "event");
+        any["event"] = json!("reward");
+        let actions = json!([{ "name": "Hydrate", "on": true, "trigger": t, "steps": [alert("own %user% %points% %reward% %rawInput%")] }, { "name": "Any", "on": true, "trigger": any, "steps": [alert("any %user%")] }]);
+        let p = start(&pkg, &json!({ "actions": actions, "pointsEvery": 3600000, "points": { "alex": 350, "tt_dan": 300, "cara": 900, "bob": 10 } }), rt.handle().clone()).unwrap();
+        let heard = |pl: &str, nick: &str, user: &str, text: &str| { rt.block_on(p.call("heard", vec![json!(pl), json!(nick), json!(user), json!(text)])).unwrap(); };
+        let shown = |a: &Mutex<Vec<Value>>| a.lock().unwrap().iter().filter(|x| x["op"] == "alert").map(|x| x["args"][0]["user"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+        heard("youtube", "alex", "Alex", "!hydrate big glass");
+        heard("youtube", "alex", "Alex", "!hydrate big glass");
+        heard("tiktok", "tt_dan", "Dan D", "!hydrate");
+        heard("youtube", "bob", "Bob", "!hydrate");
+        heard("twitch", "cara", "Cara", "!hydrate");
+        std::thread::sleep(Duration::from_millis(400));
+        let mut got = shown(&asked); got.sort();
+        assert_eq!(got, vec!["any Alex", "any Dan D", "own Alex 50 Hydrate big glass", "own Dan D 0 Hydrate "].into_iter().map(|x| x.trim_end_matches('\0').to_string()).collect::<Vec<_>>(), "{got:#?}");
+        // (you're told who's short, as their chat can't be written in)
+        let a = asked.lock().unwrap().clone();
+        assert!(a.iter().any(|x| x["op"] == "dockChat" && x["args"][0]["notice"] == "Bob tried !hydrate but has 10 of the 300 points it costs."), "{a:#?}");
+        // (in the feed as a reward, and given back once from there)
+        let red = a.iter().find(|x| x["op"] == "dockActivity" && x["args"][0]["type"] == "reward" && x["args"][0]["user"] == "Alex").unwrap()["args"][0].clone();
+        assert_eq!((red["reward"].as_str(), red["platform"].as_str()), (Some("Hydrate"), Some("youtube")));
+        let back = json!({ "do": "refund", "platform": "youtube", "rewardId": red["rewardId"], "redemptionId": red["redemptionId"], "user": "Alex", "reward": "Hydrate" });
+        rt.block_on(p.call("dock", vec![back.clone()])).unwrap();
+        let again = rt.block_on(p.call("dock", vec![back]));
+        std::thread::sleep(Duration::from_millis(3300));
+        let points = |a: &Mutex<Vec<Value>>| a.lock().unwrap().iter().rev().find(|x| x["op"] == "saveSettings" && x["args"][0]["points"].is_object()).map(|x| x["args"][0]["points"].clone()).unwrap_or(Value::Null);
+        assert_eq!(points(&asked), json!({ "alex": 350, "tt_dan": 0, "cara": 900, "bob": 10 }), "{again:?}");
+        drop(p);
+        stop("chatbot");
+        // (earning: on YouTube, not on Twitch, with Points off)
+        asked.lock().unwrap().clear();
+        let p = start(&pkg, &json!({ "actions": actions, "pointsEvery": 1000, "pointsAmount": 7 }), rt.handle().clone()).unwrap();
+        // (well inside the time it counts, not on its edge)
+        std::thread::sleep(Duration::from_millis(400));
+        for (pl, nick) in [("youtube", "erin"), ("twitch", "finn")] { rt.block_on(p.call("heard", vec![json!(pl), json!(nick), json!(nick), json!("hello")])).unwrap(); }
+        std::thread::sleep(Duration::from_millis(5500));
+        assert_eq!(points(&asked), json!({ "erin": 7 }));
+        drop(p);
+        stop("chatbot");
     }
 
     #[test]
@@ -1918,8 +2171,13 @@ mod tests {
         assert!(cleared.as_ref().is_err_and(|e| e.contains("Kick doesn't let other apps clear its chat")), "{cleared:?}");
         let said_dock = rt.block_on(p.call("dock", vec![json!({ "do": "say", "text": "from the dock", "platform": "kick" })]));
         assert_eq!(said_dock, Ok(json!("")));
+        // (what the widgets were last given)
+        let widgets = || asked.lock().unwrap().iter().filter(|x| x["op"] == "suiteWidget").last().map(|x| x["args"][0].clone()).unwrap_or_default();
+        let until = Instant::now() + Duration::from_secs(5);
+        while widgets()["moment"]["kind"] != "sub" && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        let before = widgets();
         let ran = rt.block_on(p.call("dock", vec![json!({ "do": "rerun", "event": { "type": "sub", "user": "NewSub", "platform": "kick", "chatbot": true } })])).unwrap();
-        assert_eq!(ran, json!("Ran sub's actions again for NewSub."));
+        assert_eq!(ran, json!("Ran 1 action again for sub (NewSub)."));
         let until = Instant::now() + Duration::from_secs(5);
         while (!said("from the dock") || posted.lock().unwrap().iter().filter(|b| b["content"] == "Thanks NewSub").count() < 2) && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
         let x = helixed.lock().unwrap().clone();
@@ -1929,6 +2187,12 @@ mod tests {
         assert!(has("POST /helix/moderation/bans?broadcaster_id=1&moderator_id=1") && has("\"user_id\":\"77\"") && has("DELETE /helix/moderation/bans?broadcaster_id=1&moderator_id=1&user_id=99"), "{x:#?}");
         assert!(said("from the dock"), "{:#?}", posted.lock().unwrap());
         assert!(!said("/clear"), "{:#?}", posted.lock().unwrap());
+        // (and they react to it again, the same sub not counted twice)
+        let until = Instant::now() + Duration::from_secs(5);
+        while widgets()["moment"]["at"].as_f64() <= before["moment"]["at"].as_f64() && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        let after = widgets();
+        assert!(after["moment"]["at"].as_f64() > before["moment"]["at"].as_f64() && before["moment"]["kind"] == "sub", "{before:#?} {after:#?}");
+        assert_eq!(after["goals"]["counts"], before["goals"]["counts"]);
         // (run again: its thanks said again, and not put in the feed twice)
         assert_eq!(posted.lock().unwrap().iter().filter(|b| b["content"] == "Thanks NewSub").count(), 2);
         assert_eq!(asked.lock().unwrap().iter().filter(|x| x["op"] == "dockActivity" && x["args"][0]["user"] == "NewSub").count(), 1);

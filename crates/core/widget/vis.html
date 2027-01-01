@@ -46,6 +46,49 @@
   const canvas = document.getElementById("c");
   // (the music paused or stopped, or OmniPulse closed: faded out, still moving, then nothing drawn at all, till it plays
   // again. A moment's wait first, so the gap between two songs doesn't blink it. Says whether to draw)
+  // (the Desk Pet at its desk, over what's drawn: its own page, which only dances here. Gone when the music stops)
+  const pet = () => {
+    const f = document.createElement("iframe"), rest = document.documentElement;
+    f.src = "/pet?dance=1"; f.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent;opacity:0;transition:opacity .5s"; f.setAttribute("allowtransparency", "true");
+    document.body.appendChild(f);
+    new MutationObserver(() => { f.style.opacity = rest.classList.contains("rest") ? 0 : 1; }).observe(rest, { attributes: true });
+  };
+  // (other pets in their beds, drifting past behind it: petdance.rs's `place`, the same)
+  const adrift = async () => {
+    let pics = [];
+    while (!pics.length) { try { pics = await (await fetch("/vis/pets.json", { cache: "no-store" })).json(); } catch (e) {} if (!pics.length) await new Promise((r) => setTimeout(r, 1000)); }
+    // (each drawn once as big as it's ever shown, dimmed: from then on they're only put in place)
+    const FAR = [0.30, 0.19, 0.18, 0.16, 0.14, 0.13, 0.12, 0.11, 0.10, 0.095, 0.09, 0.085, 0.08, 0.075, 0.07, 0.065, 0.06, 0.055], CHAIRS = 2, TURN = 100, rest = document.documentElement;
+    const drawn = async (svg, w) => {
+      const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })), m = new Image(); m.src = url; await m.decode();
+      const c = document.createElement("canvas"); c.width = w; c.height = Math.round(w * 295 / 385);
+      const g = c.getContext("2d"); g.filter = "brightness(.7) saturate(.9)"; g.drawImage(m, 0, 0, c.width, c.height); URL.revokeObjectURL(url); return c;
+    };
+    const beds = [];
+    for (const l of pics) { const all = []; for (const s of l) try { all.push(await drawn(s, l.length > 1 ? 340 : 385)); } catch (e) {} if (all.length) beds.push(all); }
+    if (!beds.length) return;
+    const all = document.createElement("canvas"), g = all.getContext("2d"); all.style.cssText = "position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .5s"; canvas.after(all);
+    const h = (a) => { const v = Math.sin(a * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+    const go = (now) => {
+      requestAnimationFrame(go);
+      const on2 = !rest.classList.contains("rest"); all.style.opacity = on2 ? 1 : 0;
+      if (!on2) return;
+      const W = innerWidth, H = innerHeight, wide = W / Math.max(1, H), secs = now / 1000 + 900;
+      if (all.width !== W || all.height !== H) { all.width = W; all.height = H; }
+      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H);
+      for (let i = FAR.length - 1; i >= 0; i--) {
+        const w = FAR[i], at = secs / (230 - 330 * w) + h(i + 0.5), n = Math.floor(at), u = at - n, k = i * 17 + n * 3.7;
+        const way = (h(k + 1) - 0.5) * 1.1 + (h(k + 2) > 0.5 ? Math.PI : 0), on = (u - 0.5) * (wide * 1.55 + w * 2.2);
+        const x = (h(k + 3) - 0.5) * wide * 0.3 + Math.cos(way) * on, y = (h(k + 4) - 0.5) * 0.7 - 0.14 + Math.sin(way) * on + Math.sin(secs * 0.45 + i * 2.1) * 0.008;
+        if (Math.abs(x) > wide / 2 + w || Math.abs(y) > 0.5 + w) continue;
+        // (any of them, the ones in chairs twice as often)
+        const p = Math.floor(h(k + 7) * (beds.length + CHAIRS)), l = beds[p < beds.length ? p : Math.max(0, beds.length - 1 - (p - beds.length) % CHAIRS)], c = l[Math.floor(secs * 1000 / TURN + i * 7) % l.length];
+        g.setTransform(1, 0, 0, 1, W / 2 + x * H, H / 2 + y * H); g.rotate(((h(k + 5) - 0.5) * 80 + (u - 0.5) * (h(k + 6) - 0.5) * 140) * Math.PI / 180);
+        g.globalAlpha = Math.min(0.92, 0.5 + 1.4 * w); const pw = w * H * (l.length > 1 ? 1.4 : 1), ph = pw * 295 / 385; g.drawImage(c, -pw / 2, -ph / 2, pw, ph);
+      }
+    };
+    requestAnimationFrame(go);
+  };
   const LIVE = Q.has("live"), GRACE = 700, FADE = 600;
   let stoppedAt = performance.now() - GRACE - FADE;
   document.documentElement.classList.add("rest");
@@ -63,12 +106,13 @@
   };
   // ---------- the app's own styles (Bars, Mirror, Peaks, Blocks, Dots, Wave, Centre, Halo): drawn in 2D, from the
   // same sound, held back by the same Offset; see-through, so they lay over the stream as they are ----------
-  const FLAT = ["bars", "mirror", "peaks", "blocks", "dots", "wave", "solid", "centre", "halo"];
+  const FLAT = ["bars", "mirror", "peaks", "blocks", "dots", "wave", "solid", "centre", "halo", "pulse", "pet"];
   if (FLAT.includes(SCENE)) {
     // (see-through: the page's frame and its body, both black for the GPU scenes)
     document.documentElement.style.background = "transparent";
     document.body.style.background = "transparent";
     const g = canvas.getContext("2d");
+    if (SCENE === "pet") pet();
     const N = 48;
     let bands = new Array(N).fill(0), shown = new Array(N).fill(0), tops = new Array(N).fill(0).map(() => ({ v: 0, held: 0, fall: 0 }));
     let c1 = "#8e9bff", c2 = "#b48eff", playing = false, delay = 0, kick = 0, cover = null, coverN = -1, off = false;
@@ -77,7 +121,7 @@
     if (OWN) { c1 = OWN[0]; c2 = OWN[1]; }
     const TRAIL = { short: 0.35, long: 0.14 }[opts.trail] || 0;
     const queue = [];
-    let latest = null;
+    let latest = null, tookAt = 0;
     // (a frame's spectrum, from its texture's first row: N bands, low to high)
     const spectrumOf = (f) => {
       const raw = atob(f.tex), out = new Array(N).fill(0);
@@ -96,7 +140,7 @@
         delay = Math.max(0, Number(r.offset) || 0);
         playing = !!r.playing;
         if (r.frame && (!queue.length || r.frame.t > queue[queue.length - 1].t)) { queue.push(r.frame); while (queue.length > 400) queue.shift(); }
-        if (r.art !== coverN && SCENE === "halo") { coverN = r.art; const img = new Image(); img.onload = () => { cover = img; }; img.src = "/vis/art.png?n=" + coverN; }
+        if (r.art !== coverN && (SCENE === "halo" || SCENE === "pulse")) { coverN = r.art; const img = new Image(); img.onload = () => { cover = img; }; img.src = "/vis/art.png?n=" + coverN; }
       } catch (e) { playing = false; }
       setTimeout(poll, 33);
     }
@@ -124,7 +168,22 @@
         if (shown[k] >= t.v) { t.v = shown[k]; t.held = 15; t.fall = 0; } else if (t.held > 0) t.held--; else { t.fall += 0.0018; t.v = Math.max(shown[k], t.v - t.fall); }
       }
       const step = W / N, bw = step * 0.7;
-      if (SCENE === "bars" || SCENE === "peaks" || SCENE === "mirror") {
+      if (SCENE === "pet") {
+        // (all of it's the pet's own page)
+      } else if (SCENE === "pulse") {
+        // (a ring out from the cover on every beat, a bar's first the strongest; slow ones while the beat isn't known)
+        const lvl = shown.reduce((a, b) => a + b, 0) / N, b = latest && latest.b, n = b ? b[0] + (performance.now() - tookAt) / b[1] + 0.04 : performance.now() / 1600;
+        const S = Math.min(W, H), cx = W / 2, cy = H / 2, loud = b ? b[2] : lvl * 0.6;
+        for (let k = 3; k >= 0; k--) {
+          const of = Math.floor(n) - k, age = (n - of) / 4, at = Math.pow(age, 0.8), a = Math.pow(1 - age, 1.6) * (b && ((of % 4) + 4) % 4 === 0 ? 1 : 0.55) * (0.3 + 0.7 * loud);
+          g.globalAlpha = Math.min(1, a); g.strokeStyle = mix(at); g.lineWidth = Math.max(2, S * 0.02 * (1 - at) + 2);
+          g.beginPath(); g.arc(cx, cy, S * (0.2 + 0.29 * at), 0, Math.PI * 2); g.stroke();
+          g.globalAlpha = Math.min(1, a) * 0.07; g.fillStyle = mix(1); g.fill();
+        }
+        g.globalAlpha = 1;
+        const hit = b ? Math.exp(-(n - Math.floor(n)) * 4.2) : 0, s = S * 0.37 * (1 + 0.07 * hit + 0.03 * lvl);
+        if (cover) { g.save(); g.beginPath(); g.roundRect ? g.roundRect(cx - s / 2, cy - s / 2, s, s, s * 0.08) : g.rect(cx - s / 2, cy - s / 2, s, s); g.clip(); g.drawImage(cover, cx - s / 2, cy - s / 2, s, s); g.restore(); }
+      } else if (SCENE === "bars" || SCENE === "peaks" || SCENE === "mirror") {
         for (let k = 0; k < N; k++) {
           const h = Math.max(2, H * 0.9 * shown[k]);
           g.fillStyle = mix(k / (N - 1));
@@ -181,7 +240,7 @@
       const at = Date.now() - (OFFSET ? delay : 0);
       let f = null;
       while (queue.length && queue[0].t <= at) f = queue.shift();
-      if (f && f !== latest) { latest = f; bands = spectrumOf(f); }
+      if (f && f !== latest) { latest = f; tookAt = performance.now(); bands = spectrumOf(f); }
       if (!playing) bands = bands.map((v) => v * 0.9);
       if (!showing(playing, now, () => g.clearRect(0, 0, canvas.width, canvas.height))) return;
       draw();
@@ -381,6 +440,7 @@
           : program(full, shader(gl.FRAGMENT_SHADER, all.prelude + p.src + (p.kind === "image" && KEY ? keyMain : all.fragMain), label), label);
       });
       scene = s;
+      if (SCENE === "galaxy") { adrift(); pet(); }
       poll();
       offPoll();
       requestAnimationFrame(loop);

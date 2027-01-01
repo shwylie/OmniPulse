@@ -1,6 +1,6 @@
 [package]
 name = "omnipulse"
-version = "0.7.3"
+version = "0.7.4"
 license = "GPL-3.0-or-later"
 edition = "2021"
 description = "OmniPulse, native: one window, one process (Slint), beside the web app until it does everything"
@@ -42,6 +42,10 @@ realfft = "3.5"
 # Now Playing's GPU scenes (Hardware Acceleration on)
 omnipulse-vis = { path = "../vis" }
 rquickjs = "0.9"
+# the pet in the visualiser, drawn from its own page (the version Slint draws pictures with)
+resvg = { version = "0.48", default-features = false, features = ["raster-images", "text", "memmap-fonts"] }
+# (Windows' fonts found, for the words on a going-live banner: the version resvg uses)
+fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
 
 # Apple Music's sign-in, once, for its import (the web view Tauri uses: Windows' own WebView2)
 wry = "0.57"
@@ -49,7 +53,7 @@ wry = "0.57"
 webview2-com = "0.39"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_XboxController", "Win32_Media", "Win32_Media_Audio", "Foundation", "Foundation_Collections", "Media", "Media_Core", "Media_SpeechSynthesis", "Media_SpeechRecognition", "Storage_Streams"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_WinRT", "Win32_Graphics_Dwm", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_XboxController", "Win32_Media", "Win32_Media_Audio", "Foundation", "Foundation_Collections", "Media", "Media_Core", "Media_SpeechSynthesis", "Media_SpeechRecognition", "Storage_Streams"] }
 # (a voice command's phrases, as Windows' speech recognition takes them: the same crate windows uses)
 windows-collections = "0.3"
 

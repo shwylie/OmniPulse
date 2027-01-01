@@ -1,4 +1,4 @@
-//! The Desk Pet (WIP), a widget at /pet: a cat or a dog at a desk that taps when you type, moves its paw with your mouse, holds a
+//! The Desk Pet (WIP), a widget at /pet: a cat, a dog or another animal at a desk that taps when you type, moves its paw with your mouse, holds a
 //! controller when you do, and talks when you talk. The page asks for how things are now (/pet.json) and draws it.
 //!
 //! What's typed is never known to the page, nor kept here: only that a key on the left or the right went down, and
@@ -29,9 +29,12 @@ struct Song { key: String, on: bool, ms: f64, at: Instant, tried: Instant, beats
 static SONG: Mutex<Option<Song>> = Mutex::new(None);
 
 /// A song's beats: when each is (ms into the song), how long one is on average, and which of them is a bar's first,
-/// and how loud it is at each (0 to 1)
+/// and how loud it is at each (0 to 1). `step`: how many of its beats one move takes (a fast song's danced to at half
+/// its tempo). `whole`: measured from the whole song, so there's nothing better to come
 #[derive(Clone)]
-pub struct Beats { at: Vec<f64>, period: f64, one: usize, loud: Vec<f32> }
+pub struct Beats { at: Vec<f64>, period: f64, one: usize, loud: Vec<f32>, step: f64, whole: bool,
+    /// its tempo's the one published for the song (or none is known)
+    sure: bool }
 
 impl Beats {
     pub fn of(m: &omnipulse_core::rhythm::Measured) -> Option<Self> {
@@ -39,7 +42,52 @@ impl Beats {
         if !(200.0..2000.0).contains(&r.period_ms) { return None; }
         let from = m.from_ms as f64;
         let at: Vec<f64> = if r.beats.is_empty() { vec![from + r.first_beat_ms] } else { r.beats.iter().map(|b| from + b).collect() };
-        Some(Beats { at, period: r.period_ms, one: r.downbeat % 4, loud: loudness(&r.beat_db) })
+        let step = if r.period_ms < 400.0 { 2.0 } else if r.period_ms > 925.0 { 0.5 } else { 1.0 };
+        Some(Beats { at, period: r.period_ms, one: r.downbeat % 4, loud: loudness(&r.beat_db), step, whole: false, sure: true })
+    }
+    /// Held against the tempo published for the song: the same, or half or double it, is right. Its beats stay our own
+    pub fn checked(mut self, bpm: Option<f64>) -> Self { self.check(bpm); self }
+    fn check(&mut self, bpm: Option<f64>) { self.sure = bpm.is_none_or(|b| [1.0, 2.0, 0.5].iter().any(|k| (60_000.0 / self.period * k / b - 1.0).abs() <= 0.02)); }
+    /// Whether these are to take the place of the ones there are: one at the right tempo first, then of more of the song
+    fn over(&self, old: Option<&Beats>) -> bool { old.is_none_or(|a| if a.sure != self.sure { self.sure } else { self.whole || self.at.last() > a.at.last() }) }
+    /// Measured from all of the song
+    pub fn whole(mut self) -> Self { self.whole = true; self }
+    /// Beats heard further on in the same song, put after these: the count goes on through them, so where the bar is
+    /// doesn't change. A part read at double these beats' tempo, or half, is the same tempo
+    fn then(&mut self, mut more: Beats) {
+        if more.at.len() < 4 || self.at.is_empty() { return; }
+        // (heard from as early on, and further: the better reading of the two, as it is)
+        if more.at[0] - more.period / 2.0 <= self.at[0] { if more.at.last() > self.at.last() { *self = more; } return; }
+        let r = more.period / self.period;
+        if (0.46..0.54).contains(&r) {
+            // (every other one: the ones on these beats)
+            let (n, p) = ((more.at[0] - self.at[self.at.len() - 1]) / self.period, more.period);
+            let off = usize::from((n - n.round()).abs() > 0.25);
+            let two = |i: usize| i % 2 == off;
+            more.at = more.at.iter().enumerate().filter(|(i, _)| two(*i)).map(|(_, b)| *b).collect();
+            more.loud = more.loud.iter().enumerate().filter(|(i, _)| two(*i)).map(|(_, b)| *b).collect();
+            more.period = p * 2.0;
+        } else if (1.85..2.15).contains(&r) {
+            let at = std::mem::take(&mut more.at);
+            for w in at.windows(2) { more.at.extend([w[0], (w[0] + w[1]) / 2.0]); }
+            more.at.extend(at.last());
+            let n = more.at.len();
+            more.loud = (0..n).filter_map(|i| more.loud.get(i / 2).copied()).collect();
+            more.period /= 2.0;
+        }
+        let keep = self.at.partition_point(|b| *b < more.at[0] - more.period / 2.0);
+        if keep == 0 { return; }
+        // (one a beat's loudness is known for has its place in both)
+        self.at.truncate(keep);
+        self.loud.resize(keep, 0.6);
+        // (a gap between them: beats carried on through it)
+        let (last, first) = (self.at[keep - 1], more.at[0]);
+        let gap = ((first - last) / more.period).round().max(1.0) as usize;
+        for i in 1..gap { self.at.push(last + (first - last) * i as f64 / gap as f64); self.loud.push(*self.loud.last().unwrap_or(&0.6)); }
+        more.loud.resize(more.at.len(), 0.6);
+        self.at.append(&mut more.at);
+        self.loud.append(&mut more.loud);
+        self.period = more.period;
     }
     /// How loud the song is at a moment, 0 to 1 (None: not measured)
     pub fn level(&self, ms: f64) -> Option<f32> { self.loud.get(self.at.partition_point(|b| *b <= ms).saturating_sub(1).min(self.loud.len().saturating_sub(1))).copied() }
@@ -53,7 +101,7 @@ impl Beats {
             else if i == n { ((n - 1) as f64 + (ms - self.at[n - 1]) / self.period, self.period) }
             else { let p = (self.at[i] - self.at[i - 1]).max(1.0); ((i - 1) as f64 + (ms - self.at[i - 1]) / p, p) };
         let b = b - self.one as f64;
-        if self.period < 400.0 { (b / 2.0, p * 2.0) } else if self.period > 925.0 { (b * 2.0, p / 2.0) } else { (b, p) }
+        (b / self.step, p * self.step)
     }
 }
 
@@ -68,18 +116,60 @@ fn loudness(db: &[f32]) -> Vec<f32> {
     near.iter().map(|v| ((v - top) / 13.0 + 1.0).clamp(0.0, 1.0)).collect()
 }
 
-/// What's playing and where it is, told often. `beats`: looked up for a new song, then every 2 seconds until it's measured
+/// What's playing and where it is, told often. `beats`: looked up for a new song, then every 2 seconds until all of it's
+/// been measured: what's known of more of the song takes the place of what was known of less
 pub fn song(key: &str, on: bool, ms: u64, beats: impl FnOnce() -> Option<Beats>) {
     let Ok(mut s) = SONG.lock() else { return };
     let now = Instant::now();
     if s.as_ref().is_none_or(|s| s.key != key) { *s = Some(Song { key: key.into(), on, ms: 0.0, at: now, tried: now, beats: beats() }); }
-    else if let Some(s) = s.as_mut() { if s.beats.is_none() && s.tried.elapsed() > Duration::from_secs(2) { s.tried = now; s.beats = beats(); } }
+    else if let Some(s) = s.as_mut() { if s.beats.as_ref().is_none_or(|b| !b.whole || !b.sure) && s.tried.elapsed() > Duration::from_secs(2) {
+        s.tried = now;
+        if let Some(b) = beats() { if b.over(s.beats.as_ref()) { s.beats = Some(b); } }
+    } }
     if let Some(s) = s.as_mut() { s.on = on; s.ms = ms as f64; s.at = now; }
 }
 
+/// The song's beat now, while it plays: how many in, counted from a bar's first, how long one is, and how loud it is there
+/// (None: nothing's playing, or its beat isn't known)
+pub fn beat() -> Option<(f64, f64, f32)> {
+    let s = SONG.lock().ok()?;
+    let s = s.as_ref().filter(|s| s.on)?;
+    let b = s.beats.as_ref()?;
+    let ms = s.ms + s.at.elapsed().as_secs_f64() * 1000.0;
+    let (n, p) = b.count(ms);
+    Some((n, p, b.level(ms).unwrap_or(0.6)))
+}
+/// The song's beat now, in words (a self-test)
+pub fn say() -> String {
+    let s = SONG.lock().ok();
+    let Some(s) = s.as_ref().and_then(|s| s.as_ref()) else { return "no song".into() };
+    let ms = s.ms + if s.on { s.at.elapsed().as_secs_f64() * 1000.0 } else { 0.0 };
+    match &s.beats { Some(b) => format!("song {ms:.0} ms, beat {:.3}, {:.2} BPM, {} beats known, whole {}", b.count(ms).0 * b.step, 60_000.0 / b.period, b.at.len(), b.whole), None => format!("song {ms:.0} ms, not known yet") }
+}
+/// Whether the app's visualisers are moving, so the beat's kept for them too
+static SEEN: AtomicBool = AtomicBool::new(false);
+pub fn watch_beat(on: bool) { SEEN.store(on, Relaxed); }
+pub fn beat_wanted() -> bool { SEEN.load(Relaxed) || omnipulse_core::widget::cat_wanted() }
+/// Its settings, as saved
+pub fn saved() -> String { OPTS.lock().map(|o| o.0.clone()).unwrap_or_default() }
+
 /// Whether the song playing still needs its beats (so a first quick reading is worth taking)
 pub fn needs_beats(key: &str) -> bool { SONG.lock().is_ok_and(|s| s.as_ref().is_some_and(|s| s.key == key && s.beats.is_none())) }
-pub fn set_beats(key: &str, b: Beats) { if let Ok(mut s) = SONG.lock() { if let Some(s) = s.as_mut().filter(|s| s.key == key) { s.beats = Some(b); } } }
+/// (never over ones already there: what's saved of a song is of more of it)
+pub fn set_beats(key: &str, b: Beats) { if let Ok(mut s) = SONG.lock() { if let Some(s) = s.as_mut().filter(|s| s.key == key && s.beats.is_none()) { s.beats = Some(b); } } }
+/// Whether the song playing isn't measured whole, so it's worth listening on
+pub fn listens_on(key: &str) -> bool { SONG.lock().is_ok_and(|s| s.as_ref().is_some_and(|s| s.key == key && s.beats.as_ref().is_none_or(|b| !b.whole || !b.sure))) }
+/// The tempo published for the song playing, once it's known: the beats there are held against it
+/// (kept for the first quick reading too, `bpm_of`)
+static BPM: Mutex<(String, f64)> = Mutex::new((String::new(), 0.0));
+pub fn bpm_of(key: &str) -> Option<f64> { BPM.lock().ok().filter(|b| b.0 == key && b.1 > 0.0).map(|b| b.1) }
+pub fn published(key: &str, bpm: f64) { if let Ok(mut b) = BPM.lock() { *b = (key.into(), bpm); } if let Ok(mut s) = SONG.lock() { if let Some(b) = s.as_mut().filter(|s| s.key == key).and_then(|s| s.beats.as_mut()) { b.check(Some(bpm)); } } }
+/// More of the song playing, as it was just heard
+pub fn more_beats(key: &str, b: Beats) {
+    let Ok(mut s) = SONG.lock() else { return };
+    let Some(s) = s.as_mut().filter(|s| s.key == key) else { return };
+    match &mut s.beats { Some(a) if a.sure == b.sure => if !a.whole { a.then(b) }, Some(a) => if b.sure { *a = b }, None => s.beats = Some(b) }
+}
 
 /// The keys a game's played with: (scan code, 1 for the extended ones), and its name for the page
 const GAME_KEYS: [((u16, u16), &str); 24] = [((0x02, 0), "1"), ((0x03, 0), "2"), ((0x04, 0), "3"), ((0x05, 0), "4"), ((0x06, 0), "5"), ((0x07, 0), "6"), ((0x08, 0), "7"),
@@ -344,7 +434,7 @@ pub fn read(live: bool) -> String {
             v["s"] = o;
         } }
     }
-    if matches!(opts["mode"].as_str(), Some("auto" | "pad")) && !testing() { v["p"] = pad().unwrap_or(Value::Null); v["pago"] = json!(ago(&PAD_AT)); }
+    if opts["place"] != "bed" && matches!(opts["mode"].as_str(), Some("auto" | "pad")) && !testing() { v["p"] = pad().unwrap_or(Value::Null); v["pago"] = json!(ago(&PAD_AT)); }
     if opts["keys"] == true && KEYS_OK.load(Relaxed) {
         let on = KEYS.load(Relaxed);
         v["keys"] = json!(GAME_KEYS.iter().enumerate().filter(|(i, _)| on >> i & 1 == 1).map(|(_, k)| k.1).collect::<Vec<_>>());
@@ -380,8 +470,10 @@ pub fn tick(saved: Value, game: bool) {
     let now = { let Ok(mut o) = OPTS.lock() else { return }; o.0 = saved.to_string(); o.1.clone().and_then(|p| serde_json::from_str(&p).ok()).unwrap_or(saved) };
     KEYS_OK.store(game && now["keys"] == true, Relaxed);
     if testing() { return; }
-    if wanted && !WATCHING.swap(true, Relaxed) { std::thread::spawn(watch); }
-    if !wanted { WATCHING.store(false, Relaxed); }
+    // (in its bed it doesn't play along with your keys, so they aren't listened to at all)
+    let hears = wanted && now["place"] != "bed";
+    if hears && !WATCHING.swap(true, Relaxed) { std::thread::spawn(watch); }
+    if !hears { WATCHING.store(false, Relaxed); }
     let Ok(mut m) = MIC.lock() else { return };
     let want = (wanted && now["mic"] == true).then(|| now["micName"].as_str().unwrap_or("").to_string());
     // (another one picked, or the one there was unplugged: opened again, a moment later if it isn't back)
@@ -390,6 +482,7 @@ pub fn tick(saved: Value, game: bool) {
         *m = want.map(|n| { let mic = omnipulse_audio::mic::Mic::open(Some(n.clone()).filter(|n| !n.is_empty()), |a, b| mic_id(a) == b); (n, mic) });
         if let Ok(mut t) = TRIED.lock() { *t = Some(Instant::now()); }
     }
+    if let Some(m) = m.as_ref() { m.1.accent(now["accent"] == "scots"); }
 }
 
 #[cfg(test)]
@@ -411,6 +504,69 @@ mod tests {
         assert_eq!(b.count(12_600.0).0, 4.0);
         // 200 BPM, at half
         assert_eq!(m(vec![0.0, 300.0, 600.0], 300.0, 0).count(10_600.0), (1.0, 600.0));
+    }
+
+    /// A song at 108 BPM heard a part at a time: still on the beat at its end, where counting on from its first part isn't
+    #[test]
+    fn the_published_tempo_settles_which_reading_is_kept() {
+        let at = |bpm: f64, n: usize, whole: bool| Beats { at: (0..n).map(|i| i as f64 * 60_000.0 / bpm).collect(), period: 60_000.0 / bpm, one: 0, loud: vec![0.6; n], step: 1.0, whole, sure: true };
+        // (the same, half and double are right; three to its two isn't; nothing published, nothing's doubted)
+        assert_eq!([108.0, 54.0, 216.0, 110.0, 117.0, 162.0].map(|b| at(b, 8, false).checked(Some(108.0)).sure), [true, true, true, true, false, false]);
+        assert!(at(117.0, 8, false).checked(None).sure);
+        let (right, wrong) = (at(108.0, 40, false).checked(Some(108.0)), at(117.0, 90, true).checked(Some(108.0)));
+        assert!(right.over(Some(&wrong)) && !wrong.over(Some(&right)) && wrong.over(None));
+        // (both right: the one of more of the song)
+        assert!(at(108.0, 90, false).over(Some(&right)) && !at(108.0, 20, false).over(Some(&right)));
+    }
+
+    #[test]
+    fn it_stays_on_the_beat_as_it_hears_more() {
+        let part = |from: f64, n: usize, period: f64| Beats { at: (0..n).map(|i| from + i as f64 * period).collect(), period, one: 0, loud: vec![0.5; n], step: 1.0, whole: false, sure: true };
+        let real = 60_000.0 / 108.0;
+        let off = |b: &Beats, ms: f64| { let n = b.count(ms).0; (n - n.round()).abs() };
+        let first = part(0.0, 100, 554.8);
+        let end = 350.0 * real;
+        assert!(off(&first, end) > 0.25);
+        // (a shaky guess gives way to a longer reading from the same start; a shorter one changes nothing)
+        let mut g = part(0.0, 30, 553.4);
+        g.then(part(0.0, 50, real));
+        assert!(off(&g, end) < 0.02 && g.at.len() == 50);
+        g.then(part(0.0, 20, 553.4));
+        assert_eq!(g.at.len(), 50);
+        let mut b = first.clone();
+        // (the next parts: the same, read at double, read at half, and one after a gap)
+        b.then(part(90.0 * real, 60, real));
+        b.then(part(140.0 * real, 120, real / 2.0));
+        b.then(part(190.0 * real, 30, real * 2.0));
+        b.then(part(300.0 * real, 40, real));
+        assert!(off(&b, end) < 0.02, "{}", off(&b, end));
+        assert!((b.count(end).0 - 350.0).abs() < 0.02);
+        assert!((b.period - real).abs() < 0.01 && b.at.len() == b.loud.len());
+        assert!(b.at.windows(2).all(|w| (w[1] - w[0] - real).abs() < real * 0.2), "{:?}", b.at.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>());
+    }
+
+    /// OMNIPULSE_WAV=<16-bit stereo wav, 44-byte header>: a real song heard in parts, against all of it read at once, over its last 20 s
+    #[test]
+    #[ignore]
+    fn a_real_song_in_parts() {
+        let w = std::fs::read(std::env::var("OMNIPULSE_WAV").unwrap()).unwrap();
+        let rate = u32::from_le_bytes([w[24], w[25], w[26], w[27]]);
+        let x: Vec<f32> = w[44..].chunks_exact(4).map(|f| (i16::from_le_bytes([f[0], f[1]]) as f32 + i16::from_le_bytes([f[2], f[3]]) as f32) / 65536.0).collect();
+        let read = |a: usize, b: usize| {
+            let (s, e) = (a * rate as usize, (b * rate as usize).min(x.len()));
+            let r = omnipulse_core::rhythm::analyse(&x[s..e], rate).unwrap();
+            println!("{a}-{b} s: {:.2} BPM, sure {:.2}", r.bpm, r.tempo_confidence);
+            Beats::of(&omnipulse_core::rhythm::Measured { from_ms: a as u64 * 1000, to_ms: b as u64 * 1000, rhythm: r, v: 0 }).unwrap()
+        };
+        let len = x.len() / rate as usize;
+        let first = read(0, 20);
+        let mut b = first.clone();
+        let mut a = 0;
+        while a + 30 <= len { b.then(read(a, a + 30)); a += 20; }
+        let end: Vec<f64> = read(0, len).at.into_iter().filter(|t| *t > (len as f64 - 20.0) * 1000.0).collect();
+        let off = |b: &Beats| { let mut d: Vec<f64> = end.iter().map(|t| { let n = b.count(*t).0 * b.step; (n - n.round()).abs() }).collect(); d.sort_by(f64::total_cmp); d[d.len() / 2] };
+        println!("out at the end, in beats: the first guess {:.3}, heard in parts {:.3}", off(&first), off(&b));
+        assert!(off(&b) < 0.15);
     }
 
     #[test]

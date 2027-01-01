@@ -29,6 +29,8 @@ pub const LYRICS_HTML: &str = include_str!("../widget/lyrics.html");
 const SOCIALS_HTML: &str = include_str!("../widget/socials.html");
 /// The Stream Suite's widgets (/goals, /timer, /latest-follow, /latest-sub, /raid): one page, each as its address says
 const CAT_HTML: &str = include_str!("../widget/cat.html");
+/// The Desk Pet's page, for the app's own visualiser to draw it from
+pub fn pet_page() -> &'static str { CAT_HTML }
 const SUITE_HTML: &str = include_str!("../widget/suite.html");
 /// A webcam overlay made in the Suite's Creators (/cam/<id>): its frame and parts, live ones included, as one source
 const CAM_HTML: &str = include_str!("../widget/cam.html");
@@ -720,6 +722,8 @@ fn widget_handle(mut stream: std::net::TcpStream, peer: std::net::SocketAddr, po
                         let s = VIS.lock().map(|v| v.scenes.clone()).unwrap_or_default();
                         reply(&mut stream, "200 OK", "application/json", if s.is_empty() { b"{\"scenes\":{}}".to_vec() } else { s.into_bytes() }.as_slice());
                     }
+                    // (the pets drifting behind yours in the galaxy)
+                    "/vis/pets.json" => reply(&mut stream, "200 OK", "application/json", VIS_PETS.get().map_or_else(|| "[]".to_string(), |f| f()).as_bytes()),
                     "/vis/frame.json" => {
                         let body = VIS.lock().map(|mut v| {
                             v.asked = Some(std::time::Instant::now());
@@ -852,6 +856,9 @@ pub fn set_levels(v: Vec<f32>) {
 /// a count that's new with each), and when the page last asked for a frame
 #[derive(Default)]
 pub struct Vis { pub scenes: String, pub opts: String, pub frame: String, pub playing: bool, pub offset: i64, pub art: Vec<u8>, pub art_n: u64, pub asked: Option<std::time::Instant> }
+
+/// The pets that drift past in the galaxy, as a list of pictures: drawn by the app, the first time a page asks
+pub static VIS_PETS: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
 
 pub static VIS: Mutex<Vis> = Mutex::new(Vis { scenes: String::new(), opts: String::new(), frame: String::new(), playing: false, offset: 0, art: Vec::new(), art_n: 0, asked: None });
 

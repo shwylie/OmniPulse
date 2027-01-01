@@ -8,64 +8,7 @@ use serde_json::{json, Value};
 
 use crate::flows;
 
-/// Quick Setup's switches: (id, title, what it does). Their actions carry `"quick": id`
-pub const QUICK: &[(&str, &str, &str)] = &[
-    ("socials", "Socials Command", "!socials posts your links"),
-    ("follows", "Thank New Followers", "Says thanks in chat"),
-    ("raiders", "Welcome Raiders", "Welcomes a raid and shouts them out"),
-    ("requests", "Song Requests", "!sr adds a song to the queue"),
-    ("lurk", "Lurk Command", "!lurk thanks lurkers"),
-    ("reminder", "Reminders", "Posts a tip every 15 minutes"),
-    ("subs", "Thank Subs", "Says thanks when someone subscribes"),
-    ("clip", "Clip Command", "!clip makes a clip and posts it"),
-    ("firstchat", "Greet First-Time Chatters", "Welcomes someone's first message"),
-];
-
-/// Song Requests' switch isn't an action: it's the chatbot's own setting
-pub const QUICK_SETTING: &str = "requests";
-
-/// The template a quick switch makes, by its name in flows::templates() (None: made here)
-fn quick_template(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "follows" => "Thank New Followers",
-        "raiders" => "Welcome Raiders",
-        "reminder" => "A Reminder Every 15 Minutes",
-        "subs" => "Thank Subs",
-        "clip" => "A !clip Command",
-        "firstchat" => "Greet First-Time Chatters",
-        _ => return None,
-    })
-}
-
-/// A quick switch's action, as it's made the first time it's turned on
-pub fn quick_action(id: &str) -> Option<Value> {
-    let mut a = match quick_template(id) {
-        Some(name) => flows::templates().into_iter().find(|t| t.0 == name)?.1,
-        None => {
-            let (name, cmd, text) = match id {
-                "socials" => ("Socials", "!socials", "Find me everywhere: add your links here in Edit Wording."),
-                "lurk" => ("Lurk", "!lurk", "%user% is lurking. Thanks for being here!"),
-                _ => return None,
-            };
-            let mut t = flows::defaults(flows::TRIGGERS, "command");
-            t["command"] = json!(cmd);
-            t["cooldown"] = json!(30);
-            let mut s = flows::defaults(flows::STEPS, "say");
-            s["text"] = json!(text);
-            json!({ "name": name, "on": true, "trigger": t, "steps": [s] })
-        }
-    };
-    a["quick"] = json!(id);
-    Some(a)
-}
-
-/// Where a quick switch's action is: the one marked for it, or one made from the same template before Quick
-/// Setup was there (same name, same kind of start)
-pub fn quick_find(list: &[Value], id: &str) -> Option<usize> {
-    if let Some(i) = list.iter().position(|a| a["quick"].as_str() == Some(id)) { return Some(i); }
-    let made = quick_action(id)?;
-    list.iter().position(|a| a["quick"].is_null() && a["name"] == made["name"] && a["trigger"]["type"] == made["trigger"]["type"])
-}
+use crate::quick::{quick_find, QUICK};
 
 /// One part of a rule's sentence: plain words (0), what starts it (1, clicked: its start), or a step (2, its number)
 #[derive(Debug, Clone, PartialEq)]
@@ -138,7 +81,7 @@ pub fn start_words(t: &Value) -> (String, bool) {
             "gift" => "someone gifts subs".into(),
             "bits" => "someone cheers bits".into(),
             "raid" => "someone raids".into(),
-            "reward" => format!("someone redeems {}", if s("reward").is_empty() { "a reward".to_string() } else { s("reward") }),
+            "reward" => format!("someone redeems {}{}", if s("reward").is_empty() { "a reward".to_string() } else { s("reward") }, flows::alt_words(t).replacen(" or ", " or types ", 1)),
             "firstmsg" => "someone chats for the first time".into(),
             "firstwords" => "a regular first chats".into(),
             "donation" | "charity" => "someone donates".into(),
@@ -247,7 +190,7 @@ pub fn step_words(st: &Value) -> String {
         "obsshot" => format!("take a screenshot of {}", nm("source", "the stream")),
         "obsraw" => format!("send OBS {}", nm("request", "a request")),
         "obsscene" | "slobsscene" => if s("scene").is_empty() { "change the scene".into() } else { format!("switch to {}", cut(&s("scene"), 26)) },
-        "obslayout" => if s("layout").is_empty() { "apply an OBS layout".into() } else { format!("apply the OBS layout {}", cut(&s("layout"), 26)) },
+        "smartscene" => if s("name").is_empty() { "switch to a Smart Scene".into() } else { format!("switch to the Smart Scene {}", cut(&s("name"), 26)) },
         "meldscene" => if s("scene").is_empty() { "change the Meld scene".into() } else { format!("switch Meld to {}", cut(&s("scene"), 26)) },
         "obssource" | "slobssource" => {
             let t = format!("{} {}", show("show"), nm("source", "a source"));
@@ -378,7 +321,7 @@ pub struct Rule { pub at: usize, pub name: String, pub on: bool, pub parts: Vec<
 /// The Simple view's rules: every action but Quick Setup's and the one the wizard's making, by category
 /// (the Full Editor's groups, A to Z, those in none last) and by name in each
 pub fn rules(list: &[Value], drafting: Option<usize>) -> Vec<Rule> {
-    let quick: Vec<usize> = QUICK.iter().filter_map(|q| quick_find(list, q.0)).collect();
+    let quick: Vec<usize> = QUICK.iter().filter_map(|q| quick_find(list, q.id)).collect();
     let mut out: Vec<Rule> = list.iter().enumerate().filter(|(i, _)| !quick.contains(i) && Some(*i) != drafting).map(|(i, a)| {
         let custom = !fits(a);
         Rule { at: i, name: a["name"].as_str().unwrap_or("").to_string(), on: a["on"].as_bool() != Some(false), parts: if custom { Vec::new() } else { sentence(a) }, custom, group: a["group"].as_str().unwrap_or("").trim().to_string() }
@@ -517,13 +460,13 @@ mod tests_sorted {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quick::quick_action;
 
     #[test]
     fn quick_switches_make_and_find_their_actions() {
-        for (id, _, _) in QUICK.iter().filter(|q| q.0 != QUICK_SETTING) {
-            let a = quick_action(id).unwrap_or_else(|| panic!("{id}"));
-            assert_eq!(a["quick"], json!(id));
-            assert_eq!(quick_find(&[json!({ "name": "x" }), a], id), Some(1));
+        for x in QUICK.iter().filter(|q| q.id != crate::quick::QUICK_SETTING) {
+            let a = quick_action(x.id, Default::default()).unwrap_or_else(|| panic!("{}", x.id));
+            assert_eq!(quick_find(&[json!({ "name": "x" }), a], x.id), Some(1));
         }
         // (made from the template before Quick Setup: found by its name)
         let old = flows::templates().into_iter().find(|t| t.0 == "Thank New Followers").unwrap().1;
@@ -553,7 +496,7 @@ mod tests {
         assert!(fits(&json!({ "steps": [st("say"), st("clip")] })));
         assert!(!fits(&json!({ "steps": [st("ifblock"), st("say"), st("endif")] })));
         assert!(!fits(&json!({ "steps": [st("say"), st("say"), st("say"), st("say"), st("say")] })));
-        let list = vec![quick_action("lurk").unwrap(), json!({ "name": "Big", "trigger": { "type": "manual" }, "steps": [st("repeat"), st("endrepeat")] }), json!({ "name": "Hi", "trigger": { "type": "manual" }, "steps": [] })];
+        let list = vec![quick_action("lurk", Default::default()).unwrap(), json!({ "name": "Big", "trigger": { "type": "manual" }, "steps": [st("repeat"), st("endrepeat")] }), json!({ "name": "Hi", "trigger": { "type": "manual" }, "steps": [] })];
         let r = rules(&list, Some(2));
         assert_eq!(r.len(), 1);
         assert!(r[0].custom && r[0].at == 1);

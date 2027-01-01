@@ -77,10 +77,11 @@ impl Gpu {
 
     /// A tick: the sound read (its last stretch, left and right), the next frame asked for (unless the last's
     /// still being drawn), and the newest frame done, if there's one since the last tick
-    pub fn tick(&mut self, scene: &str, w: u32, h: u32, left: &[f32], right: &[f32]) -> Option<Frame> {
+    pub fn tick(&mut self, scene: &str, w: u32, h: u32, left: &[f32], right: &[f32], beat: Option<(f64, f32)>) -> Option<Frame> {
         let dt = self.last.elapsed().as_secs_f32();
         self.last = Instant::now();
-        let audio = self.analyser.analyse(left, right, dt).clone();
+        let mut audio = self.analyser.analyse(left, right, dt).clone();
+        if let Some((n, hit)) = beat { audio.to_beat(n, hit); }
         if !self.busy.swap(true, Ordering::Relaxed) {
             let t = self.start.elapsed().as_secs_f32();
             if self.ask.send(Ask::Frame { scene: scene.into(), w, h, t, audio }).is_err() { self.busy.store(false, Ordering::Relaxed); }

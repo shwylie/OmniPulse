@@ -370,15 +370,23 @@ pub fn trusted(req: &str, port: u16) -> bool {
     host_ok && origin_ok
 }
 
+/// An event's alert shown again, without another line in the feed for it
+fn alert_again(ev: &Value) -> Result<(), String> {
+    let Some(mut a) = ev["alert"].as_object().cloned() else { return Err("that one had no alert".into()) };
+    a.insert("feed".into(), json!(false));
+    crate::widget::alert_push(&a).map(|_| ())
+}
+
 /// What a dock asks: the feed's own (replay an alert, clear it) done here; the rest the chatbot's
 pub fn dock_do(cmd: Value) -> Result<String, String> {
     match cmd["do"].as_str().unwrap_or("") {
         "replay" => {
             let n = cmd["n"].as_u64().unwrap_or(0);
-            let alert = with_activity(|list| list.iter().find(|x| x["n"].as_u64() == Some(n)).map(|x| x["alert"].clone())).filter(|a| a.is_object());
-            let Some(Value::Object(mut a)) = alert else { return Err("that one had no alert".into()) };
-            a.insert("feed".into(), json!(false));
-            crate::widget::alert_push(&a).map(|_| "Replayed.".into())
+            let Some(ev) = with_activity(|list| list.iter().find(|x| x["n"].as_u64() == Some(n)).cloned()) else { return Err("that one's gone from the feed".into()) };
+            alert_again(&ev)?;
+            // (and the Suite's widgets react to it, with nothing counted twice: the chatbot's part)
+            if ev["chatbot"] == true { if let Some(h) = ON_DOCK.lock().ok().and_then(|h| h.clone()) { h(json!({ "do": "rewidget", "event": ev })); } }
+            Ok("Replayed.".into())
         }
         "clearfeed" => {
             with_activity(|list| { list.clear(); activity_save(list); });
@@ -400,6 +408,8 @@ pub fn dock_do(cmd: Value) -> Result<String, String> {
             if cmd["do"] == "rerun" {
                 let n = cmd["n"].as_u64().unwrap_or(0);
                 let Some(ev) = with_activity(|list| list.iter().find(|x| x["n"].as_u64() == Some(n) && x["chatbot"] == true).cloned()) else { return Err("only the chatbot's events can run their actions again".into()) };
+                // (all of it again: its alert too, if it had one)
+                let _ = alert_again(&ev);
                 cmd["event"] = ev;
             }
             match ON_DOCK.lock().ok().and_then(|h| h.clone()) {

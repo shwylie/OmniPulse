@@ -450,7 +450,7 @@ impl Found {
     /// (title, the line under it, its picture, the platform's icon)
     pub fn tile(&self) -> (String, String, String, &'static str) {
         match self {
-            Found::Artist { name, img, sc, sp, followers, .. } => (name.clone(), if *followers > 0 { format!("Artist · {} followers", short_count(*followers)) } else { "Artist".into() }, img.clone(), if sp.is_some() { "spotify" } else if sc.is_some() { "soundcloud" } else { "youtube" }),
+            Found::Artist { name, img, sc, sp, yt, followers } => (name.clone(), if *followers > 0 { format!("Artist · {} followers", short_count(*followers)) } else { "Artist".into() }, img.clone(), if sp.is_some() { "spotify" } else if sc.is_some() { "soundcloud" } else if yt.is_some() { "youtube" } else { "" }),
             Found::Album { plat, title, by, img, .. } => (title.clone(), by.clone(), img.clone(), plat),
             Found::List { plat, title, by, img, .. } => (title.clone(), by.clone(), img.clone(), plat),
         }
@@ -1030,6 +1030,9 @@ async fn artist_tracks_sc_sp(a: &Artist) -> Vec<Track> {
     interleave(vec![sc, sp])
 }
 
+/// Everything an artist's put on SoundCloud (up to 2,000)
+pub async fn sc_uploads(id: u64) -> Vec<Track> { sc_pages(format!("/users/{id}/tracks?access=playable&limit=200&linked_partitioning=true"), 2000).await }
+
 /// New from the artists you follow on SoundCloud
 pub async fn following_tracks(max: usize) -> Vec<Track> {
     if !core::soundcloud::signed_in() {
@@ -1106,6 +1109,11 @@ pub async fn sc_search(q: &str, limit: usize) -> Vec<Track> {
     core::soundcloud::api_get(sc_path(format!("/tracks?q={}&limit={limit}&access=playable&linked_partitioning=true", urlencode(q)))).await.map(|v| items(&v).iter().filter_map(Track::soundcloud).collect()).unwrap_or_default()
 }
 
+/// A SoundCloud search as SoundCloud gives it: each song with its own title, names and description
+pub async fn sc_search_raw(q: &str, limit: usize) -> Vec<(Track, Value)> {
+    core::soundcloud::api_get(sc_path(format!("/tracks?q={}&limit={limit}&access=playable&linked_partitioning=true", urlencode(q)))).await.map(|v| items(&v).into_iter().filter_map(|x| Track::soundcloud(&x).map(|t| (t, x))).collect()).unwrap_or_default()
+}
+
 /// A SoundCloud search with its Go+ uploads in it (for matching songs from other platforms)
 pub async fn sc_search_previews(q: &str, limit: usize) -> Vec<Track> {
     core::soundcloud::api_get(format!("/tracks?q={}&limit={limit}&access=playable,preview&linked_partitioning=true", urlencode(q))).await.map(|v| items(&v).iter().filter_map(Track::soundcloud).collect()).unwrap_or_default()
@@ -1179,7 +1187,7 @@ async fn sp_search_owned(q: String) -> Vec<Track> {
 }
 
 /// A few futures at once, without another dependency
-async fn futures_join_all<F: std::future::Future<Output = Vec<Track>> + Send + 'static>(futs: impl Iterator<Item = F>) -> Vec<Vec<Track>> {
+pub async fn futures_join_all<F: std::future::Future<Output = Vec<Track>> + Send + 'static>(futs: impl Iterator<Item = F>) -> Vec<Vec<Track>> {
     let handles: Vec<_> = futs.map(tokio::spawn).collect();
     let mut out = Vec::new();
     for h in handles {

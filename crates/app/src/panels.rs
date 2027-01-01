@@ -601,8 +601,8 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                     stepper("reqPerUser", "Most per Viewer", "How many of one viewer's can wait at once.", counts(1, 10)),
                     button("reqLimitsReset", "", "Reset to Defaults", "On, 10 waiting, 2 per viewer."),
                     button("reqClear", "Waiting Now", "Clear Requests", "Takes the requested songs out of the queue."),
-                    note("Chat"),
-                    button("repliesOpen", "Chat Replies", "Configure", "What's posted back in chat, in your own words."),
+                    note("Chat Replies"),
+                    button("repliesOpen", "What the Bot Says Back", "Change the Words", "When a song is added, turned down or taken back."),
                 ]);
             };
             // the OmniPulse Chatbot on: it takes the requests itself, set up here as fully as another bot would be
@@ -708,6 +708,7 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
             let theme = s("alertTheme", "widget");
             let mut look: Vec<Value> = vec![
                 tog("alertsOn", "Alerts", "Follows, subs, bits, raids and more, on stream."),
+                button("alSlImport", "Already Have Alerts on Streamlabs?", "Import Them", "Brings over each alert's picture, sound, message, duration and colours. All you need is your Alert Box link."),
                 range("alertSecs", "Alert Duration", &crate::alerts::duration_note(prefs, vals.get("alertSecs").and_then(|v| v.as_f64()).unwrap_or(5.0)), 2.0, 30.0, 1.0, " s", false),
                 tog("alertInWidget", "Show Them in the Stream Widget", "They take Now Playing's place for a moment. When this is off, they have a Browser source of their own, below, so you can put them anywhere."),
             ];
@@ -716,8 +717,6 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
                 // (the alerts themselves, as tiles, here and not a page away)
                 note("Click an alert to change its words, duration, picture and sound, or to add a variant: a second look for the same event. Test shows it on stream. When several are waiting, the one further left shows first: move one with its arrows."),
                 json!({ "key": "alTiles", "label": "", "note": "", "type": "alerttiles" }),
-                button("alNew", "Your Own Alert", "New Alert", "One of your own, set off by a web request with its trigger."),
-                button("alSlImport", "Import from Streamlabs", "Import", "Copies your Streamlabs Alert Box into these alerts: each one's picture, sound, message, how long it shows and its colours."),
                 note("How They Look"),
                 alertpick("alertTheme", "Design", "Click one to see it in the preview above. The last five are made for GIFs: each alert shows its own GIF or picture, or one you give for them all."),
             ]);
@@ -831,8 +830,11 @@ fn fields_of(name: &str, vals: &Map<String, Value>, prefs: &Value, lan: &str) ->
         // Lyrics: where they come from, in order (as the web app's)
         "lyrics" => lyrics_fields(vals),
         "replies" => {
-            let mut f = vec![note("What your bot posts back for each one. Leave it empty to use the default shown under it.\nYou can use: {title} {artist} {user} {position} {platform} {query} {count} {by}")];
-            for (k, label) in crate::requests::MSG_KEYS { f.push(text(&format!("msg:{k}"), label, crate::requests::default_msg(k))); }
+            let mut f = vec![note("What your bot says back for each one. Leave a box empty to use the words shown in grey. The words in curly brackets are filled in for you, like {user} with the viewer's name.")];
+            for (k, label) in crate::requests::MSG_KEYS {
+                if let Some(h) = crate::requests::MSG_HEADS.iter().find(|h| h.0 == k) { f.push(note(h.1)); }
+                f.push(text(&format!("msg:{k}"), label, crate::requests::default_msg(k)));
+            }
             f.push(button("repliesReset", "", "Reset to Defaults", "Every reply back to its default (Save keeps it)."));
             f
         }
@@ -1148,7 +1150,7 @@ fn tab_breaks(name: &str) -> &'static [(&'static str, &'static str)] {
         "widget" => &[("Layout", "In Your Streaming Software"), ("Theme", "Theme"), ("What It Shows", "What It Shows")],
         "alerts" => &[("Your Alerts", "^"), ("Design", "How They Look"), ("Motion and Sound", "How They Come In"), ("Where They Come From", "Where They Come From")],
         "dockviewers" => &[("Who It Lists", "Who It Lists"), ("Look", "Look")],
-        "requests" => &[("Your Bot", "Your Bot"), ("Which Songs", "Which Songs"), ("Playlist", "Requests Playlist"), ("Limits", "Limits"), ("Connection", "Connection")],
+        "requests" => &[("Your Bot", "Your Bot"), ("Which Songs", "Which Songs"), ("Playlist", "Requests Playlist"), ("Limits", "Limits"), ("Chat Replies", "Chat Replies"), ("Connection", "Connection")],
         // (one alert's own page: the alert itself above the tabs)
         n if n.starts_with("alert:") => &[("When It Shows", "When It Shows"), ("Words", "Words"), ("Duration", "Duration"), ("Picture", "Picture"), ("Sound", "Sound"), ("Collage", "Collage"), ("Variants", "Variants")],
         _ => &[],

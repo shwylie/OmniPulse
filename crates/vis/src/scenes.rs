@@ -288,6 +288,64 @@ void mainImage(out vec4 o, in vec2 fc) {
 }
 "#;
 
+// ---------- Galaxy: a spiral one turning behind the Desk Pet, brighter on each beat ----------
+
+const GALAXY_IMAGE: &str = r#"
+// (noise of its own, hashed with whole numbers: the shared one's hash comes out a hair different on either side of a
+// square's edge on some GPUs, and it showed here as seams)
+float gh(vec2 p) {
+    ivec2 i = ivec2(p);
+    uint h = uint(i.x) * 374761393u + uint(i.y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u; h = h ^ (h >> 16);
+    return float(h & 0xffffffu) / 16777216.0;
+}
+float gnoise(vec2 p) {
+    vec2 i = floor(p); vec2 f = fract(p); vec2 w = f * f * (3.0 - 2.0 * f);
+    return mix(mix(gh(i), gh(i + vec2(1.0, 0.0)), w.x), mix(gh(i + vec2(0.0, 1.0)), gh(i + vec2(1.0, 1.0)), w.x), w.y);
+}
+float gfbm(vec2 p) { float a = 0.5; float s = 0.0; for (int i = 0; i < 5; i++) { s += a * gnoise(p); p = p * 2.03 + vec2(1.7, 9.2); a *= 0.5; } return s; }
+// (a field of stars: one in some of a grid's squares, each its own size, colour and twinkle)
+vec3 stars(vec2 p, float scale, float some, float t) {
+    vec2 q = p * scale; vec2 id = floor(q); vec2 f = fract(q) - 0.5;
+    float h = hash21(id);
+    if (h < some) return vec3(0.0);
+    vec2 off = (vec2(hash21(id + 3.1), hash21(id + 8.7)) - 0.5) * 0.6;
+    float d = length(f - off); float b = hash21(id + 5.3);
+    vec3 c = b < 0.6 ? vec3(0.75, 0.85, 1.0) : b < 0.85 ? vec3(1.0, 0.9, 0.7) : vec3(1.0, 0.7, 0.75);
+    float tw = 0.7 + 0.3 * sin(t * (0.8 + 2.5 * b) + h * 60.0);
+    return c * tw * (0.25 + b * b) * (exp(-d * d * 260.0) * 1.8 + exp(-d * d * 40.0) * 0.12);
+}
+void mainImage(out vec4 o, in vec2 fc) {
+    // (its middle over the pet's head)
+    vec2 p = (fc - vec2(0.5, 0.67) * iResolution.xy) / iResolution.y;
+    float t = iTime;
+    // (the dark behind, with thin clouds of gas drifting)
+    vec2 w = vec2(gfbm(p * 1.6 + t * 0.008), gfbm(p * 1.6 + 7.3 - t * 0.006));
+    float gas = gfbm(p * 2.2 + w * 1.7);
+    vec3 c = vec3(0.004, 0.005, 0.014) + mix(vec3(0.10, 0.03, 0.20), vec3(0.03, 0.12, 0.22), w.x) * gas * gas * (0.9 + 0.5 * LEVEL);
+    c += stars(p + 3.7, 11.0, 0.72, t) + stars(p + 9.2, 23.0, 0.7, t) * 0.7 + stars(p + 1.4, 47.0, 0.72, t) * 0.4;
+    // (the galaxy: a disc seen at a slant, two arms winding out, turning slowly as one)
+    vec2 g = rot(-0.32) * p; g.y *= 2.5;
+    float r = length(g);
+    float turn = t * 0.07;
+    float a = atan(g.y, g.x) - turn;
+    float arm = pow(0.5 + 0.5 * cos(2.0 * (a - 2.6 * log(r + 0.05))), 2.4);
+    vec2 d = rot(turn) * g;
+    float dust = gfbm(d * 6.0 + 4.0); float fine = gfbm(d * 15.0);
+    float disc = exp(-r * 2.7) * smoothstep(1.15, 0.45, r);
+    float beat = KICK * KICK;
+    vec3 tint = mix(vec3(1.0, 0.66, 0.42), mix(vec3(0.38, 0.5, 1.0), vec3(0.85, 0.36, 0.95), smoothstep(0.35, 0.65, dust)), smoothstep(0.04, 0.42, r));
+    c += tint * disc * (0.16 + 2.1 * arm) * (0.25 + 1.3 * fine) * (1.0 + 0.35 * LEVEL + 0.5 * beat);
+    // (dark lanes along the arms' insides, rosy knots where stars are born, and the stars in it)
+    c *= 1.0 - 0.55 * smoothstep(0.5, 0.72, dust) * smoothstep(0.7, 0.2, r) * smoothstep(0.03, 0.14, r) * (1.0 - 0.6 * arm);
+    c += vec3(1.0, 0.32, 0.5) * smoothstep(0.58, 0.8, fine) * arm * disc * 1.6;
+    c += stars(d + 5.0, 40.0, 0.45, t) * disc * (0.6 + 2.0 * arm) * 1.6;
+    // (its heart, swelling on the beat)
+    c += vec3(1.0, 0.84, 0.62) * (exp(-r * r * (120.0 - 40.0 * beat)) * 1.5 + exp(-r * 8.5) * 0.7) * (1.0 + 0.55 * beat);
+    o = vec4(tonemap(c * 1.35) + (hash21(fc + fract(t)) - 0.5) * 0.008, 1.0);
+}
+"#;
+
 fn pass(kind: Kind, size: Size, inputs: [Input; 4], src: &'static str) -> Pass { Pass { kind, size, inputs, src } }
 
 /// Every scene: its id (kept in the settings), its name, its passes
@@ -316,6 +374,10 @@ fn make() -> Vec<Scene> {
             pass(Kind::Buffer, Size::Scaled(0.25), [p(0), NONE, NONE, NONE], with(&[COMMON, INK_FLOW])),
             pass(Kind::Buffer, Size::Scaled(0.6), [p(0), p(1), NONE, NONE], with(&[COMMON, INK_DYE])),
             pass(Kind::Image, Size::Scaled(1.0), [NONE, p(1), NONE, NONE], with(&[COMMON, INK_IMAGE])),
+        ] },
+        // (the Desk Pet's drawn over it, by the app and by the stream's page)
+        Scene { id: "galaxy", name: "Desk Pet and Galaxy", passes: vec![
+            pass(Kind::Image, Size::Scaled(1.0), [NONE, NONE, NONE, NONE], with(&[COMMON, GALAXY_IMAGE])),
         ] },
     ]
 }

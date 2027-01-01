@@ -384,12 +384,26 @@ async function twitchWatch(p, my) {
   conn.twitch.timers.push(setInterval(() => liveRead(p), 60000), setInterval(modesRead, 30000));
 }
 
+let globalBadges = {};
+// (a Shared Chat partner's own, by their channel's id)
+const roomBadges = {};
+const badgeSet = (r) => { const into = {}; ((r && r.data) || []).forEach((s) => (s.versions || []).forEach((v) => { into[s.set_id + "/" + v.id] = { url: v.image_url_2x || v.image_url_1x || "", title: v.title || s.set_id }; })); return into; };
 async function badgesRead(id) {
-  const into = {};
-  const take = (r) => ((r && r.data) || []).forEach((s) => (s.versions || []).forEach((v) => { into[s.set_id + "/" + v.id] = { url: v.image_url_2x || v.image_url_1x || "", title: v.title || s.set_id }; }));
-  try { take(await helix("GET", "chat/badges/global")); } catch (e) {}
-  try { take(await helix("GET", "chat/badges?broadcaster_id=" + encodeURIComponent(id))); } catch (e) {}
-  badges = into;
+  let own = {};
+  try { globalBadges = badgeSet(await helix("GET", "chat/badges/global")); } catch (e) {}
+  try { own = badgeSet(await helix("GET", "chat/badges?broadcaster_id=" + encodeURIComponent(id))); } catch (e) {}
+  badges = Object.assign({}, globalBadges, own);
+}
+// A message's badges and their pictures: from a partner's chat, the ones they have there, as that channel draws them
+function badgesFor(tags) {
+  const room = String(tags["source-room-id"] || ""), from = room && room !== String(tags["room-id"] || room) ? room : "";
+  const list = String(from && tags["source-badges"] !== undefined ? tags["source-badges"] : tags.badges || "").split(",").filter(Boolean);
+  if (from && !(roomBadges[from] && (roomBadges[from].set || Date.now() - roomBadges[from].at < 60000))) {
+    const r = roomBadges[from] = { at: Date.now(), set: null };
+    helix("GET", "chat/badges?broadcaster_id=" + encodeURIComponent(from)).then((x) => { r.set = badgeSet(x); }).catch(() => {});
+  }
+  const set = from ? Object.assign({}, globalBadges, roomBadges[from].set || {}) : badges;
+  return { list, pics: list.map((b) => set[b] || (/^subscriber\//.test(b) ? globalBadges["subscriber/0"] : null)).filter((b) => b && b.url) };
 }
 
 async function liveRead(p) {
@@ -501,10 +515,10 @@ function onTwitch(m) {
   let text = String(m.text || "");
   const me = /^\u0001ACTION (.*)\u0001?$/.exec(text);
   if (me) text = me[1].replace(/\u0001$/, "");
-  const b = String(m.tags.badges || "").split(",").filter(Boolean);
+  const b = badgesFor(m.tags);
   OmniPulse.app.modChat({
     platform: "twitch", id: m.tags.id || "", user: m.tags["display-name"] || login, login, userId: m.tags["user-id"] || "", color: m.tags.color || "",
-    badges: b.map((x) => x.split("/")[0]), badgeImgs: b.map((x) => badges[x]).filter((x) => x && x.url), text, emotes: m.tags.emotes || "",
+    badges: b.list.map((x) => x.split("/")[0]), badgeImgs: b.pics, text, emotes: m.tags.emotes || "",
     first: m.tags["first-msg"] === "1", me: !!me, self: login === String(S().login || "").toLowerCase(),
   }).catch(() => {});
 }

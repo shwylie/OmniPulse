@@ -90,9 +90,91 @@ pub fn json() -> Value {
     json!({ "n": N.load(std::sync::atomic::Ordering::Relaxed), "list": list.iter().map(|(c, u, f)| json!({ "c": c, "u": u, "f": f })).collect::<Vec<_>>(), "own": *OWN.lock().unwrap() })
 }
 
+/// A piece of a chat message: words as they are, or a picture (its address, its name, and whether it's a GIF)
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece { Text(String), Pic { url: String, name: String, big: bool } }
+
+/// A chat message (as docks::chat_push takes it) in pieces, as the pages draw it: the platform's own emotes where
+/// it says they are, then BTTV's, FFZ's and 7TV's by their words
+pub fn pieces(m: &Value) -> Vec<Piece> {
+    let text = m["text"].as_str().unwrap_or("");
+    let mut out = Vec::new();
+    let mut words = |t: &str, out: &mut Vec<Piece>| {
+        let list = LIST.lock().unwrap();
+        let mut run = String::new();
+        for w in t.split_inclusive(char::is_whitespace) {
+            let word = w.trim_end();
+            // (the later of two with the same name wins, as in json())
+            match list.iter().rev().find(|e| !word.is_empty() && e.0 == word) {
+                Some(e) => {
+                    if !run.is_empty() { out.push(Piece::Text(std::mem::take(&mut run))); }
+                    out.push(Piece::Pic { url: e.1.clone(), name: word.to_string(), big: false });
+                    run.push_str(&w[word.len()..]);
+                }
+                None => run.push_str(w),
+            }
+        }
+        if !run.is_empty() { out.push(Piece::Text(run)); }
+    };
+    if m["platform"] == "kick" {
+        // ("[emote:123:NAME]" in the words themselves)
+        let mut rest = text;
+        while let Some(i) = rest.find("[emote:") {
+            let after = &rest[i + 7..];
+            let found = after.find(']').and_then(|e| after[..e].split_once(':').map(|(id, name)| (id, name, e))).filter(|(id, _, _)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+            let Some((id, name, e)) = found else { words(&rest[..i + 7], &mut out); rest = after; continue };
+            words(&rest[..i], &mut out);
+            out.push(Piece::Pic { url: format!("https://files.kick.com/emotes/{id}/fullsize"), name: name.to_string(), big: false });
+            rest = &after[e + 1..];
+        }
+        words(rest, &mut out);
+        return out;
+    }
+    // (Twitch: "id:start-end,start-end/id:..." and its GIFs "start-end|id|address,...", counted in characters)
+    let chars: Vec<char> = text.chars().collect();
+    let span = |p: &str| p.split_once('-').and_then(|(a, b)| Some((a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?))).filter(|(a, b)| b >= a && *b < chars.len());
+    let mut spots: Vec<(usize, usize, String, bool)> = Vec::new();
+    for part in m["emotes"].as_str().unwrap_or("").split('/') {
+        let Some((id, places)) = part.split_once(':') else { continue };
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') { continue }
+        spots.extend(places.split(',').filter_map(span).map(|(a, b)| (a, b, format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0"), false)));
+    }
+    for g in m["gifs"].as_str().unwrap_or("").split(',') {
+        let mut p = g.splitn(3, '|');
+        if let (Some(at), Some(_), Some(url)) = (p.next().and_then(span), p.next(), p.next()) { if url.starts_with("https://") { spots.push((at.0, at.1, url.to_string(), true)); } }
+    }
+    spots.sort_by_key(|s| s.0);
+    let of = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    let mut at = 0;
+    for (a, b, url, big) in spots {
+        if a < at { continue }
+        words(&of(at, a), &mut out);
+        out.push(Piece::Pic { url, name: of(a, b + 1), big });
+        at = b + 1;
+    }
+    words(&of(at, chars.len()), &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_message_comes_apart_into_words_and_emotes() {
+        let t = |s: &str| Piece::Text(s.into());
+        let p = |u: &str, n: &str| Piece::Pic { url: u.into(), name: n.into(), big: false };
+        let tw = |id: &str| format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/default/dark/2.0");
+        // (places are counted in characters, not bytes: the é and the snowman are one each)
+        assert_eq!(pieces(&json!({ "platform": "twitch", "text": "é☃ Kappa hi Kappa", "emotes": "25:3-7,12-16" })), [t("é☃ "), p(&tw("25"), "Kappa"), t(" hi "), p(&tw("25"), "Kappa")]);
+        // (places past the end, or no sense at all, are left alone)
+        assert_eq!(pieces(&json!({ "platform": "twitch", "text": "hey", "emotes": "25:2-9/x:/:0-1/a b:0-1" })), [t("hey")]);
+        assert_eq!(pieces(&json!({ "platform": "kick", "text": "[emote:37226:KEKW] no [emote:x:y] [emote:" })), [p("https://files.kick.com/emotes/37226/fullsize", "KEKW"), t(" no [emote:"), t("x:y] [emote:")]);
+        assert_eq!(pieces(&json!({ "platform": "youtube", "text": "hello there" })), [t("hello there")]);
+        assert!(matches!(&pieces(&json!({ "platform": "twitch", "text": "cat.gif", "gifs": "0-6|9|https://x.test/a.gif" }))[0], Piece::Pic { big: true, .. }));
+        LIST.lock().unwrap().extend([("catTEST".to_string(), "u1".to_string(), "bttv"), ("catTEST".to_string(), "u2".to_string(), "7tv")]);
+        assert_eq!(pieces(&json!({ "platform": "twitch", "text": "so catTEST yes catTESTs" })), [t("so "), p("u2", "catTEST"), t(" yes catTESTs")]);
+    }
+
     #[test]
     fn each_services_list_reads() {
         let mut out = Vec::new();

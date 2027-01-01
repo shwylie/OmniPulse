@@ -6,6 +6,10 @@ Chatbot Action (runs one of the chatbot's actions, picked from OmniPulse's own l
 Good transition / Bad transition (Seamless Mix feedback: the last transition rated; Bad means there's a better
 way to mix that pair, not that it was a bad transition as such; logged with how it was
 mixed in `%APPDATA%\OmniPulse\state\mix-feedback.jsonl`; nothing is logged without a press).
+Smart Scene (WIP: checks your stream's category, then switches to the scene you've made for that game; pick which one
+in its settings), Add This Game (press it while you're in a game: OmniPulse opens with that game picked, to set your stream's category
+whenever it opens).
+Open the Overlay (Single Monitor: OmniPulse over your game, or away again).
 Games keys (they need the Suite on): Chat Games Break (starts a break, or stops the one running; lit while one's on),
 Next Chat Game (plays a round now), End the Chat Game, Spin the Wheel, Name That Tune, and for Bumper Rally:
 Start a Race (lit while a race is on), Open the Boost Window, Stop the Race and Pop Out the Race (its own window,

@@ -47,6 +47,15 @@ impl Audio {
         self.spectrum[k] * (1.0 - t) + self.spectrum[(k + 1).min(BANDS - 1)] * t
     }
 
+    /// Its hits from the song's own beat, where that's known, rather than from what its low end sounds like: `beat` counted
+    /// from a bar's first, `hit` how hard it's landing (0 to 1)
+    pub fn to_beat(&mut self, beat: f64, hit: f32) {
+        self.kick = (self.kick * 0.25).max(hit);
+        // (each beat its own number, never going down into nothing: a song's first is well over its start)
+        self.beat = (beat.floor() + 1024.0).max(0.0) as u32;
+        for (k, v) in self.spectrum.iter_mut().enumerate() { *v = (*v * (0.95 + hit * (0.22 - 0.16 * k as f32 / BANDS as f32))).min(1.0); }
+    }
+
     pub fn wave_at(&self, i: usize) -> (f32, f32) { (self.left[i.min(WAVE - 1)], self.right[i.min(WAVE - 1)]) }
 }
 

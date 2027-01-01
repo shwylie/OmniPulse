@@ -151,7 +151,10 @@ pub const TRIGGERS: &[Kind] = &[
     Kind { id: "event", label: "A Channel Event", note: "Gives the steps %user%, %amount% (bits, months, viewers, subs gifted or the donation) and %message%. Donations also give %currency%. A ban or time-out gives %reason%, %by% (the moderator), %permanent% (yes or no) and %amount% (the time-out's seconds). Shared Chat gives %host% and %channels% (everyone in it). Any step can use %sharedchat% (yes while a Shared Chat is on).", fields: &[
         pick("event", "Event", EVENTS, "follow", ""),
         f("min", "At Least", "number", "0", "The smallest amount that counts, in bits, raiders or subs gifted. Use 0 for any amount."),
-        f("reward", "Reward", "reward", "", "For a Channel Points reward: pick one of yours, or make a new one. Leave it empty for any reward."),
+        f("reward", "Reward", "reward", "", "Pick one of yours, or make a new one. Leave it empty for any reward."),
+        f("alt", "Let Other Platforms Redeem It", "toggle", "false", "For platforms without your reward, like YouTube and TikTok. Viewers type a command there and pay with the chatbot's points, which they earn by chatting."),
+        f("altcommand", "Their Command", "text", "", "What they type. If your reward asks for a message, they type it after the command."),
+        f("altcost", "Their Price", "number", "500", "In the chatbot's points. OmniPulse can't write in YouTube or TikTok chat, so when someone there is short of points, you're told in your Chat Dock. 0 is free."),
         f("rewardid", "Reward ID", "text", "", "Filled in by an import from Streamer.bot. It matches that reward even if you rename it. Several, separated by commas, match any of them, like a Twitch one and a Kick one. Leave it empty to go by the name."),
         pick("from", "On", FROM, "any", "Kick has follows, subs, gifted subs, hosts and going live or offline."),
         f("users", "Only For", "text", "", "Viewers' names, separated by commas. Use this with First Words for an entrance greeting. Leave it empty for anyone."),
@@ -388,6 +391,9 @@ pub const STEPS: &[Kind] = &[
         f("webhook", "Webhook", "text", "https://discord.com/api/webhooks/", ""),
         f("text", "Message", "text", "%user% is live!", ""),
         f("name", "As", "text", "", "The name it posts as. Leave it empty to use the webhook's own name."),
+        f("card", "With a Stream Card", "toggle", "false", "A banner with your stream's title, category and the game's cover, in your widgets' colours and font, with links to watch."),
+        f("ping", "Ping", "text", "", "Leave it empty for no one. Or type everyone, here, or a role's ID (right-click the role in Discord and choose Copy Role ID)."),
+        f("after", "Say When It's Over", "toggle", "false", "With a Stream Card. The post changes to say the stream has ended."),
     ] },
     Kind { id: "obsmedia", label: "OBS: Media", note: "A media source (a video or a sound).", fields: &[
         f("source", "Source", "source", "", ""),
@@ -407,7 +413,7 @@ pub const STEPS: &[Kind] = &[
         f("data", "With", "text", "{}", "The request's data, as JSON."),
     ] },
     Kind { id: "obsscene", label: "OBS: Switch Scene", note: "", fields: &[f("scene", "Scene", "scene", "", "Pick it, or type its name as OBS shows it.")] },
-    Kind { id: "obslayout", label: "OBS: Apply a Layout (WIP)", note: "Puts the sources in an OBS scene back where a layout has them. Make layouts in the Scene Creator.", fields: &[f("layout", "Layout", "layout", "", "Pick it, or type its name.")] },
+    Kind { id: "smartscene", label: "Switch to a Smart Scene (WIP)", note: "Checks your stream's category, then switches to that game's scene. Set them up in Smart Scenes, in the Suite.", fields: &[f("name", "Smart Scene", "smart", "", "Pick it, or type its name.")] },
     Kind { id: "obssource", label: "OBS: Show or Hide", note: "A source in a scene.", fields: &[
         f("source", "Source", "source", "", "Pick it, or type its name as OBS shows it."),
         f("scene", "In Scene", "scene", "", "Leave it empty to use the current scene."),
@@ -731,7 +737,7 @@ pub fn step_menu() -> Vec<MenuItem> {
         ("Logic", &["ifblock", "else", "endif", "if", "repeat", "endrepeat", "eachline", "endeachline", "randomblock", "endrandom", "wait", "stop", "run", "groupstate", "queue", "queuestate", "note"]),
         ("Variables", &["setvar", "addvar", "math", "randomnum", "text", "userinfo"]),
         ("Twitch and Kick", &["title", "game", "marker", "clip", "randomclip", "poll", "pollend", "predict", "predictend", "reward", "ad", "raid"]),
-        ("OBS", &["obsscene", "obslayout", "obssource", "obstext", "obsmute", "obsfilter", "obsmedia", "obsbrowser", "obsreplay", "obsshot", "obsrecord", "obsstream", "obsraw", "aitum", "aitumsource"]),
+        ("OBS", &["obsscene", "smartscene", "obssource", "obstext", "obsmute", "obsfilter", "obsmedia", "obsbrowser", "obsreplay", "obsshot", "obsrecord", "obsstream", "obsraw", "aitum", "aitumsource"]),
         ("VTube Studio", &["vtshotkey", "vtsexpression", "vtsmodel", "vtsraw"]),
         ("Elgato Wave Link", &["wlmonitor", "wlchannel", "wlmix", "wlinput", "wleffect", "wloutput", "wladdapp", "wlsound", "wlinfo", "wlraw"]),
         ("Meld Studio", &["meldscene", "meldlayer", "meldeffect", "meldmute", "meldstream", "meldrecord", "meldclip", "meldshot", "meldwidget"]),
@@ -795,6 +801,39 @@ pub fn step_block(steps: &[Value], i: usize) -> Vec<Value> {
 
 pub fn kind_of(list: &'static [Kind], id: &str) -> Option<&'static Kind> {
     list.iter().find(|k| k.id == id)
+}
+
+/// Its fields that matter as it's set now: a reward's only for a reward, and its other platforms' command only once
+/// that's on
+pub fn shown(k: &'static Kind, v: &Value) -> Vec<&'static Field> {
+    let on = |x: &Value| x.as_bool() == Some(true) || x.as_str() == Some("true");
+    k.fields.iter().filter(|fl| k.id != "event" || match fl.key {
+        "reward" | "rewardid" | "alt" => v["event"] == "reward",
+        "altcommand" | "altcost" => v["event"] == "reward" && on(&v["alt"]),
+        "min" => v["event"] != "reward",
+        _ => true,
+    }).collect()
+}
+
+/// A reward just opened to other platforms: a command from its name and its own price, for what's not been filled in.
+/// `taken`: commands other actions have
+pub fn alt_fill(t: &mut Value, cost: i64, taken: &[String]) {
+    if t["alt"].as_bool() != Some(true) { return; }
+    let name: String = t["reward"].as_str().unwrap_or("").to_lowercase().chars().filter(|c| c.is_alphanumeric()).take(24).collect();
+    if t["altcommand"].as_str().unwrap_or("").trim().is_empty() && !name.is_empty() {
+        let plain = format!("!{name}");
+        t["altcommand"] = json!(if taken.contains(&plain) { format!("!redeem{name}") } else { plain });
+    }
+    if cost > 0 && t["altcost"].as_f64().is_none_or(|n| n == 500.0) { t["altcost"] = json!(cost); }
+}
+
+/// Every command the actions answer to, and the ones built in
+pub fn commands_of(list: &[Value]) -> Vec<String> {
+    let mut out: Vec<String> = ["!sr", "!request", "!song", "!wrongsong", "!skip", "!spin", "!tune", "!credits", "!quote", "!addquote", "!timer"].map(String::from).to_vec();
+    for t in list.iter().map(|a| &a["trigger"]) {
+        for k in ["command", "aliases", "altcommand"] { out.extend(t[k].as_str().unwrap_or("").split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty())); }
+    }
+    out
 }
 
 /// A trigger's or a step's defaults, as JSON (its type and each field's default)
@@ -1007,13 +1046,19 @@ pub const PROCESS_WHEN: &[(&str, &str)] = &[("start", "It Starts"), ("stop", "It
 pub const FILE_CHANGES: &[(&str, &str)] = &[("any", "Added, Changed or Removed"), ("added", "Added"), ("changed", "Changed"), ("removed", "Removed")];
 
 /// An action in a line, for the list: what starts it, and how many steps it takes
+/// (a reward opened to other platforms: " or !hydrate")
+pub fn alt_words(t: &Value) -> String {
+    let c = t["altcommand"].as_str().unwrap_or("").trim();
+    if t["event"] == "reward" && t["alt"].as_bool() == Some(true) && !c.is_empty() { format!(" or {c}") } else { String::new() }
+}
+
 pub fn summary(a: &Value) -> String {
     let t = &a["trigger"];
     let s = |k: &str| t[k].as_str().unwrap_or("").to_string();
     let when = match t["type"].as_str().unwrap_or("") {
         "command" => format!("When someone types {}", s("command")),
         "message" => format!("When a message {} \u{201c}{}\u{201d}", label(MATCH, &s("match")).to_lowercase(), s("text")),
-        "event" => format!("On {}", label(EVENTS, &s("event")).to_lowercase()),
+        "event" => format!("On {}{}", label(EVENTS, &s("event")).to_lowercase(), alt_words(t)),
         "timer" => format!("Every {} minutes", t["minutes"].as_f64().unwrap_or(15.0)),
         "song" => if s("when") == "request" { "When a song is requested".into() } else { "When a song starts".into() },
         "obs" => format!("When OBS: {}", label(OBS_WHEN, &s("when")).to_lowercase()),
@@ -1033,6 +1078,29 @@ pub fn summary(a: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reward_opens_to_other_platforms() {
+        let k = kind_of(TRIGGERS, "event").unwrap();
+        let keys = |t: &Value| shown(k, t).iter().map(|f| f.key).collect::<Vec<_>>();
+        let mut t = defaults(TRIGGERS, "event");
+        assert!(!keys(&t).iter().any(|x| x.starts_with("alt") || x.starts_with("reward")));
+        t["event"] = json!("reward");
+        assert!(keys(&t).contains(&"alt") && !keys(&t).contains(&"altcommand"));
+        t["alt"] = json!(true);
+        assert!(keys(&t).contains(&"altcommand") && keys(&t).contains(&"altcost"));
+        // (its command and price from the reward; one that's taken gets another; what's typed is left alone)
+        t["reward"] = json!("Hydrate Now!");
+        let mut u = t.clone();
+        alt_fill(&mut t, 300, &[]);
+        assert_eq!((t["altcommand"].as_str(), t["altcost"].as_i64()), (Some("!hydratenow"), Some(300)));
+        alt_fill(&mut u, 300, &commands_of(&[json!({ "trigger": t })]));
+        assert_eq!(u["altcommand"], json!("!redeemhydratenow"));
+        t["altcommand"] = json!("!drink"); t["altcost"] = json!(50);
+        alt_fill(&mut t, 300, &[]);
+        assert_eq!((t["altcommand"].as_str(), t["altcost"].as_i64()), (Some("!drink"), Some(50)));
+        assert!(summary(&json!({ "trigger": t })).contains("or !drink"));
+    }
 
     #[test]
     fn menus_leave_out_what_you_dont_use() {

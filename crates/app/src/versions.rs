@@ -290,6 +290,9 @@ pub struct Version {
 
 const NONE_TTL_SECS: u64 = 86_400;
 
+/// Whether a song was looked for and there's nothing to play it from: not that YouTube Music couldn't be asked
+pub fn surely_none(key: &str) -> bool { with_saved(|m| m.get(key).is_some_and(|s| s["none"].as_bool() == Some(true) && s["near"].is_null())) }
+
 /// Songs whose version is being looked for, each with its turn
 static FINDING: std::sync::LazyLock<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
 

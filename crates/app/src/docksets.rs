@@ -71,7 +71,7 @@ fn defaults(page: &str) -> Map<String, Value> {
     // (the Multichat Overlay's look over every theme)
     if page == "multichat" {
         let more = json!({ "accent": "platform", "accentc": "#a970ff", "ncol": "user", "nsize": "normal", "upper": false, "bpos": "before", "bsize": "normal",
-            "font": "theme", "corner": "theme", "width": "full", "space": "normal", "outline": false, "time": false, "tspeed": "normal" });
+            "font": "theme", "corner": "theme", "width": "full", "space": "normal", "outline": false, "time": false, "tspeed": "normal", "sharedtag": "icon" });
         if let Some(o) = more.as_object() { for (k, x) in o { m.insert(k.clone(), x.clone()); } }
     }
     m
@@ -570,6 +570,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
                 sel("bsize", "Badge Size", "", &[(json!("small"), "Small"), (json!("normal"), "Normal"), (json!("large"), "Large")]),
                 tog("time", "Times", "The time each message was sent, before the name."),
                 tog("marks", "Platform Marks", "A small Twitch or Kick mark before each name."),
+                sel("sharedtag", "Shared Chat Mark", "On messages from a channel you're sharing chat with, or a Co-Stream guest's. The small picture is that channel's own, and sits beside the name.", &[(json!("icon"), "Small Picture"), (json!("name"), "Channel's Name"), (json!("none"), "None")]),
                 tog("events", "Follows, Subs and Raids", "Shown in with chat, as cards of their own: follows, subs, gifts, cheers, Kicks, donations and raids."),
                 tog("first", "First-Time Chatters Stand Out", "A NEW tag and a glow on someone's first message in your channel, so you can say hello. Twitch tells OmniPulse who they are."),
                 tog("pronouns", "Pronouns", "Twitch viewers' pronouns after their names, as they've set them at pronouns.alejo.io."),

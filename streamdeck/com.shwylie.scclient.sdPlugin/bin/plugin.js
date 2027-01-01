@@ -4,6 +4,7 @@
 // Toggle keys (play/pause, like, favourite, shuffle, repeat, sets & podcasts) show the app's state.
 // The Play / Pause keys show the cover of what's playing (each key's settings: ui/art.html).
 // A Chatbot Action key runs one of the chatbot's actions (its settings: ui/chatbot.html), its name on it.
+// The Add This Game key opens OmniPulse with the game in front picked, on the Suite's Category Switching page.
 // The Dismiss keys (the Chat Dock's highlighted messages) show how many are waiting.
 // The games' keys: Chat Games (a break, a round, ending one), Spin the Wheel, Name That Tune, and Bumper Rally
 // (start, boost window, stop, its pop-out), and Chat Pinball (start, launch, stop, its pop-out). Chat Games Break,
@@ -134,7 +135,7 @@ function paint(state) {
 
 // A Chatbot Action key's name on it (unless you've given it a title of your own)
 function chatbotTitle(action) {
-  if (nameOf(action) !== "chatbot" || !action.isKey()) return;
+  if (!["chatbot", "smart"].includes(nameOf(action)) || !action.isKey()) return;
   action.setTitle((settings.get(action.id) || {}).action || "").catch(() => {});
 }
 
@@ -157,20 +158,20 @@ streamDeck.settings.onDidReceiveSettings((ev) => {
 
 // a Chatbot Action key's settings page asking for the chatbot's actions: OmniPulse's own list
 streamDeck.ui.onSendToPlugin(async (ev) => {
-  if (!ev.payload || ev.payload.ask !== "actions") return;
+  if (!ev.payload || !["actions", "smart"].includes(ev.payload.ask)) return;
   let answer;
-  try { answer = { actions: (await call(null)).chatbotActions || [] }; } catch (e) { answer = { actions: [], error: e.message }; }
+  try { const st = await call(null); answer = { actions: (ev.payload.ask === "smart" ? st.smartScenes : st.chatbotActions) || [] }; } catch (e) { answer = { actions: [], error: e.message }; }
   if (streamDeck.ui.current) await streamDeck.ui.current.sendToPropertyInspector(answer).catch(() => {});
 });
 
 streamDeck.actions.onKeyDown(async (ev) => {
   const name = nameOf(ev.action);
   try {
-    // (a Chatbot Action key: the action its settings name)
-    if (name === "chatbot") {
+    // (a Chatbot Action key: the action its settings name; a Smart Scene key: that one pressed)
+    if (name === "chatbot" || name === "smart") {
       const which = (settings.get(ev.action.id) || {}).action;
-      if (!which) throw new Error("no action picked in its settings");
-      paint(await call("chatbot:" + which));
+      if (!which) throw new Error("nothing picked in its settings");
+      paint(await call(name + ":" + which));
       await ev.action.showOk();
       return;
     }

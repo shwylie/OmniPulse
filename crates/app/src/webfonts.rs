@@ -45,12 +45,26 @@ async fn fetch(name: &str) -> bool {
     got
 }
 
+/// (only a name Google Fonts could have: letters, digits and spaces)
+fn ok_name(name: &str) -> bool { !name.is_empty() && name.len() <= 60 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') }
+
+/// A Google Font's files, its regular first (fetched if they aren't kept yet; none: no such font)
+pub async fn files(name: &str) -> Vec<Vec<u8>> {
+    let name = name.trim();
+    let Some(d) = dir().filter(|_| ok_name(name)) else { return Vec::new() };
+    let kept = || (0..3).filter_map(|i| std::fs::read(d.join(file_name(name, i))).ok()).collect::<Vec<_>>();
+    let have = kept();
+    if !have.is_empty() { return have; }
+    // (a slow answer: the post goes without it)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), fetch(name)).await;
+    kept()
+}
+
 /// The family to draw a Google Font with: its name once Slint has it, else "" (the app's own) while it's
 /// fetched; `then` runs on the UI thread once it's ready, to draw the preview again
 pub fn family(rt: &tokio::runtime::Handle, name: &str, then: fn()) -> String {
-    // (only a name Google Fonts could have: letters, digits and spaces)
     let name = name.trim();
-    if name.is_empty() || name.len() > 60 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') { return String::new(); }
+    if !ok_name(name) { return String::new(); }
     if READY.with(|r| r.borrow().contains(name)) { return name.into(); }
     if !ASKED.with(|a| a.borrow_mut().insert(name.to_string())) { return String::new(); }
     // (kept from before: handed over at once)

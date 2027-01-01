@@ -158,6 +158,8 @@
   #mod select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font-size: 11px; color: var(--text); }
   #mod form { padding: 0; background: none; border: 0; margin-bottom: 6px; }
   #mod form button { background: var(--danger); color: #fff; }
+  #abAlso { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  #abAlso[hidden] { display: none; }
   #mod .terms { display: flex; flex-wrap: wrap; gap: 4px; max-height: 84px; overflow-y: auto; }
   #mod .term { display: inline-flex; align-items: center; gap: 4px; border: 1px solid #5a2a35; background: #3a2028; border-radius: 999px; padding: 1px 4px 1px 9px; font-size: 11px; }
   #mod .term button { border: 0; background: transparent; color: var(--dim); padding: 0 3px; line-height: 1; }
@@ -431,6 +433,7 @@
   <section id="mShield"><h2>Shield Mode and clearing<span>Twitch only</span></h2><div class="row"><button class="sw red" id="shieldBtn" type="button">Shield Mode</button><button class="sw red" id="clearBtn" type="button" data-tip="Clears chat on Twitch. Kick doesn't let other apps clear its chat yet: type /clear in Kick's own chat">Clear chat</button></div></section>
   <section id="mAb"><h2>Auto-Ban<span id="abSays"></span><button class="sw red" id="abOn" type="button">Off</button></h2>
     <form id="abAdd" autocomplete="off"><input id="abTerm" maxlength="100" placeholder="A word or phrase to ban on sight"><button type="submit">Ban it</button></form>
+    <label id="abAlso" hidden><input type="checkbox" id="abWho" checked> <span></span></label>
     <div class="terms" id="abTerms"></div>
   </section>
 </div>
@@ -924,6 +927,8 @@
     addNotice(has ? b.dataset.name + "'s messages are no longer highlighted." : b.dataset.name + "'s messages are highlighted from now on.");
   }
 
+  // (set where the Auto-Ban panel is)
+  let abAsk = () => {};
   function modButtons(m) {
     const box = document.createElement("span");
     box.className = "mod";
@@ -956,7 +961,7 @@
     } else if (m.id) {
       box.append(iconButton("flag", "Flag this for the streamer: it sends !flag as a reply. They see the message highlighted if they use OmniPulse with Mods Can Flag Messages on", "", "flagb", () => ask("flag")));
     }
-    box.append(iconButton("shield", "Auto-Ban this message's words", "", "ab", () => { modOpen(true); $("abTerm").value = String(m.text || "").replace(/\[emote:\d+:[^\]]*\]/g, "").trim().slice(0, 100); $("abTerm").focus(); $("abTerm").select(); }));
+    box.append(iconButton("shield", "Auto-Ban this message's words" + (READ_ONLY.includes(m.platform) ? "" : ", and ban " + m.user), "", "ab", () => abAsk(m)));
     return box;
   }
 
@@ -1737,11 +1742,31 @@
   }
   if (location.pathname.startsWith("/dock/mod")) { document.body.classList.add("modonly"); document.querySelector("header h1").textContent = "Moderation"; document.title = "OmniPulse Moderation"; }
   $("abOn").onclick = () => change({ do: "autoban", op: mod.autoban.on ? "off" : "on" }, () => (mod.autoban.on = !mod.autoban.on));
+  // (from a message's shield: its words ready to add, shortened first if you like, and whoever sent it banned with
+  // them. Enter does both, and the panel closes again if it wasn't open)
+  let abFrom = null, abShut = false;
+  const abAlso = (m) => {
+    abFrom = m;
+    $("abAlso").hidden = !m;
+    if (m) { $("abWho").checked = true; $("abAlso").querySelector("span").textContent = "Ban " + (m.user || m.login) + " too"; }
+  };
+  abAsk = (m) => {
+    abShut = !$("mod").classList.contains("open");
+    modOpen(true);
+    $("abTerm").value = String(m.text || "").replace(/\[emote:\d+:[^\]]*\]/g, "").trim().slice(0, 100);
+    abAlso(READ_ONLY.includes(m.platform) ? null : m);
+    $("abTerm").focus(); $("abTerm").select();
+  };
+  $("abTerm").oninput = () => { if (!$("abTerm").value.trim()) abAlso(null); };
   $("abAdd").onsubmit = (e) => {
     e.preventDefault();
     const t = $("abTerm").value.trim();
     if (!t) return;
-    change({ do: "autoban", op: "add", term: t }, () => { if (!mod.autoban.terms.some((v) => v.toLowerCase() === t.toLowerCase())) mod.autoban.terms.push(t); mod.autoban.on = true; });
+    const m = abFrom && $("abWho").checked ? abFrom : null;
+    const who = m ? { platform: m.platform, id: m.id, user: m.user, login: m.login, userId: m.userId, channel: m.channel || "" } : undefined;
+    if (abFrom && abShut) modOpen(false);
+    abAlso(null);
+    change({ do: "autoban", op: "add", term: t, who }, () => { if (!mod.autoban.terms.some((v) => v.toLowerCase() === t.toLowerCase())) mod.autoban.terms.push(t); mod.autoban.on = true; });
     $("abTerm").value = "";
   };
   // (a chat mode: on or off, with its seconds or minutes)

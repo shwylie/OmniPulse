@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <!--
-  OmniPulse's Desk Pet (WIP), a cat or a dog, for OBS (a Browser source): /pet, 800 × 600. It taps when you type, moves its paw with your
-  mouse, holds a controller when you do, plays bongos to your music, and talks when you talk. How things are now comes
+  OmniPulse's Desk Pet (WIP), a cat or a dog, for OBS (a Browser source): /pet, 800 × 600. At a desk, it's you: it taps when you type, moves its paw with your
+  mouse, holds a controller when you do, plays bongos to your music, and talks when you talk. In its bed, it's a pet of its own. How things are now comes
   from /pet.json, which never says which key was pressed (only the side, and game keys if you ask for them).
   Drawn here from scratch, inspired by the Bongobs Cat plugin (Weng Y) and Bongo Cat (StrayRogue, DitzyFlama). Set in the app: Settings > Streaming > Suite > Desk Pet.
 -->
@@ -19,7 +19,7 @@
 <svg id="s" viewBox="0 0 800 600" preserveAspectRatio="xMidYMax meet" xmlns="http://www.w3.org/2000/svg"></svg>
 <script>
 (() => {
-  const NS = "http://www.w3.org/2000/svg", LIVE = new URLSearchParams(location.search).has("live");
+  const NS = "http://www.w3.org/2000/svg", LIVE = new URLSearchParams(location.search).has("live"), DANCE = new URLSearchParams(location.search).has("dance");
   const svg = document.getElementById("s");
   const el = (p, tag, at) => { const e = document.createElementNS(NS, tag); set(e, at); p.appendChild(e); return e; };
   const set = (e, at) => { for (const k in at || {}) if (at[k] === null) e.removeAttribute(k); else if (e.getAttribute(k) !== String(at[k])) e.setAttribute(k, at[k]); };
@@ -58,7 +58,55 @@
     shepherd: { base: "#d29c5e", two: "#3b3431", ears: "tall", ear: "#3b3431", mark: "saddle", darkMuzzle: true, tail: "up" },
     poodle: { base: "#eebf99", two: "#dda578", ears: "curls", ear: "#dda578", tail: "pom" },
   };
+  // (the others: a coat each. inner: inside their ears; nose, bill, gills, blush, tuft: what a cat hasn't got; cry: what
+  // they shout at someone they're seeing off, where they don't hiss; eyes: light ones, on dark patches; ends: their tail's)
+  const WILD = {
+    bunny: { base: "#f3e9e2", two: "#ffffff", ears: "long", inner: "#f5b3bd", mark: "muzzle", nose: "#e88997", tail: "puff", cry: "SQUEAK!" },
+    fox: { base: "#ee8b43", two: "#fff6ea", ears: "tall", tips: "#463a3a", mark: "cheeks", socks: "#463a3a", nose: "#2a2226", tail: "brush", ends: ["#fff6ea", "0 158 400"], cry: "YIP!" },
+    bear: { base: "#ad7a52", two: "#ecd2ab", ears: "round", inner: "#ecd2ab", mark: "snout", nose: "#2a2226", cry: "ROAR!" },
+    panda: { base: "#ffffff", two: "#35323e", ears: "round", ear: "#35323e", mark: "patch2", socks: "#35323e", nose: "#2a2226", eyes: true, cry: "ROAR!" },
+    redpanda: { base: "#cf6236", two: "#fff3e2", ears: "round", ear: "#cf6236", inner: "#fff3e2", mark: "redp", socks: "#4a2f2b", nose: "#2a2226", tail: "brush", ends: ["#8f3f22", "0 62 14 34 14 34 14 34 14 400"] },
+    raccoon: { base: "#a3a7b3", two: "#3f3d4a", ears: "round2", inner: "#e6e8ee", mark: "racc", socks: "#3f3d4a", nose: "#2a2226", eyes: true, tail: "brush", ends: ["#3f3d4a", "0 62 14 34 14 34 14 34 14 400"] },
+    hamster: { base: "#f0bd7c", two: "#fffaf0", ears: "tiny", inner: "#f3a7a0", mark: "ham", nose: "#e88997", cry: "SQUEAK!" },
+    frog: { base: "#8ccf6a", two: "#d9f2b8", ears: "none", mark: "belly", frog: true, pads: "#d9f2b8", cry: "RIBBIT!" },
+    duck: { base: "#ffe066", two: "#ffffff", ears: "none", bill: "#ff9f43", tuft: true, pads: null, cry: "QUACK!" },
+    penguin: { base: "#3d4256", two: "#ffffff", ears: "none", mark: "peng", bill: "#ffb347", small: true, pads: null, cry: "HONK!" },
+    capybara: { base: "#b98a5e", two: "#8f6644", ears: "tiny", mark: "capy", nose: "#4a332a", cry: "SQUEAK!" },
+    sheep: { base: "#fbf6ee", two: "#efcdb0", ears: "button", ear: "#efcdb0", mark: "sheep", socks: "#5a4a48", pads: null, wool: true, nose: "#c98a7a", tail: "puff", cry: "BAAA!" },
+    horse: { base: "#b5733f", two: "#ecd0aa", ears: "point", inner: "#e8b48c", mark: "horse", mane: "#4a312a", socks: "#4a3a38", pads: null, nostrils: true, tail: "brush", ends: ["#4a312a", "0 1 400"], cry: "NEIGH!" },
+    dolphin: { base: "#79afd8", two: "#eaf5fc", ears: "none", mark: "dolphin", bill: "#a5cfec", fin: true, pads: null, cry: "EEE-EEE!" },
+    tiger: { base: "#f59a3e", two: "#fff6ea", ears: "round", inner: "#fff6ea", mark: "tiger", nose: "#e88997", tail: "up", ends: ["#33293a", "0 62 15 30 15 30 15 30 400"], cry: "ROAR!" },
+    // (a crab: its eyes up on stalks, claws for paws)
+    crab: { base: "#f0634a", two: "#ffc3a0", ears: "none", mark: "belly", frog: true, stalks: true, claws: true, pads: null, cry: "SNIP!" },
+    axolotl: { base: "#ffc2d4", two: "#ff8fb0", ears: "none", gills: "#f2688f", blush: true, pads: "#ff8fb0", cry: "BLUB!" },
+  };
+  // (a crab's shells. claw: its claws, where they're another colour; shell: what's drawn on it; line: that's colour)
+  const CRABS = {
+    red: {},
+    silver: { base: "#bcc3d0", two: "#eef1f6", shell: "sheen", line: "#dfe4ec" },
+    gold: { base: "#f4bb2a", two: "#ffe89a", shell: "sheen", line: "#ffdc6b", stars: "#fff8d8" },
+    sapphire: { base: "#3a78e0", two: "#a9ccff", shell: "gem", line: "#5f98f2", deep: "#2c5fbd" },
+    emerald: { base: "#27ae6b", two: "#a9f0c8", shell: "gem", line: "#4ccb8a", deep: "#1b8a53" },
+    ruby: { base: "#dc2f5a", two: "#ffb0bf", shell: "gem", line: "#f2577c", deep: "#b01d44" },
+    diamond: { base: "#aee6f4", two: "#ffffff", shell: "gem", line: "#d4f4fb", deep: "#86cfe3", stars: "#ffffff" },
+    jet: { base: "#2f2d39", two: "#55526a", shell: "sheen", line: "#43404f", pale: true },
+    glimmer: { base: "#a77bea", two: "#e9d8ff", shell: "dots", line: "#fff3b0", stars: "#fff3b0" },
+    chrome: { base: "#dde4ee", two: "#ffffff", shell: "chrome", line: "#8d99ad", deep: "#5f6b80", claw: "#c3ccda" },
+    vampire: { base: "#3b2338", two: "#c9244a", shell: "peak", line: "#1d1420", claw: "#c9244a", pale: true, fangs: true, cry: "BLEH!" },
+    heat: { base: "#3a2e33", two: "#ffcf3d", shell: "fire", line: "#ff6a2b", deep: "#ffcf3d", claw: "#ff6a2b", pale: true, cry: "SIZZLE!" },
+    butter: { base: "#ffe27a", two: "#fff6cf", shell: "drip", line: "#fff3bd" },
+    nebula: { base: "#2c2460", two: "#d8559f", shell: "nebula", line: "#6b3fc0", deep: "#d8559f", stars: "#ffffff", claw: "#6b3fc0", pale: true },
+    kaleidoscope: { base: "#ff5f8f", two: "#ffe27a", shell: "kaleido", claw: "#33c5e8" },
+    prismatic: { base: "#ff6b6b", two: "#ffffff", shell: "prism", claw: "#8a6bff", stars: "#ffffff" },
+  };
   function furOf(o) {
+    const f = furIs(o);
+    if (f.dog) f.cry = "WOOF!";
+    return f;
+  }
+  function furIs(o) {
+    if (o.animal === "crab") return Object.assign({ dog: false }, WILD.crab, o.crab === "own" ? { base: o.colours[0], two: o.colours[1], pale: light(o.colours[0]) < 0.3 } : CRABS[o.crab]);
+    if (WILD[o.animal]) return Object.assign({ dog: false }, WILD[o.animal]);
     const dog = o.animal === "dog";
     if ((dog ? o.dog : o.fur) !== "own") return Object.assign({ dog }, dog ? DOGS[o.dog] || DOGS.corgi : CATS[o.fur] || CATS.white);
     const [a, b] = o.colours;
@@ -89,7 +137,9 @@
   const float = [];
   const INK = "#0d0b10", KEY = "#ffffff", W = 9;
   // (the table's edge, at its slant: how far down it is at x)
-  const edge = (x) => 331 + x * 0.181;
+  let BED = false;
+  // (or its bed's: the front of it, dipping in the middle)
+  const edge = (x) => BED ? 434 - 78 * Math.pow(Math.min(1, Math.abs(x - 432) / 320), 3) : 331 + x * 0.181;
   // (its face and its markings are drawn level, then turned to sit on its head)
   const FACE = "translate(397 320) rotate(18) scale(1.2) translate(-374 -252)";
   // (the letters, each a few strokes)
@@ -103,7 +153,9 @@
   for (let i = 1; i < 8; i++) KEYS[i] = [8 - (i - 1) * 32, 89, 27, 28];
   const ZONE = [["a", "q", 1], ["s", "w", 3], ["d", "e", 5], ["space", "r", 7]];
   // (A is always at the pet's left, whichever way the desk's drawn; with the mouse on the other side, all of it's further along)
-  const keyAt = (n) => { const [a, v] = KEYS[n], u = O.flip ? -190 - a : a, dx = SW ? -190 : 0; return [600 + dx + u - v * 0.2, 487 + dx * 0.181 + u * 0.24 + v]; };
+  // (Split in Two: its two halves apart)
+  const uOf = (n) => { const a = KEYS[n][0] + (O.shape === "split" ? (KEYS[n][0] > -80 ? 18 : -8) : 0); return O.flip ? -190 - a : a; };
+  const keyAt = (n) => { const v = KEYS[n][1], u = uOf(n), dx = SW ? -190 : 0; return [600 + dx + u - v * 0.2, 487 + dx * 0.181 + u * 0.24 + v]; };
   // (how the keyboard and what goes with it is made: its keys, their letters, its corners)
   function boardOf(o) {
     const [a, b] = o.colours, RGB = ["#ff4d6d", "#ff9f43", "#ffe14d", "#4dff88", "#4dd2ff", "#8a6bff", "#ff5fd2"];
@@ -123,17 +175,21 @@
   const ONE = ["Bebas Neue", "Bangers", "Press Start 2P", "Pacifico", "Permanent Marker", "Righteous"];
   // (how big something it wears is, from its slider)
   const big3 = (v) => cl((+v || 100) / 100, 0.5, 2.5);
+  const hexOf = (v, d) => /^#[0-9a-f]{6}$/i.test(v || "") ? v : d;
+  const RULER = document.createElement("canvas").getContext("2d");
   function build(o) {
-    O = o; F = furOf(o); T = themeOf(o); P = {};
+    O = o; F = furOf(o); T = themeOf(o); P = { fits: [] }; BED = o.place === "bed";
+    // (in its bed it's a bit smaller, with room beside it)
+    set(svg, { viewBox: BED ? "-130 -97 930 697" : "0 0 800 600" });
     // (the mouse's side: the pet's right, or its left for a left-handed one; and the desk may be drawn the other way around)
     SW = !!o.left !== !!o.flip;
     // (its face: how far down its mouth is, and how far apart its eyes are. Left to it, room's made for glasses)
-    const spec = o.glasses && o.glasses !== "none", roomy = o.face === "roomy";
+    const spec = o.glasses && o.glasses !== "none" && !F.frog, roomy = o.face === "roomy";
     gap = roomy ? (F.dog ? 14 : 26) : o.face === "auto" && spec ? (F.dog ? 14 : 24) : 0;
     if (o.face === "auto" && spec) gap += Math.max(0, Math.min(16, (big3(o.specSize) - 1) * 26));
     // (and for what's in its mouth, clear of its eyes: more for what lies across it)
     if (o.face === "auto" && o.bite && !["none", "gum"].includes(o.bite)) gap = Math.max(gap, (["fish", "bone", "rose"].includes(o.bite) ? 30 : 12) - (F.dog ? 16 : 0) + Math.max(0, Math.min(12, (big3(o.biteSize) - 1) * 18)));
-    const eyeAt = (roomy ? [298, 450] : o.face === "close" ? [326, 422] : [308, 440]), eyeY = roomy ? 246 : 252;
+    const eyeAt = (F.frog ? [301, 430] : roomy ? [298, 450] : o.face === "close" ? [326, 422] : [308, 440]), eyeY = F.stalks ? 112 : F.frog ? 150 : roomy ? 246 : 252;
     float.length = 0;
     svg.textContent = "";
     const [c1, c2] = o.colours, L = INK, own = o.table === "theme" && !T.bare;
@@ -142,27 +198,40 @@
     el(g2, "stop", { offset: 0, "stop-color": c1 }); el(g2, "stop", { offset: 1, "stop-color": c2 });
     const body = el(defs, "clipPath", { id: "body" }), above = el(defs, "clipPath", { id: "above" });
     const fx = own && T.glow ? "drop-shadow(0 0 7px " + T.glow + ")" : own && T.sticker ? "drop-shadow(3px 0 0 #fff) drop-shadow(-3px 0 0 #fff) drop-shadow(0 -3px 0 #fff)" : "";
-    const all = P.all = el(svg, "g", { transform: o.flip ? "translate(800 0) scale(-1 1)" : null });
+    const all = P.all = el(svg, "g", { transform: o.flip ? `translate(${BED ? 670 : 800} 0) scale(-1 1)` : null });
     if (fx) all.style.filter = fx;
     const st = { stroke: L, "stroke-width": W, "stroke-linejoin": "round", "stroke-linecap": "round" };
-    const side = `L 3000 ${edge(3000)} `, wide = `M -3000 ${edge(-3000)} ${side}`;
+    const side = `L 3000 ${edge(3000)} `, rim = [...Array(41)].map((_, i) => `L ${112 + i * 16} ${edge(112 + i * 16).toFixed(1)} `).join(""), wide = `M -3000 ${edge(-3000)} ${BED ? rim : ""}${side}`;
 
     // the desk, right across the bottom: white, wood, your two colours, a picture of yours, in your theme, or see-through
-    const pic = o.table === "own" && /^\/overlay\/[\w.]+$/.test(o.tablePic || ""), busy = pic || o.table === "colours";
-    if (o.table !== "clear" && !(o.table === "theme" && T.bare)) el(all, "path", { d: wide + "L 3000 4000 L -3000 4000 Z", fill: own ? T.fill : o.table === "wood" ? "#cf9d68" : o.table === "colours" ? "url(#two)" : "#ffffff", "fill-opacity": own ? T.op : 1 });
-    if (pic || o.table === "wood") {
+    const pic = !BED && o.table === "own" && /^\/overlay\/[\w.]+$/.test(o.tablePic || ""), busy = pic || o.table === "colours";
+    if (!BED && !o.see && o.table !== "clear" && !(o.table === "theme" && T.bare)) el(all, "path", { d: wide + "L 3000 4000 L -3000 4000 Z", fill: own ? T.fill : o.table === "wood" ? "#cf9d68" : o.table === "colours" ? "url(#two)" : o.table === "one" ? hexOf(o.tableInk, "#ffffff") : "#ffffff", "fill-opacity": own ? T.op : 1 });
+    if (!BED && !o.see && (pic || o.table === "wood")) {
       el(el(defs, "clipPath", { id: "desk" }), "path", { d: wide + "L 3000 4000 L -3000 4000 Z" });
       const top = el(el(all, "g", { "clip-path": "url(#desk)" }), "g", { transform: "matrix(1 .181 0 1 0 331)" });
       // (a picture the right way around for your viewers, mirrored or not)
-      if (pic) picture(top, o.tablePic, 0, -2, 800, 290, o.tableTurn, o.flip);
+      // (right across the source, however wide it's been made)
+      const span = Math.max(800, 600 * innerWidth / Math.max(1, innerHeight)), over = (span - 800) / 2;
+      if (pic) picture(top, o.tablePic, -over, -2, span, 290 + over * 0.181, o.tableTurn, o.flip);
       else {
         el(top, "path", { d: "M -3000 62 L 3000 62 M -3000 128 L 3000 128 M -3000 198 L 3000 198", stroke: "#8d6238", "stroke-width": 4, fill: "none" });
-        el(top, "path", { d: "M 30 30 q 60 -12 130 0 t 120 -4 M 420 22 q 70 12 150 0 M 640 40 q 60 -10 130 2 M 20 96 q 40 10 90 0 M 330 98 q 80 -12 170 0 t 110 2 M 90 164 q 70 -12 150 0 M 300 170 q 40 8 90 0 M 20 226 q 80 -10 190 0 M 260 240 q 60 8 140 -2", stroke: "#b07f4b", "stroke-width": 3.5, "stroke-linecap": "round", fill: "none" });
+        for (let k = -Math.ceil(over / 800); k <= Math.ceil(over / 800); k++) el(top, "path", { d: "M 30 30 q 60 -12 130 0 t 120 -4 M 420 22 q 70 12 150 0 M 640 40 q 60 -10 130 2 M 20 96 q 40 10 90 0 M 330 98 q 80 -12 170 0 t 110 2 M 90 164 q 70 -12 150 0 M 300 170 q 40 8 90 0 M 20 226 q 80 -10 190 0 M 260 240 q 60 8 140 -2", stroke: "#b07f4b", "stroke-width": 3.5, "stroke-linecap": "round", fill: "none", transform: `translate(${k * 800} 0)` });
       }
     }
 
+    // its bed: the back of it, behind the pet
+    const soft = { cosy: ["#d9a574", "#fff3e0"], grey: ["#8d93a6", "#eceef4"], colours: [c1, mix(c2, "#ffffff", 0.6)], own: [hexOf(o.bedOut, "#d9a574"), hexOf(o.bedIn, "#fff3e0")], theme: T.bare ? [mix(c1, "#14121d", 0.4), "#ffffff"] : [T.fill, /^#/.test(T.edge) ? T.edge : c2] }[o.bed] || ["#d9a574", "#fff3e0"];
+    if (BED) {
+      el(all, "path", Object.assign({}, st, { d: "M 80 440 C 58 330 130 286 236 290 Q 432 268 628 290 C 734 286 806 330 784 440 Z", fill: soft[0] }));
+      el(all, "path", Object.assign({}, st, { d: "M 118 460 C 112 366 190 338 286 338 L 578 338 C 674 338 752 366 746 460 Z", fill: soft[1] }));
+    }
+
     // the pet, behind the table's edge
-    el(above, "path", { d: wide + "L 3000 -4000 L -3000 -4000 Z" });
+    // (adrift in its chair: no desk to be behind, only its seat)
+    const LOOSE = o.adrift === "chair";
+    el(above, "path", { d: LOOSE ? "M -3000 588 L 3000 588 L 3000 -4000 L -3000 -4000 Z" : wide + "L 3000 -4000 L -3000 -4000 Z" });
+    // (the same for its hat, which moves with it: held still as it goes down)
+    P.hatEdge = el(el(defs, "clipPath", { id: "hatedge" }), "path", { d: wide + "L 3000 -4000 L -3000 -4000 Z" });
     // (its neon: a lit tube around all of it, arms and hat too, behind it; and around its arms where they're on the desk.
     // Drawn from the pet itself, so it's always its shape; not drawn at all while nothing's happening)
     el(el(defs, "clipPath", { id: "below" }), "path", { d: wide + "L 3000 4000 L -3000 4000 Z" });
@@ -183,17 +252,36 @@
     const seen = el(all, "g", { "clip-path": "url(#above)", id: "pet" });
     if (F.tail) {
       const t = { fill: "none", "stroke-linecap": "round" };
-      P.tails = [el(seen, "path", Object.assign({}, t, { stroke: L, "stroke-width": 26 + W * 2 })), el(seen, "path", Object.assign({}, t, { stroke: F.base, "stroke-width": 26 }))];
-      if (F.tail === "pom") P.pom = el(seen, "circle", Object.assign({}, st, { r: 25, fill: F.base }));
+      // (a brush of a tail, thicker, its end or its rings another colour; a puff is only that)
+      const fat2 = F.tail === "brush" ? 46 : 26;
+      P.tails = F.tail === "puff" ? [] : [el(seen, "path", Object.assign({}, t, { stroke: L, "stroke-width": fat2 + W * 2 })), el(seen, "path", Object.assign({}, t, { stroke: F.base, "stroke-width": fat2 }))];
+      if (F.ends) P.tails.push(el(seen, "path", Object.assign({}, t, { stroke: F.ends[0], "stroke-width": fat2, "stroke-dasharray": F.ends[1], "stroke-linecap": F.ends[1].length > 12 ? "butt" : "round" })));
+      if (F.tail === "pom" || F.tail === "puff") P.pom = el(seen, "circle", Object.assign({}, st, { r: 25, fill: F.base }));
     }
-    P.cat = el(seen, "g");
-    const LOAF = "M 224 560 C 222 380 226 292 262 236 C 286 208 330 194 372 187 C 450 188 520 222 584 272 C 610 300 622 330 624 352 C 642 384 658 430 672 560 Z";
+    P.cat = el(seen, "g"); P.seen = seen;
+    // (its little legs, for when it gets the zoomies, and the air behind it)
+    if (BED) {
+      P.smear = el(el(defs, "filter", { id: "smear", filterUnits: "userSpaceOnUse", x: -900, y: -300, width: 2600, height: 1100 }), "feGaussianBlur", { stdDeviation: "0 0" });
+      P.legs = el(P.cat, "g", { class: "off" });
+      P.feet = [282, 372, 520, 610].map((x) => ({ x, e: el(P.legs, "rect", Object.assign({}, st, { x: x - 25, y: 530, width: 50, height: 66, rx: 24, fill: F.socks || (F.tipped && F.two) || F.base })) }));
+    }
+    const LOAF = BED ? "M 224 500 C 222 380 226 292 262 236 C 286 208 330 194 372 187 C 450 188 520 222 584 272 C 610 300 622 330 624 352 C 642 384 660 430 668 500 C 676 562 648 574 590 574 L 304 574 C 244 574 224 562 224 500 Z" : "M 224 560 C 222 380 226 292 262 236 C 286 208 330 194 372 187 C 450 188 520 222 584 272 C 610 300 622 330 624 352 C 642 384 658 430 672 560 Z";
     // (its ears: small ones, one near its middle and one at its far end, as it's turned; each about where it joins its head)
     const EARS = {
       point: ["M -46 10 C -24 -8 -10 -32 -1 -43 Q 7 -51 14 -41 C 23 -28 28 -12 34 8 L 28 44 L -38 44 Z", "M -36 -32 C -4 -46 12 -52 27 -60 Q 37 -65 38 -54 C 40 -20 34 14 22 44 L -20 40 Z"],
       tuft: ["M -48 10 C -24 -8 -12 -34 -8 -66 L 8 -48 C 22 -32 28 -12 34 8 L 28 44 L -38 44 Z", "M -36 -32 C -4 -46 12 -56 36 -84 L 40 -58 C 42 -20 34 14 22 44 L -20 40 Z"],
       big: ["M -52 14 C -44 -34 -30 -70 -6 -86 Q 6 -93 14 -80 C 30 -54 38 -20 40 10 L 28 48 L -38 48 Z", "M -40 -34 C -6 -66 24 -88 48 -96 Q 60 -98 60 -84 C 62 -36 46 14 22 48 L -20 40 Z"],
       bat: ["M -50 14 C -58 -36 -34 -76 -4 -78 C 28 -78 42 -36 40 10 L 28 48 L -38 48 Z", "M -40 -34 C -20 -84 22 -106 48 -88 C 74 -66 58 0 22 48 L -20 40 Z"],
+      long: ["M -44 14 C -64 -40 -78 -118 -50 -146 C -28 -164 -2 -130 10 -84 C 22 -46 32 -18 34 10 L 28 46 L -38 46 Z", "M -40 -34 C -34 -84 -6 -150 28 -156 C 58 -156 58 -98 46 -56 C 40 -26 32 14 22 46 L -20 40 Z"],
+      longin: ["M -28 0 C -46 -44 -56 -106 -44 -120 C -30 -126 -14 -96 -6 -66 C 2 -38 10 -16 12 4 Z", "M -18 -36 C -14 -76 6 -126 24 -130 C 38 -126 34 -88 26 -56 C 22 -36 14 -10 6 2 Z"],
+      round: ["M -56 8 C -78 -40 -36 -78 2 -62 C 36 -46 40 -12 36 12 L 28 46 L -38 46 Z", "M -34 -40 C -10 -84 52 -84 62 -40 C 68 -4 44 24 22 46 L -20 40 Z"],
+      pointin: ["M -26 4 C -12 -8 -4 -20 3 -28 C 12 -18 16 -8 19 4 Z", "M -16 -26 C 4 -38 14 -42 25 -46 C 26 -24 20 -2 12 10 Z"],
+      roundin: ["M -36 2 C -48 -28 -22 -46 0 -38 C 18 -28 20 -8 18 6 Z", "M -10 -30 C 4 -58 38 -56 42 -32 C 44 -10 28 4 14 14 Z"],
+      round2: ["M -50 10 C -62 -40 -34 -70 -4 -66 C 26 -56 36 -16 36 10 L 28 46 L -38 46 Z", "M -36 -36 C -10 -84 44 -90 56 -50 C 62 -10 44 24 22 46 L -20 40 Z"],
+      round2in: ["M -32 4 C -40 -28 -24 -46 -4 -42 C 14 -34 18 -10 18 6 Z", "M -10 -32 C 4 -60 32 -62 38 -40 C 40 -14 28 4 14 14 Z"],
+      tiny: ["M -34 6 C -50 -28 -20 -52 6 -38 C 26 -24 28 -4 28 12 L 24 40 L -28 40 Z", "M -26 -30 C -8 -60 38 -56 42 -24 C 44 2 32 24 18 40 L -16 36 Z"],
+      tinyin: ["M -20 2 C -28 -18 -10 -30 2 -24 C 14 -16 14 -4 13 6 Z", "M -8 -22 C 2 -38 24 -34 26 -18 C 26 -4 18 4 10 10 Z"],
+      none: ["M 0 40 L 1 40 L 1 41 Z", "M 0 40 L 1 40 L 1 41 Z"],
       fold: ["M -46 12 C -40 -22 -10 -40 14 -34 C 38 -26 38 4 24 32 C 6 12 -18 6 -46 12 Z", "M -34 -34 C -4 -58 34 -50 40 -22 C 44 4 30 28 10 46 C 8 14 -8 -14 -34 -34 Z"],
       tall: ["M -46 12 C -34 -30 -20 -66 -2 -84 Q 6 -92 12 -80 C 24 -50 32 -20 36 10 L 28 46 L -38 46 Z", "M -38 -34 C -4 -60 22 -82 44 -94 Q 56 -100 57 -86 C 56 -40 42 12 22 46 L -20 40 Z"],
       tipped: ["M -46 12 C -36 -22 -24 -46 -8 -56 C 8 -62 30 -48 40 -24 C 42 -14 32 -12 26 -18 C 30 -6 34 2 36 10 L 28 46 L -38 46 Z", "M -38 -34 C -10 -54 10 -68 28 -72 C 50 -72 66 -48 68 -22 C 66 -12 58 -16 54 -24 C 50 4 38 26 22 46 L -20 40 Z"],
@@ -212,15 +300,45 @@
     if (!over) { ear(back, 0, fat); ear(back, 1, fat); }
     if (top) el(back, "path", Object.assign({ d: top }, fat));
     el(back, "path", Object.assign({ d: LOAF }, fat));
-    const earIn = (i) => F.three ? (i ? F.three : F.two) : F.tipped ? F.two : F.ear || F.base;
+    const earIn = (i) => F.ear && F.inner ? F.ear : F.three ? (i ? F.three : F.two) : F.tipped ? F.two : F.ear || F.base;
     const twoTone = !over && [0, 1].some((i) => earIn(i) !== F.base) && !F.three;
     if (twoTone) { ear(back, 0, { fill: earIn(0) }); ear(back, 1, { fill: earIn(1) }); }
     el(back, "path", { d: LOAF, fill: F.base });
     if (top) el(back, "path", { d: top, fill: F.ear });
     if (!over && !twoTone) { ear(back, 0, { fill: earIn(0) }); ear(back, 1, { fill: earIn(1) }); }
+    // (inside its ears, or their tips)
+    if (F.inner) for (const i of [0, 1]) { const g = el(back, "g"); P.ears[i].push(g); el(g, "path", { d: EARS[kind + "in"][i], fill: F.inner }); }
+    if (F.tips) for (const i of [0, 1]) { const g = el(back, "g"), id = "tip" + i; P.ears[i].push(g); el(el(defs, "clipPath", { id }), "path", { d: EARS[kind][i] }); el(g, "path", { "clip-path": "url(#" + id + ")", d: i ? "M -40 -120 L 80 -120 L 80 -48 L 40 -62 L 20 -44 L -40 -60 Z" : "M -60 -120 L 60 -120 L 60 -44 L 10 -56 L -10 -36 L -60 -50 Z", fill: F.tips }); }
+    // (a frog's eyes sit up on top of its head)
+    if (F.stalks) { const at = [[366, 133, 352, 230], [514, 178, 492, 270]]; for (const [x, y, a, b] of at) { el(back, "path", { d: `M ${a} ${b} L ${x} ${y}`, stroke: L, "stroke-width": 24 + W * 2, "stroke-linecap": "round" }); el(back, "circle", Object.assign({ cx: x, cy: y, r: 31 }, fat)); } for (const [x, y, a, b] of at) { el(back, "path", { d: `M ${a} ${b} L ${x} ${y}`, stroke: F.base, "stroke-width": 24, "stroke-linecap": "round" }); el(back, "circle", { cx: x, cy: y, r: 31, fill: F.base }); } el(back, "path", { d: LOAF, fill: F.base }); }
+    else if (F.frog) for (const [x, y] of [[352, 176], [500, 222]]) { el(back, "circle", Object.assign({ cx: x, cy: y, r: 40 }, fat)); }
+    if (F.frog && !F.stalks) { for (const [x, y] of [[352, 176], [500, 222]]) el(back, "circle", { cx: x, cy: y, r: 40, fill: F.base }); el(back, "path", { d: LOAF, fill: F.base }); }
+    if (F.tuft) { const d = "M 416 196 C 400 160 420 138 446 142 C 440 152 444 158 456 152 C 474 148 484 166 470 172 C 456 178 452 190 458 206 Z"; el(back, "path", Object.assign({ d }, fat)); el(back, "path", { d, fill: F.base }); el(back, "path", { d: LOAF, fill: F.base }); }
+    // (a sheep's wool, all along its top; a dolphin's fin, on its back)
+    if (F.wool) { const puffs = [[262, 246, 27], [292, 214, 29], [336, 196, 31], [386, 188, 32], [438, 190, 32], [490, 208, 32], [540, 238, 32], [584, 274, 31], [616, 318, 28]], tops = o.hat === "beanie" ? puffs.slice(0, 1).concat(puffs.slice(-2)) : puffs; for (const p of [fat, { fill: F.base }]) for (const [cx, cy, r] of tops) el(back, "circle", Object.assign({ cx, cy, r }, p)); el(back, "path", { d: LOAF, fill: F.base }); }
+    // (a horse's mane, down its neck)
+    if (F.mane) { const d = "M 404 206 C 408 156 450 142 466 164 C 484 144 524 156 530 184 C 554 172 584 194 582 224 C 606 226 622 254 610 286 C 580 262 500 222 404 230 Z"; el(back, "path", Object.assign({ d }, fat)); el(back, "path", { d: LOAF, fill: F.base }); el(back, "path", { d, fill: F.mane }); }
+    if (F.fin) { const d = "M 440 204 C 452 160 486 126 536 120 C 516 152 518 192 548 246 Z"; el(back, "path", Object.assign({ d }, fat)); el(back, "path", { d, fill: F.base }); el(back, "path", { d: LOAF, fill: F.base }); }
+    if (F.gills) for (const [x, y, k] of [[300, 236, 0], [556, 306, 1]]) for (const a of k ? [-62, -28, 6] : [-176, -142, -108]) { const g = el(P.head, "g", { transform: `translate(${x} ${y}) rotate(${a})` }); P.head.insertBefore(g, back); const d = "M 0 -15 C 40 -20 66 -14 92 -4 Q 100 4 90 10 C 62 18 36 18 0 15 Z"; el(g, "path", Object.assign({ d }, fat)); el(g, "path", { d, fill: F.gills }); el(g, "path", { d: "M 34 -30 L 40 -14 M 58 -28 L 60 -12 M 34 30 L 38 14 M 58 28 L 58 12", stroke: L, "stroke-width": 9, "stroke-linecap": "round" }); }
     el(body, "path", { d: LOAF });
     // (its markings, flat)
     const marks = P.marks = el(el(el(back, "g", { "clip-path": "url(#body)" }), "g"), "g"), two = F.two, add = (d, fill) => el(marks, "path", { d, fill: fill || two });
+    // (a crab's shell, under its belly)
+    if (F.shell) {
+      const on = F.line, deep = F.deep, PRISM = ["#ff6b6b", "#ffa34d", "#ffe15c", "#5fd98a", "#4fc3f2", "#8a6bff", "#e86fd0"];
+      if (F.shell === "sheen") add("M 300 110 L 352 110 L 262 330 L 210 330 Z M 372 110 L 390 110 L 300 330 L 282 330 Z M 560 150 L 606 150 L 520 380 L 474 380 Z", on);
+      if (F.shell === "gem") { add("M 372 110 L 300 206 L 180 190 L 180 110 Z M 300 206 L 446 206 L 420 300 L 326 300 Z M 446 206 L 580 170 L 700 260 L 540 306 Z", on); add("M 180 190 L 300 206 L 326 300 L 190 330 Z M 446 206 L 540 306 L 420 300 Z M 540 306 L 700 260 L 720 420 L 600 430 Z", deep); add("M 300 206 L 372 110 L 446 206 Z", two); }
+      if (F.shell === "dots") for (const [x, y, q] of [[326, 190, 7], [372, 168, 5], [362, 214, 9], [470, 196, 6], [542, 268, 7], [482, 276, 9], [286, 246, 6], [556, 348, 8], [520, 200, 5], [590, 420, 6]]) el(marks, "circle", { cx: x, cy: y, r: q, fill: on });
+      if (F.shell === "chrome") { add("M 180 214 Q 380 176 720 268 L 720 292 Q 380 206 180 240 Z", deep); add("M 180 240 Q 380 206 720 292 L 720 330 Q 380 236 180 268 Z", on); add("M 180 110 L 720 110 L 720 200 Q 420 130 180 176 Z", two); }
+      if (F.shell === "peak") { add("M 180 100 L 720 100 L 720 330 C 600 290 540 220 462 196 C 420 190 398 214 372 246 C 346 214 324 190 290 196 C 262 206 240 240 200 300 Z", on); }
+      if (F.shell === "fire") { add("M 180 480 L 190 300 C 214 322 222 300 218 262 C 252 282 254 304 262 318 C 282 296 282 262 270 226 C 316 250 320 292 326 312 C 346 296 350 268 346 240 C 384 262 392 292 398 314 C 420 292 422 250 412 218 C 458 246 466 288 468 318 C 488 302 494 280 490 254 C 526 276 532 312 536 336 C 566 322 572 300 570 270 C 612 310 620 380 640 480 Z", on); add("M 180 480 L 200 340 C 224 350 232 340 234 316 C 260 334 266 350 284 352 C 302 340 306 322 304 304 C 334 322 342 344 360 350 C 384 338 390 322 388 306 C 420 322 430 346 444 352 C 468 342 476 326 476 312 C 508 332 520 362 540 372 C 560 366 566 350 568 334 C 596 370 604 420 620 480 Z", deep); }
+      if (F.shell === "drip") add("M 180 100 L 720 100 L 720 330 C 690 346 664 340 654 312 C 646 290 628 292 622 312 C 614 352 586 352 578 312 C 570 262 548 240 528 246 C 508 252 512 292 494 292 C 476 292 482 244 466 222 C 450 204 432 206 426 222 C 420 240 400 240 396 222 C 388 196 352 192 340 212 C 332 230 336 262 320 262 C 302 262 308 224 290 220 C 268 218 268 284 250 284 C 232 284 236 246 210 250 L 180 260 Z", on);
+      if (F.shell === "nebula") { add("M 180 250 C 230 180 320 232 380 190 C 440 150 520 176 560 236 C 610 300 680 290 720 340 L 720 430 C 640 400 560 400 520 330 C 484 276 420 262 360 276 C 290 292 240 330 180 330 Z", on); add("M 420 190 C 470 176 520 206 536 256 C 560 310 620 320 660 360 C 590 372 530 340 506 286 C 490 246 450 232 420 190 Z M 220 268 C 250 236 300 246 330 236 C 310 272 260 290 220 300 Z", deep); }
+      if (F.shell === "kaleido") [[372, 236], [560, 330]].forEach(([x, y], n) => { for (let k = 0; k < 12; k++) { const at = (a, q) => `${(x + Math.cos(a) * q).toFixed(1)} ${(y + Math.sin(a) * q).toFixed(1)}`, a = k * Math.PI / 6, far = n ? 104 : 300; add(`M ${at(a, 0)} L ${at(a, far)} L ${at(a + Math.PI / 6, far)} Z`, ["#ff5f8f", "#ffb33d", "#7a5cff", "#33c5e8"][k % 4]); add(`M ${at(a, far * 0.3)} L ${at(a + Math.PI / 12, far * 0.5)} L ${at(a + Math.PI / 6, far * 0.3)} L ${at(a + Math.PI / 12, far * 0.2)} Z`, ["#ffe27a", "#7ff0c0"][k % 2]); } });
+      if (F.shell === "kaleido") el(marks, "ellipse", { cx: 364, cy: 262 + gap, rx: 50, ry: 27, fill: two });
+      if (F.shell === "prism") PRISM.concat(PRISM).forEach((c, k) => add(`M ${176 + k * 46} 100 L ${223 + k * 46} 100 L ${103 + k * 46} 500 L ${56 + k * 46} 500 Z`, c));
+      if (F.stars) for (const [x, y, q] of [[290, 206, 15], [416, 176, 11], [508, 232, 17], [574, 312, 12], [446, 238, 8], [252, 262, 8], [610, 384, 10]]) add(`M ${x} ${y - q} Q ${x + q * 0.16} ${y - q * 0.16} ${x + q} ${y} Q ${x + q * 0.16} ${y + q * 0.16} ${x} ${y + q} Q ${x - q * 0.16} ${y + q * 0.16} ${x - q} ${y} Q ${x - q * 0.16} ${y - q * 0.16} ${x} ${y - q} Z`, F.stars);
+    }
     if (F.mark === "stripes") el(marks, "path", { d: "M 398 130 L 396 176 M 432 130 L 426 184 M 466 130 L 456 176 M 640 262 L 566 262 M 650 296 L 574 292 M 650 330 L 584 322", stroke: two, "stroke-width": 11, "stroke-linecap": "round", fill: "none" });
     else if (F.mark === "patches") { add("M 200 330 C 200 160 300 120 372 130 C 372 200 350 226 304 230 C 274 236 262 270 250 330 Z"); add("M 720 460 C 560 420 536 350 556 300 C 506 260 476 190 500 120 L 700 170 Z", F.three); }
     else if (F.mark === "mask") el(marks, "ellipse", { cx: 368, cy: 266, rx: 78, ry: 44, fill: two });
@@ -229,11 +347,30 @@
     else if (F.mark === "saddle") { add("M 470 100 C 500 190 540 250 610 300 L 640 420 C 660 460 690 520 720 520 L 740 200 Z"); el(marks, "ellipse", { cx: 366, cy: 278 + gap, rx: 60, ry: 38, fill: two }); }
     else if (F.mark === "cheeks") add("M 262 640 C 236 380 240 226 294 218 C 330 214 352 232 372 206 C 392 232 420 214 462 220 C 520 230 540 280 720 300 L 720 700 L 120 700 Z");
     else if (F.mark === "spots") for (const [x, y, a, b] of [[330, 186, 14, 11], [410, 172, 11, 9], [500, 196, 15, 12], [536, 256, 11, 14], [270, 252, 10, 12], [560, 312, 15, 12]]) el(marks, "ellipse", { cx: x, cy: y, rx: a, ry: b, fill: two });
+    else if (F.mark === "snout") el(marks, "ellipse", { cx: 362, cy: 258 + gap, rx: 54, ry: 37, fill: two });
+    else if (F.mark === "patch2") { el(marks, "ellipse", { cx: 306, cy: 256, rx: 34, ry: 42, fill: two, transform: "rotate(24 306 256)" }); el(marks, "ellipse", { cx: 442, cy: 256, rx: 34, ry: 42, fill: two, transform: "rotate(-24 442 256)" }); }
+    else if (F.mark === "redp") { add("M 262 190 C 284 178 316 184 322 208 C 306 214 282 222 262 226 Z M 486 190 C 464 178 432 184 426 208 C 442 214 466 222 486 226 Z"); el(marks, "ellipse", { cx: 362, cy: 258 + gap, rx: 52, ry: 34, fill: two }); add("M 262 262 C 288 262 302 290 300 330 L 230 330 Z M 486 262 C 460 262 446 290 448 330 L 520 330 Z"); }
+    else if (F.mark === "racc") { el(marks, "ellipse", { cx: 372, cy: 268 + gap, rx: 140, ry: 74, fill: "#eceef3" }); add("M 232 236 C 268 208 330 214 350 246 C 356 278 322 292 284 290 C 254 288 236 266 232 236 Z M 516 236 C 480 208 418 214 398 246 C 392 278 426 292 464 290 C 494 288 512 266 516 236 Z"); add("M 360 130 L 388 130 L 378 214 L 370 214 Z"); }
+    else if (F.mark === "ham") { add("M 200 700 C 220 420 226 280 288 262 C 330 250 352 238 372 214 C 392 238 414 250 456 262 C 520 280 540 360 560 700 Z"); for (const x of [270, 478]) el(marks, "ellipse", { cx: x, cy: 290, rx: 26, ry: 17, fill: "#f8b7a6" }); }
+    else if (F.mark === "tiger") {
+      el(marks, "ellipse", { cx: 366, cy: 272 + gap, rx: 62, ry: 36 + gap * 0.25, fill: two });
+      for (const x of [306, 442]) el(marks, "ellipse", { cx: x, cy: 222, rx: 20, ry: 11, fill: two });
+      const S = "#33293a";
+      add("M 364 120 L 384 120 L 375 214 Z M 322 130 L 344 124 L 352 190 Z M 404 124 L 426 130 L 397 190 Z", S);
+      add("M 200 236 L 276 250 L 200 258 Z M 200 276 L 284 282 L 200 300 Z M 560 226 L 474 250 L 560 252 Z M 570 270 L 466 282 L 566 296 Z", S);
+      add("M 660 306 L 560 322 L 660 334 Z M 670 354 L 550 362 L 670 382 Z M 680 402 L 562 404 L 680 430 Z", S);
+    }
+    else if (F.mark === "belly") { add("M 200 700 C 220 420 232 316 288 300 C 330 292 420 292 462 300 C 520 316 540 400 560 700 Z"); for (const x of [262, 486]) el(marks, "ellipse", { cx: x, cy: 282, rx: 22, ry: 13, fill: "#f59fb0" }); }
+    else if (F.mark === "peng") add("M 372 226 C 344 188 262 194 254 262 C 250 420 230 560 220 700 L 540 700 C 520 560 500 420 490 262 C 482 194 400 188 372 226 Z");
+    else if (F.mark === "sheep") add("M 262 262 C 262 224 296 216 318 224 C 330 206 356 206 368 222 C 382 206 408 206 420 224 C 446 214 482 226 482 262 C 482 320 440 344 372 344 C 304 344 262 320 262 262 Z");
+    else if (F.mark === "horse") { add("M 366 200 C 384 200 386 222 384 250 L 356 250 C 352 226 350 200 366 200 Z", "#fff6ea"); el(marks, "ellipse", { cx: 362, cy: 268 + gap, rx: 56, ry: 44, fill: two }); add("M 356 120 L 476 120 C 470 186 446 222 414 236 C 420 214 412 204 400 224 C 394 206 384 200 370 222 C 350 200 346 160 356 120 Z", F.mane); }
+    else if (F.mark === "dolphin") add("M 180 700 C 214 420 236 316 292 292 C 340 276 402 276 452 292 C 514 316 548 420 580 700 Z");
+    else if (F.mark === "capy") el(marks, "ellipse", { cx: 362, cy: 258 + gap, rx: 62, ry: 42, fill: two });
     else if (F.mark === "muzzle") el(marks, "ellipse", { cx: 366, cy: (F.dog ? 276 : 266) + gap * 0.8, rx: F.dog ? 66 : 48, ry: (F.dog ? 36 : 25) + gap * 0.25, fill: two });
     if (over) for (const i of [0, 1]) { ear(front, i, kind === "curls" ? fat : Object.assign({}, st, { fill: F.ear || F.base })); if (kind === "curls") ear(front, i, { fill: F.ear }); }
 
     // its face: two dots and a little w
-    const face = P.face = el(P.head, "g"), ink = F.pale ? "#ffffff" : L, dark = F.darkMuzzle || F.mark === "mask", mInk = dark ? "#fff3e2" : F.pale && F.mark !== "muzzle" ? "#ffffff" : L;
+    const face = P.face = el(P.head, "g"), ink = F.pale || F.eyes ? "#ffffff" : L, dark = F.darkMuzzle || F.mark === "mask", mInk = dark ? "#fff3e2" : F.pale && F.mark !== "muzzle" ? "#ffffff" : L;
     const eyeBox = el(face, "g");
     const eyesTo = (kind) => P.eyes = eyeAt.map((cx, i) => {
       // (none at all behind what covers them, so nothing shows around it: both for these two, the far one for a patch)
@@ -241,8 +378,8 @@
       const g = el(eyeBox, "g", { class: covered ? "off" : null }), open = el(g, "g"), cy = eyeY, e = { cx, cy, g, open }, line = { fill: "none", stroke: ink, "stroke-width": 6, "stroke-linecap": "round", "stroke-linejoin": "round" };
       e.pupil = el(open, "g");
       const p = e.pupil, k = kind, white = "#ffffff";
-      if (k === "big") { el(p, "ellipse", { cx, cy, rx: 15, ry: 17, fill: ink }); el(p, "circle", { cx: cx - 5, cy: cy - 6, r: 5, fill: F.pale ? F.base : white }); }
-      else if (k === "sparkly") { const hi = F.pale ? F.base : white; el(p, "ellipse", { cx, cy, rx: 18, ry: 20, fill: ink }); el(p, "circle", { cx: cx - 6, cy: cy - 7, r: 6.5, fill: hi }); el(p, "circle", { cx: cx + 7, cy: cy + 7, r: 3.5, fill: hi }); el(p, "path", { d: `M ${cx + 6} ${cy - 13} l 2 5 l 5 2 l -5 2 l -2 5 l -2 -5 l -5 -2 l 5 -2 Z`, fill: hi }); }
+      if (k === "big") { el(p, "ellipse", { cx, cy, rx: 15, ry: 17, fill: ink }); el(p, "circle", { cx: cx - 5, cy: cy - 6, r: 5, fill: F.pale ? F.base : F.eyes ? F.two : white }); }
+      else if (k === "sparkly") { const hi = F.pale ? F.base : F.eyes ? F.two : white; el(p, "ellipse", { cx, cy, rx: 18, ry: 20, fill: ink }); el(p, "circle", { cx: cx - 6, cy: cy - 7, r: 6.5, fill: hi }); el(p, "circle", { cx: cx + 7, cy: cy + 7, r: 3.5, fill: hi }); el(p, "path", { d: `M ${cx + 6} ${cy - 13} l 2 5 l 5 2 l -5 2 l -2 5 l -2 -5 l -5 -2 l 5 -2 Z`, fill: hi }); }
       else if (k === "wide") { el(open, "ellipse", { cx, cy, rx: 20, ry: 22, fill: white, stroke: L, "stroke-width": 5 }); open.appendChild(p); el(p, "circle", { cx, cy, r: 8, fill: L }); e.far = 1.7; }
       else if (k === "cat") { el(open, "ellipse", { cx, cy, rx: 18, ry: 18, fill: c1, stroke: L, "stroke-width": 5 }); open.appendChild(p); el(p, "ellipse", { cx, cy, rx: 4.5, ry: 13, fill: L }); e.far = 1.4; }
       else if (k === "sleepy") { el(p, "path", { d: `M ${cx - 11} ${cy} A 11 12 0 0 0 ${cx + 11} ${cy} Z`, fill: ink }); el(open, "path", { d: `M ${cx - 14} ${cy - 1} L ${cx + 14} ${cy - 1}`, stroke: ink, "stroke-width": 5, "stroke-linecap": "round" }); }
@@ -259,46 +396,79 @@
     P.eyesTo = (kind) => { eyeBox.replaceChildren(); eyesTo(kind); P.eyeKind = kind; };
     P.eyesTo(o.eyes);
     const mouth = P.mouth = el(face, "g", { transform: `translate(${F.dog ? "-34" : "-38"} ${(F.dog ? -46 : -66) + gap})` });
-    P.mouthOpen = el(mouth, "path", { fill: "#ff8fa8", stroke: mInk, "stroke-width": 5.5, "stroke-linejoin": "round" });
+    // (a bill opens in its mouth's place: that's still worked out, never seen)
+    const real = F.bill ? el(mouth, "g", { class: "off" }) : mouth;
+    P.mouthOpen = el(real, "path", { fill: "#ff8fa8", stroke: mInk, "stroke-width": 5.5, "stroke-linejoin": "round" });
+    // (its tongue, inside; and its fangs, for when it means it)
+    P.gob = el(el(defs, "clipPath", { id: "gob" }), "path", { d: "M 0 0" });
+    { const inn = el(real, "g", { "clip-path": "url(#gob)" }); P.tongue = el(inn, "ellipse", { fill: "#f2557a", class: "off" }); P.fangs = el(inn, "path", { d: "M -15 -4 L -10 13 L -4 -4 Z M 15 -4 L 10 13 L 4 -4 Z", fill: "#ffffff", stroke: L, "stroke-width": 2.5, "stroke-linejoin": "round", class: "off" }); }
+    P.gobLine = el(real, "path", { fill: "none", stroke: mInk, "stroke-width": 5.5, "stroke-linejoin": "round", class: "off" });
     if (F.dog) P.pant = el(mouth, "path", { d: "M 388 324 L 388 340 A 12 12 0 0 0 412 340 L 412 324 Z", fill: "#ff8fa8", stroke: mInk, "stroke-width": 5.5, "stroke-linejoin": "round" });
     // (what it holds goes behind its top lip, and moves with its jaw)
     el(el(defs, "clipPath", { id: "lips" }), "path", { d: "M -2000 -2000 L 380 -2000 L 380 314 Q 390 330 400 316 Q 410 330 420 314 L 420 -2000 L 2000 -2000 L 2000 2000 L -2000 2000 Z" });
     P.jaw = el(el(mouth, "g", { "clip-path": "url(#lips)" }), "g");
-    P.lip = el(mouth, "path", { d: "M 380 314 Q 390 330 400 316 Q 410 330 420 314", fill: "none", stroke: mInk, "stroke-width": 5.5, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    P.lip = el(real, "path", { d: "M 380 314 Q 390 330 400 316 Q 410 330 420 314", fill: "none", stroke: mInk, "stroke-width": 5.5, "stroke-linecap": "round", "stroke-linejoin": "round" });
+    if (F.fangs) el(real, "path", { d: "M 383 321 L 389 340 L 396 322 Z M 404 322 L 411 340 L 417 321 Z", fill: "#ffffff" });
+    if (F.nostrils) for (const x of [376, 424]) el(mouth, "ellipse", { cx: x, cy: 302, rx: 6, ry: 8.5, fill: "#6d4a33", transform: `rotate(${x < 400 ? 18 : -18} ${x} 302)` });
+    if (F.nose) el(mouth, "ellipse", { cx: 400, cy: 302, rx: F.mark === "capy" ? 20 : 11, ry: F.mark === "capy" ? 11 : 8, fill: F.nose });
+    if (F.blush) for (const x of [272, 474]) el(face, "ellipse", { cx: x, cy: 282, rx: 22, ry: 12, fill: "#ff94ad" });
+    if (F.bill) {
+      const g = el(mouth, "g", { transform: "translate(30 66)" }), at = Object.assign({}, st, { fill: F.bill, "stroke-width": 7 }), wide2 = F.small ? 25 : 35;
+      P.bill = { wide: wide2, y: F.small ? 256 : 266, inn: el(g, "ellipse", { cx: 370, cy: 264, rx: wide2, ry: 4, fill: "#8a3344", stroke: L, "stroke-width": 6, class: "off" }), low: el(g, "path", Object.assign({}, at, { d: F.small ? "M 346 256 Q 370 266 394 256 Q 384 284 370 284 Q 356 284 346 256 Z" : "M 335 266 Q 352 274 370 270 Q 388 274 405 266 C 406 280 386 286 370 285 C 354 286 334 280 335 266 Z" })) };
+      el(g, "path", Object.assign({}, at, { d: F.small ? "M 340 250 Q 370 230 400 250 Q 398 258 394 257 Q 370 268 346 257 Q 342 258 340 250 Z" : F.fin ? "M 334 263 C 338 244 354 236 371 237 C 391 238 408 250 408 264 C 400 273 387 276 370 273 C 353 276 341 272 334 263 Z" : "M 330 264 C 336 242 354 240 370 245 C 386 240 404 242 410 264 C 404 272 388 275 370 270 C 352 275 336 272 330 264 Z" }));
+    }
     if (F.dog) el(face, "ellipse", { cx: 366, cy: 257 + gap, rx: 16, ry: 11, fill: L, stroke: dark ? "#8b7568" : null, "stroke-width": 3 });
 
+    // (a claw, where a paw would be: at the end of an arm, pointing up)
+    const claw = (to, x, y, size, turn) => F.claws ? el(to, "path", Object.assign({}, st, { d: "M 0 50 C -36 48 -56 20 -52 -12 C -49 -42 -28 -62 -4 -68 C -14 -48 -12 -28 0 -12 C 8 -30 20 -42 36 -50 C 54 -32 60 -6 50 18 C 41 40 22 50 0 50 Z", fill: F.claw || F.base, "stroke-width": W / size, transform: `translate(${x} ${y}) rotate(${turn || 0}) scale(${size})` })) : null;
     // (its paws held up, pads showing: behind the table's edge too)
-    const sock = F.socks || (F.tipped && F.two) || F.base, pads = "#f07f86";
-    const UP = "M 501 480 L 501 424 C 490 370 500 304 540 299 C 572 296 590 340 598 380";
+    const sock = F.socks || (F.tipped && F.two) || F.base, pads = F.pads === undefined ? "#f07f86" : F.pads || "none";
+    const UP = (BED ? "M 501 560" : "M 501 480") + (F.claws ? " L 503 424 C 504 396 520 384 546 384 C 574 384 588 396 594 412" : " L 501 424 C 490 370 500 304 540 299 C 572 296 590 340 598 380");
     P.up = [0, 1].map((s) => {
       const g = el(el(seen, "g", { transform: s ? null : "translate(-324 -58)" }), "g");
-      el(g, "path", { d: UP + " L 604 500 L 501 500 Z", fill: F.base });
-      el(g, "path", { d: "M 499 392 C 494 356 506 304 540 299 C 570 296 587 332 596 372 Q 548 404 499 392 Z", fill: sock });
+      el(g, "path", { d: UP + (BED ? " L 604 560 L 501 560 Z" : " L 604 500 L 501 500 Z"), fill: F.base });
+      if (!F.claws) el(g, "path", { d: "M 499 392 C 494 356 506 304 540 299 C 570 296 587 332 596 372 Q 548 404 499 392 Z", fill: sock });
       el(g, "path", { d: UP, fill: "none", stroke: L, "stroke-width": W, "stroke-linecap": "round" });
       el(g, "ellipse", { cx: 544, cy: 385, rx: 14, ry: 18, fill: pads, transform: "rotate(-12 544 385)" });
       for (const [x, y, a] of [[517, 361, -20], [531, 339, -8], [553, 339, 10], [566, 360, 20]]) el(g, "ellipse", { cx: x, cy: y, rx: 6.5, ry: 8.5, fill: pads, transform: `rotate(${a} ${x} ${y})` });
+      claw(g, 547, 346, 1.24, s ? 8 : -6);
       return g;
     });
 
     // what it does while you're away: a phone or a cookie held in both paws, or a smoke with its back to you
-    const held = (draw) => { const g = el(seen, "g", { class: "off" }), in2 = el(g, "g"); draw(in2); for (const x of [-1, 1]) el(in2, "ellipse", { cx: 40 * x, cy: 12, rx: 21, ry: 25, fill: sock, stroke: L, "stroke-width": W, transform: `rotate(${-18 * x} ${40 * x} 12)` }); return g; };
+    const held = (draw) => { const g = el(seen, "g", { class: "off" }), in2 = el(g, "g"); draw(in2); for (const x of [-1, 1]) if (F.claws) claw(in2, 42 * x, 10, 0.62, -34 * x); else el(in2, "ellipse", { cx: 40 * x, cy: 12, rx: 21, ry: 25, fill: sock, stroke: L, "stroke-width": W, transform: `rotate(${-18 * x} ${40 * x} 12)` }); return g; };
     P.phone = held((g) => { el(g, "rect", { x: -37, y: -58, width: 74, height: 124, rx: 13, fill: mix(c1, INK, 0.25), stroke: L, "stroke-width": W }); el(g, "rect", { x: -25, y: -47, width: 25, height: 32, rx: 8, fill: L }); for (const y of [-39, -24]) el(g, "circle", { cx: -12.5, cy: y, r: 4.5, fill: "#8fd8ff" }); });
     P.cookie = held((g) => { el(g, "circle", { cx: 0, cy: 0, r: 39, fill: "#d9a05b", stroke: L, "stroke-width": W }); for (const [x, y] of [[-14, -16], [12, -20], [2, 2], [-16, 14], [18, 12]]) el(g, "circle", { cx: x, cy: y, r: 5.5, fill: "#5b371d" }); });
     // (a book, open: its cover to you, its pages just over the top)
-    const print = (to, words, x, y, w, size, fill) => { const t = el(el(to, "g", { transform: o.flip ? `translate(${2 * x} 0) scale(-1 1)` : null }), "text", { "text-anchor": "middle", "font-weight": 800, fill }), n = words.length, big = Math.min(size, w / (Math.max(...words.map((l) => l.length)) * 0.6)); t.style.fontFamily = '"Segoe UI", system-ui, sans-serif'; words.forEach((l, i) => { el(t, "tspan", { x, y: (y + (i - (n - 1) / 2) * big * 1.12 + big * 0.35).toFixed(1), "font-size": big.toFixed(1) }).textContent = l; }); return t; };
+    // (words on something it holds: as big as fits, in a font of yours or not; measured again once that font's here)
+    const print = (to, words, x, y, w, size, fill, font, high) => {
+      const t = el(el(to, "g", { transform: o.flip ? `translate(${2 * x} 0) scale(-1 1)` : null }), "text", { "text-anchor": "middle", "font-weight": 800, fill }), n = words.length, face = `${font ? `"${font}", ` : ""}"Segoe UI", system-ui, sans-serif`;
+      t.style.fontFamily = face;
+      const rows = words.map((l) => { const e = el(t, "tspan", { x }); e.textContent = l; return e; });
+      const put = () => { RULER.font = `${ONE.includes(font) || font === "Impact" ? 400 : 800} 100px ${face}`; const big = Math.min(size, w / Math.max(0.1, ...words.map((l) => RULER.measureText(l).width / 100)), (high || 9999) / (n * 1.12)); rows.forEach((e, i) => set(e, { y: (y + (i - (n - 1) / 2) * big * 1.12 + big * 0.35).toFixed(1), "font-size": big.toFixed(1) })); };
+      if (ONE.includes(font) || font === "Impact") set(t, { "font-weight": 400 });
+      put(); P.fits.push(put);
+      return t;
+    };
+    // (over as many lines as asked, as even as they'll go)
+    const wrap = (text, rows) => {
+      const lines = []; let left = String(text).trim().split(/\s+/), k = rows;
+      while (k > 1 && left.length > 1) { const aim = left.join(" ").length / k; let n = 1; while (n < left.length - (k - 2) - 1 && Math.abs(left.slice(0, n + 1).join(" ").length - aim) <= Math.abs(left.slice(0, n).join(" ").length - aim)) n++; lines.push(left.slice(0, n).join(" ")); left = left.slice(n); k--; }
+      return lines.concat(left.join(" "));
+    };
     P.book = held((g) => {
-      const s = { stroke: L, "stroke-width": W, "stroke-linejoin": "round" }, skin = mix(c2, INK, 0.2);
+      const s = { stroke: L, "stroke-width": W, "stroke-linejoin": "round" }, skin = hexOf(o.bookCover, mix(c2, INK, 0.2)), title = String(o.bookTitle || "").trim().slice(0, 40) || (F.dog ? "HOW TO CAT" : "HOW TO HUMAN");
       el(g, "path", Object.assign({}, s, { d: "M -60 -44 Q -30 -62 0 -46 Q 30 -62 60 -44 L 60 40 L -60 40 Z", fill: "#fffaf0" }));
       P.leaf = el(g, "path", Object.assign({}, s, { "stroke-width": 6, fill: "#fffaf0" }));
       el(g, "path", Object.assign({}, s, { d: "M -68 -34 L 0 -28 L 68 -34 L 68 58 L 0 64 L -68 58 Z", fill: skin })); el(g, "path", { d: "M 0 -28 L 0 64", stroke: L, "stroke-width": 6 });
-      print(g, ["HOW TO", F.dog ? "CAT" : "HUMAN"], 33, -5, 48, 15, "#ffffff"); el(g, "path", { d: "M -50 -12 L -22 -10 M -50 2 L -28 4", stroke: "#ffffff", "stroke-opacity": 0.7, "stroke-width": 5, "stroke-linecap": "round" });
+      print(g, wrap(title, title.length > 16 ? 3 : 2), 34, 1, 54, 17, hexOf(o.bookInk, "#ffffff"), o.bookFont, 50); el(g, "path", { d: "M -50 -12 L -22 -10 M -50 2 L -28 4", stroke: "#ffffff", "stroke-opacity": 0.7, "stroke-width": 5, "stroke-linecap": "round" });
     });
-    for (const [i, x] of [[1, -72], [2, 74]]) { const p = P.book.firstChild.children[P.book.firstChild.children.length - 3 + i]; set(p, { cx: x, cy: 36, transform: null }); }
+    for (const [i, x] of [[1, -72], [2, 74]]) { const p = P.book.firstChild.children[P.book.firstChild.children.length - 3 + i]; set(p, F.claws ? { transform: `translate(${x} 34) rotate(${x < 0 ? 24 : -24}) scale(0.62)` } : { cx: x, cy: 36, transform: null }); }
     // (its chair, seen once it's turned its back)
     // (the same chair behind it and, once it's turned around, over it: which is seen goes by which way it's facing)
     const seat = (g) => {
       const s = { stroke: L, "stroke-width": W, "stroke-linejoin": "round" }, C = "M 268 660 L 226 330 Q 214 238 300 226 Q 450 196 606 232 Q 684 252 676 340 L 640 660 Z";
-      el(g, "path", Object.assign({}, s, { d: C, fill: "#2f2b39" }));
+      el(g, "path", Object.assign({}, s, { d: C, fill: o.adrift ? "#9aa3cc" : "#2f2b39" }));
       el(g, "path", { d: "M 292 660 L 254 336 Q 248 280 288 262 M 614 660 L 650 350 Q 654 294 612 268", fill: "none", stroke: c1, "stroke-width": 17, "stroke-linecap": "round" });
       return s;
     };
@@ -306,6 +476,8 @@
     P.chair = el(seen, "g", { class: "off" });
     { const s = seat(P.chair); el(P.chair, "path", Object.assign({}, s, { d: "M 352 262 Q 450 244 548 268 L 544 322 Q 450 300 354 316 Z", fill: c1 })); el(P.chair, "path", { d: "M 450 330 L 450 660", stroke: "#1f1c27", "stroke-width": 7, "stroke-linecap": "round" }); }
     // (air rushing around it, and the stars after)
+    P.dash = el(all, "g", { class: "off" });
+    for (const [x, y, w] of [[0, 0, 150], [36, 52, 190], [8, 104, 130]]) for (const [c, k] of [[L, 17], ["#ffffff", 7]]) el(P.dash, "path", { d: `M ${x} ${y} L ${x + w} ${y}`, stroke: c, "stroke-width": k, "stroke-linecap": "round" });
     P.whoosh = el(all, "g", { class: "off" });
     P.wind = [[262, 372, 30], [270, 196, 30]].map(([rx, cy, ry]) => { const d = `M ${444 - rx} ${cy} A ${rx} ${ry} 0 0 0 ${444 + rx} ${cy}`; return [[L, 17], ["#ffffff", 7]].map(([c, w]) => el(P.whoosh, "path", { d, fill: "none", stroke: c, "stroke-width": w, "stroke-linecap": "round", "stroke-dasharray": `${rx * 0.5} ${rx * 1.1}` })); });
     P.daze = el(all, "g", { class: "off" });
@@ -313,15 +485,30 @@
     P.back = el(seen, "g", { class: "off" }); seen.insertBefore(P.back, P.cat);
     el(P.back, "path", { d: "M 286 262 L 206 230 L 200 246 L 280 282 Z", fill: "#fffaf0", stroke: L, "stroke-width": 6, "stroke-linejoin": "round" });
     P.tip = el(P.back, "path", { d: "M 212 230 L 194 222 Q 184 230 187 241 L 205 250 Z", fill: "#ff7a2f", stroke: L, "stroke-width": 6, "stroke-linejoin": "round" });
-    P.faceMarks = ["mask", "muzzle", "blaze", "cheeks", "collie"].includes(F.mark);
+    P.faceMarks = ["mask", "muzzle", "blaze", "cheeks", "collie"].includes(F.mark) || !!WILD[o.animal];
     if (o.drool !== false) P.drool = [el(mouth, "path", { fill: "#9fdcff", stroke: L, "stroke-width": 4, "stroke-linejoin": "round", class: "off" })];
 
+    // (its blanket, up to its chin while it sleeps; and the front of its bed, over it)
+    if (BED) {
+      P.blanket = el(el(all, "g", { "clip-path": "url(#above)" }), "path", Object.assign({}, st, { d: "M 176 620 C 168 440 214 398 300 402 Q 420 420 560 404 C 660 398 700 440 692 620 Z", fill: mix(c2, "#ffffff", 0.25), class: "off" }));
+      el(all, "path", Object.assign({}, st, { d: `M 112 356 ${rim}C 790 350 806 400 796 450 C 782 556 690 590 432 590 C 174 590 82 556 68 450 C 58 400 74 350 112 356 Z`, fill: soft[0] }));
+      el(all, "path", { d: "M 74 466 C 120 512 240 512 432 512 C 624 512 744 512 790 466", fill: "none", stroke: light(soft[0]) < 0.2 ? mix(soft[0], "#ffffff", 0.35) : L, "stroke-width": 6, "stroke-linecap": "round" });
+    }
+    else if (LOOSE) {
+      // (the rest of its chair: a cushion, a stem, and five feet on wheels that go around under it)
+      // (a pale one: a black one can't be seen out there)
+      const dark = { fill: "#9aa3cc" };
+      P.feet5 = el(all, "g"); P.legs5 = [0, 1, 2, 3, 4].map(() => { const g = el(P.feet5, "g"); return { line: el(g, "path", { fill: "none", stroke: L, "stroke-width": 30, "stroke-linecap": "round" }), top: el(g, "path", { fill: "none", stroke: "#c3c9e4", "stroke-width": 15, "stroke-linecap": "round" }), wheel: el(g, "circle", Object.assign({}, st, { r: 15 }, dark)) }; });
+      el(all, "path", Object.assign({}, st, { d: "M 428 610 L 472 610 L 466 690 L 434 690 Z" }, { fill: "#c3c9e4" }));
+      el(all, "path", Object.assign({}, st, { d: "M 246 556 C 226 570 226 612 256 618 Q 450 640 644 618 C 674 612 674 570 654 556 Q 450 588 246 556 Z" }, dark)); el(all, "path", { d: "M 268 594 Q 450 616 632 594", fill: "none", stroke: c1, "stroke-width": 12, "stroke-linecap": "round" });
+    }
     // (the table's edge, over it)
-    el(all, "path", { d: wide, stroke: own ? T.edge : L, "stroke-opacity": own ? T.eop : 1, "stroke-width": own ? Math.max(6, T.w * 1.6) : W + 1.5, fill: "none" });
+    // (over a desk drawn apart, only as far as its body: its outline hides where the two meet)
+    else el(all, "path", { id: "edge", d: o.see ? `M 177 ${edge(177)} L 671 ${edge(671)}` : wide, stroke: own ? T.edge : L, "stroke-opacity": own ? T.eop : 1, "stroke-width": own ? Math.max(6, T.w * 1.6) : W + 1.5, fill: "none" });
     if (o.words) {
       // (their letters: one colour, your two blended or in turn, or a rainbow)
-      const ink = own ? T.ink : L, look = o.wordsLook, own2 = /^#[0-9a-f]{6}$/i.test(o.wordsColour || "") ? o.wordsColour : ink, RGB = ["#ff4d6d", "#ff9f43", "#ffd23d", "#3ddc78", "#35b8ff", "#8a6bff", "#ff5fd2"];
-      const t = el(all, "text", { x: 0, y: 0, "text-anchor": "middle", "font-weight": 800, fill: look === "own" ? own2 : ink, transform: "matrix(.976 .221 -.746 .667 118 572)" + (o.flip ? " scale(-1 1)" : "") });
+      const ink = BED ? (light(soft[0]) > 0.45 ? L : "#ffffff") : own ? T.ink : o.table === "one" && light(hexOf(o.tableInk, "#ffffff")) < 0.4 ? "#ffffff" : L, look = o.wordsLook, own2 = /^#[0-9a-f]{6}$/i.test(o.wordsColour || "") ? o.wordsColour : ink, RGB = ["#ff4d6d", "#ff9f43", "#ffd23d", "#3ddc78", "#35b8ff", "#8a6bff", "#ff5fd2"];
+      const t = P.words = el(all, "text", { x: 0, y: 0, "text-anchor": "middle", "font-weight": 800, fill: look === "own" ? own2 : ink, transform: (BED ? "translate(432 564)" : "matrix(.976 .221 -.746 .667 118 572)") + (o.flip ? " scale(-1 1)" : "") });
       if (o.wordsLine) set(t, { stroke: light(look === "own" ? own2 : look && look !== "plain" ? c1 : ink) > 0.6 || (look && look !== "plain" && look !== "own") ? INK : "#ffffff", "stroke-width": 7, "stroke-linejoin": "round", "paint-order": "stroke" });
       const font = o.wordsFont || o.font, words = [...String(o.words).slice(0, 40)];
       t.style.fontFamily = font ? `"${font}", "Segoe UI", sans-serif` : own && T.font || '"Segoe UI", system-ui, sans-serif';
@@ -329,7 +516,7 @@
       else t.textContent = words.join("");
       t.style.whiteSpace = "pre";
       // (as big as fits; measured again once its font's here)
-      const fit = () => { set(t, { "font-size": 30 }); const w = t.getComputedTextLength ? t.getComputedTextLength() : 0; if (w > 225) set(t, { "font-size": (30 * 225 / w).toFixed(2) }); };
+      const fit = () => { const big = BED ? 44 : 30, room = BED ? 420 : 225; set(t, { "font-size": big }); const w = t.getComputedTextLength ? t.getComputedTextLength() : 0; if (w > room) set(t, { "font-size": (big * room / w).toFixed(2) }); };
       fit(); P.fit = fit;
     }
     const kit = P.kit = { keyboard: el(all, "g"), slab: el(all, "g"), mat: el(all, "g"), mouse: el(all, "g"), pad: el(all, "g"), bongos: el(all, "g") };
@@ -344,12 +531,19 @@
       const g = el(all, "g", { id: "arm" + s }), a = { g, fill: el(g, "path", { fill: F.base }) };
       a.sock = sock !== F.base ? el(g, "path", { fill: sock }) : null;
       a.line = el(g, "path", { fill: "none", stroke: L, "stroke-width": W, "stroke-linecap": "round", "stroke-linejoin": "round" });
+      a.claw = claw(g, 0, 0, 1.08);
       return a;
     });
     // (what it's wearing goes with its head; glasses with its face)
     P.on = el(all, "g", { id: "worn" });
     P.earOf = { kind, over, d: EARS[kind], fill: (i) => over ? F.ear || F.base : earIn(i) };
     wear(o, c1, c2, L, eyeAt, eyeY);
+    // (a little table beside its bed, for what it knocks off)
+    if (BED) {
+      P.stand = el(all, "g", { class: "off" }); all.insertBefore(P.stand, P.arms[0].g);
+      el(P.stand, "path", Object.assign({}, st, { d: "M -34 446 L -48 640 L -22 640 L -10 446 Z M 50 446 L 62 640 L 88 640 L 74 446 Z", fill: "#a87444" }));
+      el(P.stand, "path", Object.assign({}, st, { d: "M -64 432 A 84 17 0 0 1 104 432 L 104 446 A 84 17 0 0 1 -64 446 Z", fill: "#cf9d68" }));
+    }
     // (what it knocks off the desk, one at a time: under its paw)
     P.shove = el(all, "g", { class: "off" }); all.insertBefore(P.shove, P.arms[0].g);
     P.things = [
@@ -359,24 +553,82 @@
       (g) => { el(g, "path", { d: "M -24 -80 L 24 -80 C 24 -46 14 -34 6 -32 L 6 -14 L 22 -8 L 22 2 L -22 2 L -22 -8 L -6 -14 L -6 -32 C -14 -34 -24 -46 -24 -80 Z", fill: "#ffd24a" }); el(g, "path", { d: "M 0 -72 L 4 -62 L 14 -62 L 6 -55 L 9 -45 L 0 -51 L -9 -45 L -6 -55 L -14 -62 L -4 -62 Z", fill: "#fff3c4" }); },
     ].map((draw) => { const g = el(P.shove, "g", { class: "off", stroke: L, "stroke-width": 8, "stroke-linejoin": "round" }); draw(g); return g; });
     // (a sign held up: words of yours, or one of these, another each time)
+    const plank = hexOf(o.signBoard, "#e9c48c"), plank2 = o.signBoard && plank !== "#e9c48c" ? mix(plank, INK, light(plank) > 0.25 ? 0.24 : 0) : "#c98d52";
     P.sign = el(el(all, "g", { "clip-path": "url(#above)" }), "g", { class: "off" });
-    el(P.sign, "path", { d: "M 556 430 L 520 130", stroke: L, "stroke-width": 27, "stroke-linecap": "round" }); el(P.sign, "path", { d: "M 556 430 L 520 130", stroke: "#c98d52", "stroke-width": 11, "stroke-linecap": "round" });
-    el(P.sign, "path", { d: "M 322 48 L 706 38 L 712 166 L 328 178 Z", fill: "#e9c48c", stroke: L, "stroke-width": W, "stroke-linejoin": "round" }); el(P.sign, "path", { d: "M 344 66 L 392 64 M 640 152 L 690 150", stroke: "#c98d52", "stroke-width": 5, "stroke-linecap": "round" });
+    el(P.sign, "path", { d: "M 556 430 L 520 130", stroke: L, "stroke-width": 27, "stroke-linecap": "round" }); el(P.sign, "path", { d: "M 556 430 L 520 130", stroke: plank2, "stroke-width": 11, "stroke-linecap": "round" });
+    el(P.sign, "path", { d: "M 322 48 L 706 38 L 712 166 L 328 178 Z", fill: plank, stroke: L, "stroke-width": W, "stroke-linejoin": "round" }); el(P.sign, "path", { d: "M 344 66 L 392 64 M 640 152 L 690 150", stroke: plank2, "stroke-width": 5, "stroke-linecap": "round" });
     P.signText = el(P.sign, "g", { transform: "rotate(-1.5 517 108)" });
-    el(P.sign, "path", { d: "M 510 470 C 498 380 506 330 542 326 C 582 324 596 372 594 470 Z", fill: F.base, stroke: L, "stroke-width": W }); if (sock !== F.base) el(P.sign, "path", { d: "M 507 382 C 508 346 520 331 542 330 C 568 330 582 350 588 382 Z", fill: sock });
-    el(P.sign, "path", { d: "M 530 332 L 532 352 M 552 330 L 554 351", stroke: L, "stroke-width": 5, "stroke-linecap": "round" });
+    P.signPaw = el(P.sign, "g");
+    el(P.signPaw, "path", { d: F.claws ? "M 510 470 C 506 410 520 400 548 400 C 578 400 592 410 590 470 Z" : "M 510 470 C 498 380 506 330 542 326 C 582 324 596 372 594 470 Z", fill: F.base, stroke: L, "stroke-width": W }); if (sock !== F.base) el(P.signPaw, "path", { d: "M 507 382 C 508 346 520 331 542 330 C 568 330 582 350 588 382 Z", fill: sock }); claw(P.signPaw, 548, 366, 1.14, 4);
+    el(P.signPaw, "path", { d: "M 530 332 L 532 352 M 552 330 L 554 351", stroke: L, "stroke-width": 5, "stroke-linecap": "round" });
     P.say = (text) => {
       P.signText.replaceChildren();
-      const words = String(text).trim().slice(0, 60).split(/\s+/), all2 = words.join(" "), rows = all2.length > 30 ? 3 : all2.length > 13 ? 2 : 1, lines = [];
-      // (over as many lines as it needs, as even as they'll go)
-      let left = words, k = rows;
-      while (k > 1 && left.length > 1) { const aim = left.join(" ").length / k; let n = 1; while (n < left.length - (k - 2) - 1 && Math.abs(left.slice(0, n + 1).join(" ").length - aim) <= Math.abs(left.slice(0, n).join(" ").length - aim)) n++; lines.push(left.slice(0, n).join(" ")); left = left.slice(n); k--; }
-      lines.push(left.join(" "));
-      print(P.signText, lines, 517, 108, 350, lines.length > 2 ? 36 : lines.length > 1 ? 48 : 62, "#2b1d10");
+      const said = String(text).trim().slice(0, 60).replace(/\s+/g, " "), lines = wrap(said, said.length > 30 ? 3 : said.length > 13 ? 2 : 1);
+      print(P.signText, lines, 517, 108, 350, lines.length > 2 ? 36 : lines.length > 1 ? 48 : 62, hexOf(o.signInk, light(plank) > 0.35 ? "#2b1d10" : "#ffffff"), o.signFont, 122);
     };
 
+    // (what it does when someone's banned or timed out: each held in the paw that isn't on the mouse)
+    {
+      const s = { stroke: L, "stroke-width": W, "stroke-linejoin": "round", "stroke-linecap": "round" }, A = P.acts = {}, box = el(all, "g"), over = A.over = el(box, "g", { "clip-path": "url(#above)" });
+      const fist = (g) => { el(g, "path", Object.assign({}, s, { d: F.claws ? "M 510 560 L 510 440 C 508 410 520 400 548 400 C 578 400 592 410 590 440 L 590 560 Z" : "M 510 560 L 510 440 C 498 380 506 330 542 326 C 582 324 596 372 594 440 L 594 560 Z", fill: F.base })); if (sock !== F.base) el(g, "path", { d: "M 507 382 C 508 346 520 331 542 330 C 568 330 582 350 588 382 Z", fill: sock }); if (!F.claws) el(g, "path", { d: "M 530 332 L 532 352 M 552 330 L 554 351", stroke: L, "stroke-width": 5, "stroke-linecap": "round" }); claw(g, 548, 366, 1.14, 4); };
+      // (the ban hammer: a big one, in both paws. Behind its back first, up over its head, then slammed down in front of it)
+      {
+        // (its head: a round barrel, drawn as it's tipped. 0: its striking face at you; 90: face down; under 0: tipped back)
+        const R = 86, H = 66, head = (g) => {
+          const bits = [[-1, -0.5, "#aeb5c6"], [-0.5, 0.5, "#ff3048"], [0.5, 1, "#aeb5c6"]].map(([a, b, fill]) => ({ a, b, e: el(g, "path", Object.assign({}, s, { fill })) }));
+          const cap = el(g, "ellipse", Object.assign({}, s, { rx: R, fill: "#c9cfdd" })), disc = el(g, "ellipse", { rx: R * 0.76, fill: "#ff3048", stroke: L, "stroke-width": 6 });
+          return (tip) => {
+            const a = tip * Math.PI / 180, sn = Math.sin(a), cs = Math.cos(a), ry = Math.max(0.5, Math.abs(cs) * R), n = (v) => v.toFixed(1), end = cs >= 0 ? 1 : -1;
+            for (const b of cs >= 0 ? bits : [...bits].reverse()) { g.insertBefore(b.e, cap); const y0 = Math.min(b.a * sn, b.b * sn) * H, y1 = Math.max(b.a * sn, b.b * sn) * H; set(b.e, { d: `M ${-R} ${n(y0)} A ${R} ${n(ry)} 0 0 1 ${R} ${n(y0)} L ${R} ${n(y1)} A ${R} ${n(ry)} 0 0 1 ${-R} ${n(y1)} Z` }); }
+            set(cap, { cy: n(end * sn * H), ry: n(ry), fill: end > 0 ? "#c9cfdd" : "#d6dbe6" }); set(disc, { cy: n(end * sn * H), ry: n(ry * 0.76), class: end > 0 && ry > 8 ? "" : "off" });
+          };
+        };
+        A.rear = el(seen, "g"); seen.insertBefore(A.rear, P.cat); A.behind = el(A.rear, "g", { class: "off" }); A.tipBehind = head(A.behind);
+        A.grips = (A.fore = el(over, "g"), [0, 1]).map(() => [el(A.fore, "path", { fill: "none", stroke: L, "stroke-width": 84, "stroke-linecap": "round", class: "off" }), el(A.fore, "path", { fill: "none", stroke: F.base, "stroke-width": 66, "stroke-linecap": "round", class: "off" })]);
+        A.holds = el(box, "g"); A.hammer = el(A.holds, "g", { class: "off" });
+        A.shaft = [[42, L], [24, "#c98d52"]].map(([w, c]) => el(A.hammer, "path", { stroke: c, "stroke-width": w, "stroke-linecap": "round" }));
+        A.paws = [0, 1].map(() => { const g = el(A.holds, "g", { class: "off" }); el(g, "ellipse", Object.assign({}, s, { cx: 0, cy: 0, rx: 43, ry: 33, fill: sock })); el(g, "path", { d: "M -14 -22 L -12 -5 M 10 -23 L 11 -6", stroke: L, "stroke-width": 5, "stroke-linecap": "round" }); claw(g, 0, 0, 0.95, 0); return g; });
+        A.front = el(A.holds, "g", { class: "off" }); A.tipFront = head(A.front);
+        // (its lightning: gathering while it crouches, all over it at the top, and out along the ground as it lands)
+        A.zap = el(box, "g", { class: "off" }); A.bolts = [[17, L], [10, "#4fd0ff"], [4, "#ffffff"]].map(([w, c]) => el(A.zap, "path", { fill: "none", stroke: c, "stroke-width": w, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+        A.glare = el(P.face, "g", { class: "off" }); for (const [i, x] of eyeAt.entries()) { el(A.glare, "ellipse", { cx: x, cy: eyeY, rx: 19, ry: 15, fill: "#ffffff", stroke: "#4fd0ff", "stroke-width": 7 }); el(A.glare, "path", { d: i ? `M ${x + 26} ${eyeY - 34} L ${x - 22} ${eyeY - 19}` : `M ${x - 26} ${eyeY - 34} L ${x + 22} ${eyeY - 19}`, stroke: ink, "stroke-width": 7, "stroke-linecap": "round" }); }
+        // (the jolt as it lands)
+        A.jolt = el(box, "g", { class: "off" }); { const d = [-168, -148, -124, -56, -32, -12].map((a) => { const x = Math.cos(a * Math.PI / 180), y = Math.sin(a * Math.PI / 180); return `M ${(x * 330).toFixed(1)} ${(y * 235).toFixed(1)} L ${(x * 410).toFixed(1)} ${(y * 300).toFixed(1)}`; }).join(" "); el(A.jolt, "path", { d, stroke: L, "stroke-width": 26, "stroke-linecap": "round" }); el(A.jolt, "path", { d, stroke: "#ffd23d", "stroke-width": 13, "stroke-linecap": "round" }); }
+        // (and the bang as it lands, then its smoke: they hide it going back to its place)
+        A.bang = el(box, "g", { class: "off" }); A.blasts = [["#ff3048", 1], ["#ff9a2e", 0.8], ["#ffd23d", 0.6]].map(([fill, k], n) => el(A.bang, "path", Object.assign({}, s, { fill, d: "M " + [...Array(28)].map((_, j) => { const a = (j + n * 0.5) * Math.PI / 14, q = k * (j % 2 ? 0.7 : 0.9 + 0.1 * Math.sin(j * 5.7)); return `${(Math.cos(a) * 375 * q).toFixed(1)} ${(Math.sin(a) * 282 * q).toFixed(1)}`; }).join(" L ") + " Z" })));
+        A.smoke = el(box, "g", { class: "off" }); A.puffs = [];
+        for (let j = 0; j < 17; j++) { const ring = j < 10 ? 1 : j < 16 ? 0.5 : 0, a = j * Math.PI * 2 / (ring === 1 ? 10 : 6) + ring, e = el(A.smoke, "g"); for (const [w, c] of [[2 * W, L], [0, j % 3 ? "#ffffff" : "#e4e6ee"]]) for (const [x, y, q] of [[0, 0, 74], [-54, 18, 50], [54, 16, 52], [-22, -40, 48], [30, -36, 46]]) el(e, "circle", { cx: x, cy: y, r: q + w / 2, fill: c }); A.puffs.push({ e, a, x: Math.cos(a) * 262 * ring, y: Math.sin(a) * 178 * ring, late: (j * 7 % 5) * 45 }); }
+      }
+      // (a card held up: red, or yellow for a timeout)
+      A.card = el(over, "g", { class: "off" }); { const c = el(A.card, "g", { transform: "rotate(9 548 250)" }); A.cardFill = el(c, "rect", Object.assign({}, s, { x: 494, y: 152, width: 108, height: 160, rx: 12, fill: "#ff3048" })); el(c, "path", { d: "M 512 176 L 512 236", stroke: "#ffffff", "stroke-opacity": 0.55, "stroke-width": 9, "stroke-linecap": "round" }); } fist(A.card);
+      // (its watch: an arm across, and a paw tapping it)
+      A.watch = el(over, "g", { class: "off" });
+      fist(A.watch);
+      el(A.watch, "path", { d: "M 508 434 Q 552 448 596 434", fill: "none", stroke: L, "stroke-width": 40 }); el(A.watch, "path", { d: "M 508 434 Q 552 448 596 434", fill: "none", stroke: c1, "stroke-width": 24 });
+      el(A.watch, "circle", Object.assign({}, s, { cx: 550, cy: 428, r: 38, fill: "#ffffff" })); A.hand = el(A.watch, "path", { d: "M 550 428 L 550 402", stroke: "#ff3048", "stroke-width": 6, "stroke-linecap": "round" }); el(A.watch, "path", { d: "M 550 428 L 565 436", stroke: L, "stroke-width": 7, "stroke-linecap": "round" });
+      // (the other paw, coming across to it)
+      A.tap = el(over, "g", { class: "off" }); const reach = "M 300 640 C 330 520 390 440 474 424";
+      el(A.tap, "path", { d: reach, fill: "none", stroke: L, "stroke-width": 82, "stroke-linecap": "round" }); el(A.tap, "path", { d: reach, fill: "none", stroke: F.base, "stroke-width": 64, "stroke-linecap": "round" });
+      if (sock !== F.base) el(A.tap, "path", { d: "M 452 430 L 474 424", fill: "none", stroke: sock, "stroke-width": 64, "stroke-linecap": "round" });
+      claw(A.tap, 466, 424, 0.8, 70);
+      // (a pair of shades, down from above)
+      const [ea, eb] = eyeAt, mid = (ea + eb) / 2, u = 8.4 * (eb - ea + 20) / 152, v = 6.6, rows = ["######################", ".#########..#########.", ".##o#o####..##o#o####.", ".###o#o###..###o#o###.", "..#######....#######.."];
+      A.shades = el(P.face, "g", { class: "off" });
+      for (const c of ["#", "o"]) el(A.shades, "path", { fill: c === "o" ? "#ffffff" : "#08070a", d: rows.map((l, y) => [...l].map((k, x) => k === "." || (c === "o" && k !== "o") ? "" : `M ${(mid - u * 11 + x * u).toFixed(1)} ${(eyeY - 17 - (F.dog && !gap ? 13 : 0) + y * v).toFixed(1)} h ${(u + 0.3).toFixed(2)} v ${v + 0.3} h ${(-u - 0.3).toFixed(2)} Z`).join(" ")).join(" ") });
+      if (F.pale) A.shades.style.filter = "drop-shadow(0 0 1.5px #ffffff)";
+      A.eyes = eyeBox;
+      // (what's shouted: big letters with a line around them)
+      A.words = el(all, "g", { class: "off" }); A.said = "";
+      A.shout = (text, x, y, size, fill, turn, big, font, w) => {
+        if (A.said !== text) { A.said = text; A.words.replaceChildren(); A.pop = el(A.words, "g"); if (text) print(A.pop, [text], 0, 0, w || 9999, size, hexOf(o.sayInk, fill), o.sayFont || font); for (const e of A.pop.querySelectorAll("text")) set(e, { stroke: L, "stroke-width": size > 100 ? 22 : 14, "stroke-linejoin": "round", "paint-order": "stroke" }); }
+        A.words.setAttribute("class", big > 0.02 ? "" : "off"); set(A.pop, { transform: `translate(${x} ${y}) rotate(${(o.flip ? -turn : turn).toFixed(1)}) scale(${Math.max(0.01, big).toFixed(3)})` });
+      };
+      A.hidden = () => { for (const g of A.grips.flat().concat(A.paws, A.front, A.jolt, A.zap, A.glare)) g.setAttribute("class", "off"); for (const k of ["hammer", "behind", "bang", "smoke", "card", "watch", "tap", "shades", "words"]) A[k].setAttribute("class", "off"); A.eyes.setAttribute("class", ""); P.sign.setAttribute("class", "off"); svg.style.transform = ""; };
+    }
+
     // (what it's thinking while it makes up its mind about a song: a note, some dots, a question, and then a heart)
-    P.think = el(all, "g", { class: "off" });
+    // (behind the pet itself, so nothing it does is ever behind its thoughts)
+    P.think = el(all, "g", { class: "off" }); all.insertBefore(P.think, P.seen);
     P.puffs = [[268, 186, 7], [244, 160, 11]].map(([cx, cy, r]) => el(P.think, "circle", { cx, cy, r, fill: "#ffffff", stroke: L, "stroke-width": 6 }));
     P.cloud = el(P.think, "g");
     el(P.cloud, "path", { d: "M -34 26 C -62 30 -70 -2 -46 -12 C -46 -40 -10 -48 4 -30 C 24 -46 54 -30 46 -8 C 66 4 54 32 30 26 C 16 40 -18 40 -34 26 Z", fill: "#ffffff", stroke: L, "stroke-width": 7, "stroke-linejoin": "round" });
@@ -388,11 +640,13 @@
       P.thought = [note, dots, ask, yes]; }
 
     P.bits = el(all, "g");
-    const faces = [...new Set([o.font, o.words && o.wordsFont].filter(Boolean))];
+    // (its dust, behind it)
+    P.dust = el(all, "g"); all.insertBefore(P.dust, P.on);
+    const faces = [...new Set([o.font, o.words && o.wordsFont, o.signFont, o.bookFont, o.sayFont].filter(Boolean))];
     if (faces.length && !document.getElementById("gf")) { const l = document.createElement("link"); l.id = "gf"; l.rel = "stylesheet"; document.head.appendChild(l); }
     const gf = document.getElementById("gf");
     if (gf) {
-      gf.onload = () => { if (P.fit && document.fonts) Promise.all(faces.map((f) => document.fonts.load(`800 30px "${f}"`))).then(() => P.fit && P.fit(), () => {}); };
+      gf.onload = () => { if (document.fonts) Promise.all(faces.map((f) => document.fonts.load(`800 30px "${f}"`))).then(() => { if (P.fit) P.fit(); for (const f of P.fits || []) f(); }, () => {}); };
       const href = faces.length ? "https://fonts.googleapis.com/css2?" + faces.map((f) => "family=" + encodeURIComponent(f).replace(/%20/g, "+") + (ONE.includes(f) ? "" : ":wght@400;700;800")).join("&") + "&display=swap" : "";
       if (gf.getAttribute("href") !== href) gf.href = href; else gf.onload();
     }
@@ -414,7 +668,7 @@
     // glasses, on its eyes wherever they are
     const w = o.glasses, [a, b] = eyeAt, y = eyeY, mid = (a + b) / 2, sz = big3(o.specSize), thin = { stroke: L, "stroke-width": 6, "stroke-linecap": "round", "stroke-linejoin": "round" };
     if (w && w !== "none") {
-      const g = P.specs = el(P.face, "g"), R = 29 * sz, arms = (mid - a > R + 3 ? `M ${a + R} ${y - 2} Q ${mid} ${y - 14} ${b - R} ${y - 2}` : "") + (R < 56 ? ` M ${a - R} ${y - 4} L ${a - 62} ${y - 12}` : "") + (R < 60 ? ` M ${b + R} ${y - 2} L ${b + 66} ${y - 4}` : "");
+      const g = P.specs = el(P.face, "g"), R = 29 * sz, arms = (mid - a > R + 3 ? `M ${a + R} ${y - 2} Q ${mid} ${y - 14} ${b - R} ${y - 2}` : "") + (R < 56 && !F.frog ? ` M ${a - R} ${y - 4} L ${a - 62} ${y - 12}` : "") + (R < 60 && !F.frog ? ` M ${b + R} ${y - 2} L ${b + 66} ${y - 4}` : "");
       if (w === "glasses") {
         for (const x of [a, b]) el(g, "circle", Object.assign({}, thin, { cx: x, cy: y, r: R, fill: c1, "fill-opacity": 0.2 }));
         el(g, "path", Object.assign({}, thin, { d: arms, fill: "none" }));
@@ -422,10 +676,11 @@
         el(g, "path", Object.assign({}, thin, { d: arms, fill: "none" }));
         for (const x of [a, b]) el(g, "path", Object.assign({}, thin, { d: `M ${x} ${y + 33} C ${x - 62} ${y - 6} ${x - 32} ${y - 52} ${x} ${y - 17} C ${x + 32} ${y - 52} ${x + 62} ${y - 6} ${x} ${y + 33} Z`, fill: "#ff5f8f", "fill-opacity": 0.88, transform: `translate(${x} ${y}) scale(${sz}) translate(${-x} ${-y})` }));
       } else if (w === "3d") {
-        el(g, "path", Object.assign({}, thin, { d: `M ${a - 38} ${y - 27} L ${b + 38} ${y - 27} L ${b + 38} ${y + 25} L ${b - 26} ${y + 25} Q ${mid} ${y - 18} ${a + 26} ${y + 25} L ${a - 38} ${y + 25} Z${sz < 1.4 ? ` M ${b + 38} ${y - 10} L ${b + 66} ${y - 7}` : ""}`, fill: "#ffffff" }));
+        el(g, "path", Object.assign({}, thin, { d: `M ${a - 38} ${y - 27} L ${b + 38} ${y - 27} L ${b + 38} ${y + 25} L ${b - 26} ${y + 25} Q ${mid} ${y - 18} ${a + 26} ${y + 25} L ${a - 38} ${y + 25} Z${sz < 1.4 && !F.frog ? ` M ${b + 38} ${y - 10} L ${b + 66} ${y - 7}` : ""}`, fill: "#ffffff" }));
         [[a, "#ff3b4e"], [b, "#2f9bff"]].forEach(([x, c]) => el(g, "rect", { x: x - 27, y: y - 17, width: 52, height: 33, rx: 4, fill: c, stroke: L, "stroke-width": 4 }));
       } else if (w === "patch") {
-        el(g, "path", Object.assign({}, thin, { d: `M ${b - (b - a + 58) / sz} ${y - 46 / sz} L ${b + 100 / sz} ${y + 22 / sz}`, fill: "none" }));
+        // (a frog's eyes stick up: there's nothing beside them for a strap or an arm to go around)
+        if (!F.frog) el(g, "path", Object.assign({}, thin, { d: `M ${b - (b - a + 58) / sz} ${y - 46 / sz} L ${b + 100 / sz} ${y + 22 / sz}`, fill: "none" }));
         el(g, "path", { d: `M ${b - 32} ${y - 24} Q ${b} ${y - 34} ${b + 32} ${y - 14} C ${b + 30} ${y + 22} ${b + 10} ${y + 34} ${b - 4} ${y + 32} C ${b - 24} ${y + 24} ${b - 34} ${y + 4} ${b - 32} ${y - 24} Z`, fill: "#17141d", stroke: L, "stroke-width": 5, "stroke-linejoin": "round" });
         if (F.pale) g.style.filter = "drop-shadow(0 0 1.5px #ffffff)";
       } else if (w === "monocle") {
@@ -444,7 +699,7 @@
     if (P.specs && ["3d", "shades", "monocle", "patch"].includes(w)) { const one = w === "monocle" || w === "patch", x = one ? b : mid; set(P.specs, { transform: `translate(${x} ${y}) scale(${(one ? sz : 1 + (sz - 1) * 0.38).toFixed(3)} ${sz}) translate(${-x} ${-y})` }); }
     if (o.nightwear === "mask" || o.nightwear === "both") {
       const g = P.mask = el(P.face, "g", { class: "off" }), d = `M ${a - 44} ${y - 20} Q ${mid} ${y - 38} ${b + 44} ${y - 20} C ${b + 52} ${y + 14} ${b + 24} ${y + 36} ${b - 6} ${y + 32} C ${b - 30} ${y + 30} ${mid + 18} ${y + 6} ${mid} ${y + 6} C ${mid - 18} ${y + 6} ${a + 30} ${y + 30} ${a + 6} ${y + 32} C ${a - 24} ${y + 36} ${a - 52} ${y + 14} ${a - 44} ${y - 20} Z`;
-      el(g, "path", { d: `M ${a - 42} ${y - 4} L ${a - 74} ${y - 14} M ${b + 42} ${y - 4} L ${b + 112} ${y - 12}`, fill: "none", stroke: L, "stroke-width": 11, "stroke-linecap": "round" });
+      if (!F.frog) el(g, "path", { d: `M ${a - 42} ${y - 4} L ${a - 74} ${y - 14} M ${b + 42} ${y - 4} L ${b + 112} ${y - 12}`, fill: "none", stroke: L, "stroke-width": 11, "stroke-linecap": "round" });
       el(g, "path", { d, fill: c1, stroke: L, "stroke-width": 7, "stroke-linejoin": "round" });
       for (const x of [a, b]) el(g, "path", { d: `M ${x - 18} ${y - 2} Q ${x} ${y + 15} ${x + 18} ${y - 2} M ${x - 13} ${y + 6} L ${x - 18} ${y + 13} M ${x} ${y + 8} L ${x} ${y + 17} M ${x + 13} ${y + 6} L ${x + 18} ${y + 13}`, fill: "none", stroke: L, "stroke-width": 5, "stroke-linecap": "round" });
     }
@@ -507,9 +762,11 @@
   function hat(w, c1, c2, L, st, pale) {
     if (!w || w === "none") return;
     // (how big each is, across and up: they sit on top of its head, between its ears. Only the beanie's pulled down over it)
-    const [sx, sy, up] = { beanie: [0.84, 0.76, 6], santa: [1, 1, 0], nightcap: [1, 1, 0], crown: [0.46, 0.56, -20], cowboy: [0.52, 0.6, -30], wizard: [0.5, 0.6, -30], tophat: [0.5, 0.56, -28], chef: [0.52, 0.6, -24], propeller: [0.5, 0.62, -24] }[w] || [0.84, 0.84, -4];
+    const [ax, ay, up] = { beanie: [0.84, 0.76, 6], santa: [1, 1, 0], nightcap: [1, 1, 0], crown: [0.46, 0.56, -20], cowboy: [0.52, 0.6, -30], wizard: [0.5, 0.6, -30], tophat: [0.5, 0.56, -28], chef: [0.52, 0.6, -24], propeller: [0.5, 0.62, -24] }[w] || [0.84, 0.84, -4], at = F.frog ? { beanie: 0.33, santa: 0.4, nightcap: 0.4 }[w] || 0.5 : 1;
+    // (a frog's is a small one, between its eyes)
+    const sx = ax * at, sy = ay * at;
     st = Object.assign({}, st, { "stroke-width": +(W / Math.sqrt(sx * sy)).toFixed(1) });
-    const g = el(P.on, "g", { transform: `translate(497 235) rotate(26) translate(0 ${up}) scale(${sx} ${sy})` }), add = (d, fill, more) => el(g, "path", Object.assign({}, st, { d, fill }, more)), ball = (cx, cy, r, fill) => el(g, "circle", Object.assign({}, st, { cx, cy, r, fill }));
+    const g = el(P.on, "g", { transform: `translate(${F.frog ? "428 190" : "497 235"}) rotate(${F.frog ? 17 : 26}) translate(0 ${up * at}) scale(${sx} ${sy})` }), add = (d, fill, more) => el(g, "path", Object.assign({}, st, { d, fill }, more)), ball = (cx, cy, r, fill) => el(g, "circle", Object.assign({}, st, { cx, cy, r, fill }));
     const line = (d, c, wd) => el(g, "path", { d, fill: "none", stroke: c, "stroke-width": wd, "stroke-linecap": "round", "stroke-linejoin": "round" });
     const DOME = "M -206 66 C -214 -34 -116 -74 -12 -74 C 94 -74 188 -36 180 60 Z", BAND = "M -218 50 Q -14 2 190 42 L 188 84 Q -14 46 -214 94 Z", BRIM = "M -268 34 C -190 52 -90 44 -14 40 C 70 44 160 50 238 26 C 226 78 120 78 -14 70 C -140 80 -250 88 -268 34 Z";
     let inside = c1, holes = w === "beanie";
@@ -533,7 +790,7 @@
     if (!holes) return;
     // its ears, out through it (ones that hang down lie over it)
     const E = P.earOf, defs = svg.querySelector("defs");
-    for (const i of [0, 1]) {
+    if (E.kind !== "none") for (const i of [0, 1]) {
       const to = el(P.on, "g"); P.ears[i].push(to);
       if (E.over) { el(to, "path", Object.assign({}, st, { d: E.d[i], fill: E.fill(i) })); if (E.kind === "curls") { set(to.firstChild, { fill: L, "stroke-width": W * 2 }); el(to, "path", { d: E.d[i], fill: E.fill(i) }); } continue; }
       const up = el(to, "g", { transform: i ? "translate(7 -10)" : "translate(-3 -14)" }), at = i ? "translate(-7 6) rotate(52.6)" : "translate(-6 12) rotate(2)", rx = i ? 49 : 45, hole = el(defs, "clipPath", { id: "hole" + i });
@@ -547,13 +804,40 @@
   // (the keys, the way the pet sees them: upside down to you, its left-hand ones on its left)
   function keyboard(g, flip, L, B) {
     P.keys = {};
+    const how = O.shape, line = { stroke: L, "stroke-width": 5, "stroke-linejoin": "round" };
+    // (what they sit in: its front edge, then its top)
+    const tray = (names) => {
+      const dx = SW ? -190 : 0, lo = Math.min(...names.map((n) => uOf(n) - KEYS[n][2] / 2)) - 13, hi = Math.max(...names.map((n) => uOf(n) + KEYS[n][2] / 2)) + 13, top = light(B.body) < 0.35 ? mix(B.body, "#ffffff", 0.2) : mix(B.body, INK, 0.16);
+      const t = el(g, "g", { transform: `matrix(1 .24 -.2 1 ${600 + dx} ${487 + dx * 0.181})` }), at = { x: lo, width: hi - lo, height: 143, rx: how === "round" ? 34 : 15 };
+      el(t, "rect", Object.assign({}, line, at, { y: -23, "stroke-width": 7, fill: mix(top, INK, 0.35) })); el(t, "rect", Object.assign({}, line, at, { y: -34, "stroke-width": 7, fill: top }));
+    };
+    const all = Object.keys(KEYS);
+    // (in a case it's bigger: brought in, so all of it's in the picture)
+    if (["split", "case", "caps", "round"].includes(how)) g = el(g, "g", { transform: `translate(${SW ? 430 : 620} 440) scale(.86) translate(${SW ? -430 : -620} -440)` });
+    if (how === "split") { tray(all.filter((n) => KEYS[n][0] > -80)); tray(all.filter((n) => KEYS[n][0] <= -80)); }
+    else if (["case", "caps", "round"].includes(how)) tray(all);
     let i = 0;
     for (const n in KEYS) {
       const fill = B.key(i, n), inkOf = B.ink(i++);
-      const [x, y] = keyAt(n), [, , w, h] = KEYS[n], k = el(g, "g", { transform: `matrix(1 .24 -.2 1 ${x} ${y})` });
-      const box = el(k, "rect", { x: -w / 2, y: -h / 2, width: w, height: h, rx: Math.min(B.rx, h / 2), fill, stroke: L, "stroke-width": 5 });
-      const s = +n ? 0.86 : 1.12;
-      const t = GLYPH[n] ? el(k, "path", { d: GLYPH[n], fill: "none", stroke: inkOf, "stroke-width": +n ? 4 : 5, "stroke-linecap": "round", "stroke-linejoin": "round", transform: `rotate(180) scale(${flip ? -s : s} ${s})` }) : null;
+      const [x, y] = keyAt(n), [, , w, h] = KEYS[n], k = el(g, "g", { transform: `matrix(1 .24 -.2 1 ${x} ${y})` }), a = w / 2, b = h / 2, look = Object.assign({ fill }, line);
+      let box, s = +n ? 0.86 : 1.12, at = 0;
+      if (how === "caps") {
+        // (tall ones: their sides, then their smaller tops, up off them)
+        el(k, "rect", Object.assign({}, look, { x: -a, y: -b, width: w, height: h, rx: Math.min(B.rx, b), fill: mix(fill, INK, light(fill) < 0.3 ? 0.5 : 0.26) }));
+        box = el(k, "rect", { x: -a + 5, y: -b + 1, width: w - 10, height: h - 11, rx: Math.min(B.rx, b - 5), fill, stroke: L, "stroke-width": 3 }); s *= 0.8; at = -5;
+      } else if (how === "round") {
+        const wide = w > 60 ? w : h;
+        box = el(k, "rect", Object.assign({}, look, { x: -wide / 2, y: -b, width: wide, height: h, rx: b })); s *= 0.86;
+        el(k, "rect", { x: -wide / 2 + 5, y: -b + 5, width: wide - 10, height: h - 10, rx: b - 5, fill: "none", stroke: inkOf, "stroke-opacity": 0.35, "stroke-width": 2 });
+      } else if (how === "ears") {
+        // (each with two little ears)
+        const c = +n ? 6 : 9, q = Math.min(a, 23);
+        box = el(k, "path", Object.assign({}, look, { d: `M ${-a} ${-b + c + 5} L ${-q + 2} ${-b - 3} L ${-q + 2 + c * 1.5} ${-b + c} L ${q - 2 - c * 1.5} ${-b + c} L ${q - 2} ${-b - 3} L ${a} ${-b + c + 5} L ${a} ${b - 8} Q ${a} ${b} ${a - 8} ${b} L ${-a + 8} ${b} Q ${-a} ${b} ${-a} ${b - 8} Z` })); s *= 0.84; at = c / 2;
+      } else if (how === "hearts") {
+        const p = Math.min(w, 60) / 2 + 2, q = b + 3;
+        box = el(k, "path", Object.assign({}, look, { d: `M 0 ${q} C ${-p * 0.75} ${q * 0.45} ${-p * 1.25} ${-q * 0.1} ${-p * 0.86} ${-q * 0.72} C ${-p * 0.6} ${-q * 1.12} ${-p * 0.12} ${-q} 0 ${-q * 0.5} C ${p * 0.12} ${-q} ${p * 0.6} ${-q * 1.12} ${p * 0.86} ${-q * 0.72} C ${p * 1.25} ${-q * 0.1} ${p * 0.75} ${q * 0.45} 0 ${q} Z` })); s *= 0.66; at = -2;
+      } else box = el(k, "rect", Object.assign({}, look, { x: -a, y: -b, width: w, height: h, rx: Math.min(B.rx, b) }));
+      const t = GLYPH[n] ? el(k, "path", { d: GLYPH[n], fill: "none", stroke: inkOf, "stroke-width": +n ? 4 : 5, "stroke-linecap": "round", "stroke-linejoin": "round", transform: `translate(0 ${at}) rotate(180) scale(${flip ? -s : s} ${s})` }) : null;
       P.keys[n] = [box, t, fill, inkOf];
     }
   }
@@ -567,7 +851,7 @@
   }
   // (a picture of yours, filling w by h, turned by quarters)
   function picture(to, href, x, y, w, h, turn, flip) {
-    const side = turn % 180 !== 0, a = side ? h : w, b = side ? w : h;
+    const side = (turn || 0) % 180 !== 0, a = side ? h : w, b = side ? w : h;
     el(el(to, "g", { transform: `translate(${x + w / 2} ${y + h / 2})${flip ? " scale(-1 1)" : ""} rotate(${turn || 0})` }), "image", { href, x: -a / 2, y: -b / 2, width: a, height: b, preserveAspectRatio: "xMidYMid slice" });
   }
   // (the mouse pad: grey, your two colours, a pattern in them, or a picture of yours, the right way up for your viewers)
@@ -668,6 +952,13 @@
     const began = performance.now();
     try {
       const r = await (await fetch("/pet.json" + (LIVE ? "?live=1" : ""), { cache: "no-store" })).json();
+      // (the visualiser's pet: it only drums and nods to the song. No keys, mouse, controller or voice, and it's never away)
+      if (DANCE && r.o) {
+        Object.assign(r.o, { music: "drum", place: "desk", mode: "bongos", text: "", words: "", mic: false, sleep: 0, react: false, glow: "off", notes: false, idle: "sleep" });
+        // (one of those drifting past in space, in its bed: asleep, or looking about)
+        if (r.o.adrift) Object.assign(r.o, { place: r.o.adrift === "chair" ? "desk" : "bed", mode: "desk", music: "off", sleep: r.o.adrift === "awake" ? 0 : 1, idle: r.o.adrift === "asleep" ? "sleep" : r.o.adrift });
+        r.k = { n: [0, 0], h: [0, 0], z: [0, 3], g: [] }; r.m = { x: 0, y: 0 }; r.p = null; r.pago = null; r.v = null; r.idle = null;
+      }
       if (r.o && r.o.colours) {
         const sig = JSON.stringify(r.o);
         if (sig !== optsSig) { optsSig = sig; build(r.o); }
@@ -716,8 +1007,9 @@
   async function look() {
     try {
       const s = (await (await fetch("/now.json", { cache: "no-store" })).json()).suite || {};
-      off = !LIVE && Array.isArray(s.off) && s.off.includes("cat");
+      off = !LIVE && !DANCE && Array.isArray(s.off) && s.off.includes("cat");
       document.documentElement.style.display = off ? "none" : "";
+      if (DANCE) { setTimeout(look, 1000); return; }
       const at = [s.latest && s.latest.follow, s.latest && s.latest.sub, s.raid].map((x) => (x && Number(x.at)) || 0);
       if (seen && O && O.react && at.some((t, i) => t > seen[i])) { cheer = performance.now(); bits("heart", 9); }
       seen = at;
@@ -726,21 +1018,42 @@
       if (moment !== null && now > moment) event = { kind: s.moment.kind, at: performance.now() };
       if (moment !== null && now > moment && O && O.glow !== "off" && lights.length < 3) lights.push({ kind: s.moment.kind, at: 0 });
       moment = now;
+      // (someone banned or timed out: only that it happened. A run of them is one)
+      const m2 = s.modded ? Number(s.modded.at) || 0 : 0;
+      if (modAt !== null && m2 > modAt) banish(s.modded.kind, s.modded.which);
+      modAt = m2;
     } catch (e) {}
     setTimeout(look, 1000);
+  }
+
+  const BANS = { hammer: "Swings the Ban Hammer", shoo: "Sees Them Off", shades: "Deal With It", card: "Shows a Card", sign: "Holds Up a Sign" }, OUTS = { watch: "Taps Its Watch", no: "Shakes Its Head", card: "Shows a Card", sign: "Holds Up a Sign" };
+  const SAYS = { ban: ["Skill Issue", "Touch Grass", "And Stay Out", "Bye Bye", "Not Today"], timeout: ["Naughty Corner", "Think About It", "Go Take a Nap", "Back in a Bit", "Chill Zone"] };
+  const LASTS = 3800;
+  let modAt = null, act = null, lastAct = "";
+  function banish(kind, which) {
+    if (!O || O.bans === false || (act && !which && performance.now() - act.at < LASTS + 600)) return;
+    const all = kind === "timeout" ? OUTS : BANS, from = (kind === "timeout" ? O.outDo : O.banDo) || Object.keys(all);
+    let l = from.filter((k) => all[k] && !(k === "shades" && O.glasses === "shades"));
+    if (l.length > 1) l = l.filter((k) => k !== lastAct);
+    const k = which && all[which] ? which : l[Math.floor(Math.random() * l.length)];
+    if (!k) return;
+    lastAct = k; act = { kind, k, at: performance.now(), hits: 0 };
+    P.acts.hidden();
+    if (k === "sign") { const w = SAYS[kind === "timeout" ? "timeout" : "ban"]; P.say((O.says || {})[kind === "timeout" ? "outSign" : "banSign"] || w[Math.floor(Math.random() * w.length)]); }
+    if (k === "card") set(P.acts.cardFill, { fill: kind === "timeout" ? "#ffd23d" : "#ff3048" });
   }
 
   // hearts and Zs: each floats up and goes
   function bits(what, n, px, py) {
     for (let i = 0; i < n; i++) {
-      const e = what === "heart" ? el(P.bits, "path", { d: "M 0 6 C -18 -8 -8 -22 0 -11 C 8 -22 18 -8 0 6 Z", fill: O.colours[i % 2], stroke: INK, "stroke-width": 2.5 })
+      const e = what === "dust" ? el(P.dust, "path", { d: "M -24 10 A 14 14 0 0 1 -20 -14 A 18 18 0 0 1 12 -18 A 15 15 0 0 1 24 10 Z", fill: "#ffffff", stroke: INK, "stroke-width": 4, "stroke-opacity": 0.55 }) : what === "heart" ? el(P.bits, "path", { d: "M 0 6 C -18 -8 -8 -22 0 -11 C 8 -22 18 -8 0 6 Z", fill: O.colours[i % 2], stroke: INK, "stroke-width": 2.5 })
         : what === "crumb" ? el(P.bits, "circle", { cx: 0, cy: 0, r: 5, fill: "#d9a05b", stroke: INK, "stroke-width": 3 })
         : what === "cloud" ? el(P.bits, "path", { d: "M -24 10 A 14 14 0 0 1 -20 -14 A 18 18 0 0 1 12 -18 A 15 15 0 0 1 24 10 Z", fill: "#ffffff", stroke: INK, "stroke-width": 4, "stroke-opacity": 0.55 })
         : what === "wisp" ? el(P.bits, "circle", { cx: 0, cy: 0, r: 6, fill: "#ffffff", stroke: INK, "stroke-width": 3, "stroke-opacity": 0.45 })
         : what === "note" ? el(P.bits, "path", { d: "M -2 12 L -2 -16 L 14 -20 L 14 -10 L 3 -7 L 3 12 A 8 6 0 1 1 -2 7 Z", fill: O.colours[Math.floor(beat / 4) % 2 ? 1 : 0], stroke: INK, "stroke-width": 2.5, "stroke-linejoin": "round" })
         : el(P.bits, "path", { d: "M -8 -9 L 8 -9 L -8 9 L 8 9", fill: "none", stroke: "#ffffff", "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round" });
       if (what === "z") e.style.filter = "drop-shadow(0 1px 3px rgba(0,0,0,.8))";
-      float.push({ e, at: performance.now() + i * 90, x: px !== undefined ? px : what === "heart" ? 180 + Math.random() * 440 : 600, y: py !== undefined ? py : what === "heart" ? 230 - Math.random() * 90 : 210, k: 0.8 + Math.random() * 0.8, w: Math.random() * 6, fall: what === "crumb", life: what === "crumb" ? 700 : what === "heart" ? 1900 : 2800 });
+      float.push({ e, at: performance.now() + i * 90, x: px !== undefined ? px : what === "heart" ? 180 + Math.random() * 440 : 600, y: py !== undefined ? py : what === "heart" ? 230 - Math.random() * 90 : 210, k: 0.8 + Math.random() * 0.8, w: Math.random() * 6, fall: what === "crumb", life: what === "dust" ? 750 : what === "crumb" ? 700 : what === "heart" ? 1900 : 2800 });
     }
   }
 
@@ -771,17 +1084,149 @@
 
   // ---------- drawn, every frame ----------
   // (an arm out over the desk, from where it comes over the edge, c, to its paw)
+  const clawTo = (a, x, y, turn) => { if (a.claw) set(a.claw, { transform: `translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${turn}) scale(1.08)` }); };
   function reachTo(a, x, y, c, full) {
     const n1 = (v) => v.toFixed(2), a0 = c - 52, b0 = c + 50, ay = edge(a0) - 7, by = edge(b0) - 10, h = y - ay;
     const d = full ? `M ${n1(a0)} ${n1(ay)} C ${n1(lerp(a0, x - 34, 0.35))} ${n1(ay + h * 0.4)} ${n1(x - 39)} ${n1(y - h * 0.42)} ${n1(x - 37)} ${n1(y - 26)} C ${n1(x - 34)} ${n1(y + 9)} ${n1(x + 31)} ${n1(y + 9)} ${n1(x + 36)} ${n1(y - 24)} C ${n1(x + 42)} ${n1(y - h * 0.4)} ${n1(lerp(b0, x + 40, 0.25))} ${n1(by + h * 0.3)} ${n1(b0)} ${n1(by)}`
       : `M ${n1(a0)} ${n1(ay)} C ${n1(a0 + 4)} ${n1(ay + h * 0.55)} ${n1(x - 34)} ${n1(y)} ${n1(x)} ${n1(y)} C ${n1(x + 32)} ${n1(y)} ${n1(b0 - 1)} ${n1(by + h * 0.5)} ${n1(b0)} ${n1(by)}`;
     set(a.fill, { d: d + " Z" }); set(a.line, { d });
+    clawTo(a, x, y - 30, x < c ? 190 : 170);
     if (!a.sock) return;
     const k = 0.42, ly = y - h * k;
     set(a.sock, { d: full ? `M ${n1(x - 37)} ${n1(y - 30)} L ${n1(x - 37)} ${n1(y - 26)} C ${n1(x - 34)} ${n1(y + 9)} ${n1(x + 31)} ${n1(y + 9)} ${n1(x + 36)} ${n1(y - 24)} L ${n1(x + 37)} ${n1(y - 30)} Q ${n1(x)} ${n1(y - 44)} ${n1(x - 37)} ${n1(y - 30)} Z` : `M ${n1(lerp(x - 38, a0 + 3, k))} ${n1(ly)} C ${n1(x - 34)} ${n1(y - h * 0.14)} ${n1(x - 20)} ${n1(y)} ${n1(x)} ${n1(y)} C ${n1(x + 18)} ${n1(y)} ${n1(x + 32)} ${n1(y - h * 0.14)} ${n1(lerp(x + 36, b0 - 2, k))} ${n1(ly)} Z` });
   }
+  // the arm that grows out of its left side (the one on the mouse, and the one that knocks things off): its line, what
+  // closes it against the body, and its sock
+  function sideArm(x, y, sx, sy) {
+    const n1 = (v) => v.toFixed(2);
+    const by = edge(282) - 1;
+    const back = ` L 284 ${n1(edge(284) - 7)} L 238 ${n1(edge(238) - 7)} C 236 340 ${n1(sx - 15)} ${n1(sy + 54)} ${n1(sx + 9)} ${n1(sy + 6)}`;
+    const d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx - 26)} ${n1(sy + 31)} ${n1(x - 36)} ${n1(y - 92)} ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} C ${n1(x + 56)} ${n1(y - 50)} 244 ${n1(by + 22)} 282 ${n1(by)}`;
+    const cuff = `M ${n1(x - 32)} ${n1(y - 26)} L ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} L ${n1(x + 42)} ${n1(y - 20)} Q ${n1(x + 6)} ${n1(y - 42)} ${n1(x - 32)} ${n1(y - 26)} Z`;
+    return [d, back, cuff];
+  }
+  // the zoomies, planned, a bit different each time. As a real one does them: it freezes, low to the floor, and then it's
+  // off, too fast to see. It's a blur that's gone before it's at the edge, tears by a few times, and is back out of nowhere
+  function plan() {
+    const legs = [], any = (a, b) => a + Math.random() * (b - a), side = Math.random() < 0.5 ? 1 : -1;
+    const room = Math.max(930, Math.min(1500, 697 * innerWidth / Math.max(1, innerHeight))) / 2, C = 335, stop = (k) => C + side * k * (room - 175), end = (k) => C + side * k * (room - 60);
+    const add = (how, a, b, ms) => legs.push({ how, a, b, ms: ms || 95 + Math.abs(b - a) / 4.6 });
+    const crouch = (x, ms, next) => legs.push({ how: "prone", a: x, b: x, ms, next: Math.sign(next - x) });
+    const by = (from, n) => { for (let i = 0; i < n; i++) { add("pass", end(from), end(-from)); from = -from; legs.push({ how: "gone", a: 0, b: 0, ms: any(60, 190) }); } return from; };
+    // (a crouch, off, by you a few times, and a stop at one side)
+    crouch(C, any(750, 1000), end(1)); add("off", C, end(1)); legs.push({ how: "gone", a: 0, b: 0, ms: any(200, 420) });
+    let at = by(1, 1 + Math.floor(any(0, 2.99))), s = at > 0 ? 0.95 : -0.95;
+    add("back", end(at), stop(s)); crouch(stop(s), any(650, 1150), stop(-s));
+    // (straight across and back again, no time to stop)
+    add("dart", stop(s), stop(-s)); legs.push({ how: "turn", a: stop(-s), b: stop(-s), ms: 130, next: Math.sign(stop(s) - stop(-s)) }); add("dart", stop(-s), stop(s * 0.35));
+    // (a good long stare, and one more)
+    crouch(stop(s * 0.35), any(1000, 1500), end(-s)); add("off", stop(s * 0.35), end(-s)); legs.push({ how: "gone", a: 0, b: 0, ms: any(250, 500) });
+    at = by(-Math.sign(s), 1 + Math.floor(any(0, 2.99))); add("back", end(at), C); crouch(C, 420, C + 1);
+    return { legs, ms: 1700 + legs.reduce((a, l) => a + l.ms, 0) + 620 + 1700 };
+  }
+  // the ban hammer, ms in: behind its back, heaved up over its head, then slammed down in front. (x, y: where its head
+  // is; r: its angle; k: its size; sx, sy: stretched as it comes down and squashed as it lands; swing: 0 till it comes
+  // down, 1 as it lands; hit: 1 as it lands, dying away; duck: how far its body drops)
+  const LANDS = 1900, CLEARS = 3040;
+  function hammerAt(t) {
+    const q = (a, b) => cl((t - a) / (b - a), 0, 1), soft = (k) => k * k * (3 - 2 * k), wind = soft(q(300, 1100)), up = 1 - Math.pow(1 - q(1220, 1420), 3), swing = q(LANDS - 120, LANDS), u = swing * swing, hit = t < LANDS ? 0 : Math.exp(-(t - LANDS) / 170);
+    const mx = BED ? 335 : 400, my = BED ? 262 : 312, lx = BED ? 372 : 392, ly = BED ? 412 : 408, shiver = Math.sin(t / 17) * wind * (swing ? 0 : 1);
+    // (it hangs up there a moment, as if it had jumped)
+    const hang = Math.sin(Math.PI * q(1330, LANDS - 120)) * (BED ? 30 : 8), x0 = lerp(640, 392, up) + shiver * 2, y0 = lerp(292 - 34 * wind, BED ? 14 : 98, up) - hang;
+    const bounce = Math.abs(Math.sin(cl((t - LANDS) / 150, 0, 1) * Math.PI)) * (t > LANDS ? 26 : 0), shrink = 1 - 0.42 * q(LANDS + 330, LANDS + 480);
+    return { x: lerp(x0, lx, swing), y: lerp(y0, ly, u) - bounce, r: lerp(lerp(30 + 8 * wind, 0, up) + shiver, -3, swing), k: lerp(lerp(1.16, BED ? 1.2 : 1.02, up), 2.3, Math.pow(swing, 1.5)) * shrink,
+      sx: 1 - 0.14 * Math.sin(Math.PI * swing) + 0.13 * hit, sy: 1 + 0.4 * Math.sin(Math.PI * swing) - 0.24 * hit, tip: swing ? lerp(-14, 101, Math.pow(swing, 0.8)) : lerp(-52 - 8 * wind, -14, up), up, swing, hit, wind, gone: t > LANDS + 490, done: t > CLEARS, n: t >= LANDS ? 1 : 0, mx, my, lx, ly,
+      lean: t > CLEARS ? 0 : 4 * wind * (1 - up), look: 0, duck: t > CLEARS ? 0 : 40 * wind * (1 - up) - (4 + hang * 0.4) * up * (1 - swing) + 34 * swing + 20 * hit };
+  }
+  // a bolt of lightning from one spot to another, a new shape for each `n`
+  const bolt = (x0, y0, x1, y1, n, wild) => { const parts = 6; let d = `M ${x0.toFixed(1)} ${y0.toFixed(1)}`; for (let i = 1; i <= parts; i++) { const k = i / parts, w = i === parts ? 0 : (i % 2 ? 1 : -1) * wild * (0.45 + 0.55 * Math.abs(Math.sin(n * 12.9 + i * 78.2))), a = Math.atan2(y1 - y0, x1 - x0) + Math.PI / 2; d += ` L ${(lerp(x0, x1, k) + Math.cos(a) * w).toFixed(1)} ${(lerp(y0, y1, k) + Math.sin(a) * w).toFixed(1)}`; } return d + " "; };
+  // what it's holding, or shouting, over someone banned or timed out
+  function banished(B, t, up, slam, yell, n1) {
+    const A = P.acts, says = O.says || {}, bad = "#ff3048", pop = (from) => { const k = cl((t - from) / 170, 0, 1); return k <= 0 ? 0 : (k + 0.5 * Math.sin(Math.PI * k)) * cl((LASTS - 250 - t) / 160, 0, 1); }, side = 236, show = (e, on) => e.setAttribute("class", on ? "" : "off");
+    if (slam) {
+      const { x, y, r: turn, k, swing, sx, sy } = slam, a = turn * Math.PI / 180, down = swing > 0.3, put = `translate(${n1(x)} ${n1(y + (1 - up) * 330 * (swing ? 0 : 1))}) rotate(${n1(turn)}) scale(${(k * sx).toFixed(3)} ${(k * sy).toFixed(3)})`;
+      show(A.behind, swing === 0); set(A.behind, { transform: put }); (swing ? A.tipFront : A.tipBehind)(slam.tip); show(A.front, swing > 0 && !slam.gone); set(A.front, { transform: put });
+      // (its paws: by its shoulder, up over its head, then down with it, behind the hammer's head)
+      const lay = Math.cos(slam.tip * Math.PI / 180), peak = y - (66 * Math.abs(Math.sin(slam.tip * Math.PI / 180)) + 86 * Math.abs(lay)) * k * sy, far = lerp(236, 138, slam.up) * (down ? 0 : lay), hands = [0, 1].map((i) => { const l = far + (i ? -20 : 26); return down ? [slam.lx + (i ? 10 : -4), peak - (i ? 62 : 12)] : [x - Math.sin(a) * l * k, y + (1 - up) * 330 + Math.cos(a) * l * k]; });
+      show(A.hammer, !slam.gone); set(A.hammer, { transform: down ? `translate(${n1(slam.lx)} ${n1(peak)}) rotate(5) scale(1.35)` : put }); for (const e of A.shaft) set(e, { d: down ? "M 0 60 L 0 -74" : `M 0 ${n1(far + 54)} L 0 ${n1(86 * lay + 14)}` });
+      if (!swing) A.holds.setAttribute("clip-path", "url(#above)"); else A.holds.removeAttribute("clip-path");
+      { const home = slam.up > 0.12 && swing < 0.3 ? A.rear : A.over; if (A.fore.parentNode !== home) home === A.rear ? home.insertBefore(A.fore, A.behind) : home.insertBefore(A.fore, home.firstChild); }
+      A.grips.forEach((g, i) => { const [gx, gy] = hands[i], aloft = slam.up * (1 - swing), from = lerp(i ? 612 : 470, i ? 668 : 212, aloft), bend = lerp(i ? 640 : 470, i ? 800 : 40, aloft); for (const e of g) { show(e, !slam.gone); set(e, { d: `M ${n1(from)} 640 Q ${n1(bend)} ${n1((640 + gy) / 2 - 150 * aloft)} ${n1(gx)} ${n1(gy)}` }); } show(A.paws[i], !slam.gone); set(A.paws[i], { transform: `translate(${n1(gx)} ${n1(gy)}) scale(${down ? 1.25 : 1})` }); });
+      // (the lightning, a new shape every few hundredths of a second)
+      {
+        const n = Math.floor(t / 55), out = cl((t - LANDS) / 90, 0, 1), top = BED ? -97 : 0; let d = "";
+        if (t < LANDS - 60 && t > 520) {
+          const half = 90 * k * sx, tall = 84 * k * sy, cy = y + (1 - up) * 330, spot = (m) => { const a = m * 2.4 + n * 1.3; return [x + Math.cos(a) * half * 1.02, cy + Math.sin(a) * tall * 1.05, x + Math.cos(a + 0.5) * half * 1.42, cy + Math.sin(a + 0.5) * tall * 1.6]; };
+          for (let m = 0; m < (slam.up > 0.5 ? 4 : t > 850 ? 3 : 2); m++) d += bolt(...spot(m), n + m, 15);
+          if (slam.up > 0.85 && !swing) { d += bolt(slam.mx - (BED ? 420 : 370), top - 20, x - half, cy - 6, n, 30) + bolt(slam.mx + (BED ? 420 : 370), top - 20, x + half, cy - 6, n + 3, 30); if (BED) d += bolt(x + 60 * Math.sin(n), top - 20, x, cy - tall, n + 5, 24); }
+        } else if (t >= LANDS && t < LANDS + 480) for (const way of [-1, 1]) { const x0 = slam.lx + way * 206, y0 = slam.ly + 120, x1 = x0 + way * 220 * out; d += bolt(x0, y0, x1, y0 + 14 + way * 24, n + way, 24) + bolt(x0, y0 - 60, x1 - way * 20, y0 - 60 - 130 * out, n + way + 4, 22) + bolt(slam.lx + way * 206, slam.ly - 60, slam.lx + way * (210 + 130 * out), slam.ly - 60 - 230 * out, n + way + 8, 20); }
+        show(A.zap, !!d); for (const e of A.bolts) set(e, { d: d || "M 0 0" });
+        const covered = ["shades", "3d"].includes(O.glasses), lit = slam.up > 0.4 && !slam.gone; show(A.glare, lit && !covered); if (!slam.done || A.dark) { A.dark = lit; if (!covered) A.eyes.setAttribute("class", lit ? "off" : ""); }
+      }
+      show(A.jolt, slam.hit > 0.1); set(A.jolt, { transform: `translate(${slam.lx} ${slam.ly}) scale(${(1.12 - slam.hit * 0.16).toFixed(3)})` });
+      // (the bang grows out of the hammer, shakes, then turns to smoke that drifts off)
+      const since = t - LANDS - 310, grow = cl(since / 170, 0, 1), room = BED ? 1.16 : 1; show(A.bang, grow > 0 && t < CLEARS);
+      set(A.bang, { transform: `translate(${slam.mx} ${slam.my}) scale(${n1(room * (grow + 0.12 * Math.sin(Math.PI * grow)) * 100) / 100})` });
+      A.blasts.forEach((e, n) => set(e, { transform: `rotate(${n1(Math.sin(t / 70 + n * 2) * 2.5)}) scale(${(1 + 0.035 * Math.sin(t / 48 + n * 2.1)).toFixed(3)})` }));
+      show(A.smoke, t > CLEARS - 260); set(A.smoke, { transform: `translate(${slam.mx} ${slam.my}) scale(${room})` });
+      for (const p of A.puffs) { const come = cl((t - CLEARS + 260 - p.late) / 150, 0, 1), go = cl((t - CLEARS - 60 - p.late) / 560, 0, 1), off = 1 + go * 0.32; set(p.e, { transform: `translate(${n1(p.x * off)} ${n1(p.y * off - go * 40)}) rotate(${n1(go * 40)}) scale(${(1.12 * come * (1 - go * go)).toFixed(3)})` }); }
+      svg.style.transform = slam.hit > 0.04 ? `translate(${n1(Math.sin(t / 11) * 6 * slam.hit)}px, ${n1(Math.cos((t - LANDS) / 24) * 24 * slam.hit)}px)` : "";
+      A.shout("BAN!", slam.mx, slam.my, 230, "#ffffff", -6, slam.n ? pop(LANDS + 390) * cl((CLEARS + 330 - t) / 160, 0, 1) : 0, "Impact");
+    } else if (B.k === "shoo") {
+      if (F.cry) { const n = Math.floor((t - 250) / 620); if (t < 2700) A.shout(n % 2 ? F.cry + " " : F.cry, n % 2 ? 610 : 176, n % 2 ? 110 : 128, 74, "#ffffff", n % 2 ? 9 : -10, yell * 1.05); else A.shout(says.shoo || "STAY OUT!", 380, 92, 86, bad, -4, pop(2700), "", 700); }
+      else if (t < 2650) A.shout("HSSSSS!", 236 + Math.sin(t / 17) * 5, 104 + Math.cos(t / 13) * 4, 88, "#ffffff", -8 + Math.sin(t / 21) * 1.5, yell); else A.shout(says.shoo || "STAY OUT!", 380, 92, 86, bad, -4, pop(2650), "", 700);
+    } else if (B.k === "shades") {
+      const k = cl((t - 250) / 1250, 0, 1), fell = k * k; show(A.shades, true); set(A.shades, { transform: `translate(0 ${n1(-430 * (1 - fell))}) rotate(${n1((1 - fell) * -16)} 374 252)` });
+      A.eyes.setAttribute("class", k > 0.985 && t < LASTS - 60 ? "off" : ""); if (P.specs) P.specs.setAttribute("class", "off");
+      if (t > LASTS - 60 && P.specs) P.specs.setAttribute("class", "");
+      A.shout((says.shades || "DEAL WITH IT").toUpperCase(), 400, F.stalks ? 512 : 88, 136, "#ffffff", 0, pop(1700), "Impact", 730);
+    } else if (B.k === "card") {
+      show(A.card, true); const k = up + 0.25 * Math.sin(Math.PI * up); set(A.card, { transform: `translate(0 ${n1((1 - k) * 330)}) rotate(${n1(Math.sin(t / 260) * 2)} 552 470)` });
+      const own = B.kind === "timeout" ? says.outCard : says.banCard; if (own) A.shout(own, 330, 92, 74, B.kind === "timeout" ? "#ffd23d" : bad, -5, pop(550), "", 560);
+    } else if (B.k === "sign") set(P.sign, { transform: `translate(0 ${n1((1 - up) * 420)}) rotate(${n1(Math.sin(t / 300) * 2.6)} 556 430)` });
+    else if (B.k === "watch") {
+      const beat = Math.max(0, Math.sin(t / 105)), on = t > 500 && t < 3000 ? beat : 0; show(A.watch, true); show(A.tap, true);
+      set(A.watch, { transform: `translate(${n1(on * 3)} ${n1((1 - up) * 300 - (BED ? 34 : 14))})` }); set(A.tap, { transform: `translate(${n1(on * 20 - 14)} ${n1((1 - up) * 300 - (BED ? 34 : 14))})` }); set(A.hand, { transform: `rotate(${n1(t * 0.36)} 550 428)` });
+      if (says.watch) A.shout(says.watch, 390, 96, 76, "#ffffff", -4, pop(500) * (0.95 + on * 0.08), "", 680);
+    } else if (B.k === "no" && says.no) A.shout(says.no, 390 + Math.sin(t / 190) * 16, 96, 84, bad, Math.sin(t / 190) * 3, pop(300), "", 680);
+  }
+  // where they've got to, ms in: in its bed, or out of it (x and y: its feet; s: its size; r: how far it's turned)
+  function zoomies(t) {
+    const Z = { run: false, x: 448, y: 0, shake: 0, way: 1, speed: 0, skid: 0, after: 0, s: 1, r: 0, prone: 0, wig: 0, seen: 1 }, legs = P.plan.legs, soft = (k) => k * k * (3 - 2 * k);
+    // (over the front of its bed, one way or the other: up behind it, down before it)
+    const hop = (k) => {
+      const e = soft(k), x = lerp(448, 335, e), s = lerp(1, 0.6, e), y = lerp(560, 574, e) - 330 * Math.sin(Math.PI * Math.min(1, k * 1.02));
+      return Object.assign(Z, k < 0.45 ? { y: y - 560, hop: true, x, s } : { run: true, x, y, s, hop: true });
+    };
+    if (t < 1000) { Z.shake = Math.sin(t / 38) * 9 * cl(t / 500, 0, 1); Z.y = 26 * Math.sin(Math.PI / 2 * cl(t / 700, 0, 1)); return Z; }
+    if (t < 1700) return hop((t - 1000) / 700);
+    let from = 1700, way = 1;
+    for (const l of legs) {
+      const k = (t - from) / l.ms, ms = t - from;
+      // (which way it's facing: where it's going, or once it's made up its mind, where it's going next)
+      if (l.a !== l.b) way = l.b < l.a ? 1 : -1;
+      if (k >= 1) { if (l.next) way = l.next < 0 ? 1 : -1; from += l.ms; continue; }
+      if (l.how === "gone") return Object.assign(Z, { run: true, x: -9999, y: 574 });
+      if (l.how === "turn") return Object.assign(Z, { run: true, x: l.a, y: 574, way: k > 0.5 ? (l.next < 0 ? 1 : -1) : way, s: 0.6, skid: 1 - k, prone: 0.5 });
+      if (l.how === "prone") {
+        // (down it goes, and dead still. Then its back end starts, and it's off)
+        const wig = cl((ms - (l.ms - 430)) / 160, 0, 1);
+        return Object.assign(Z, { run: true, x: l.a, y: 574, way: ms > Math.min(260, l.ms * 0.4) ? (l.next < 0 ? 1 : -1) : way, s: 0.6, skid: from > 1700 ? Math.max(0, 1 - ms / 150) : 0, prone: soft(cl(ms / 190, 0, 1)), wig });
+      }
+      const at = l.how === "off" ? Math.pow(k, 1.35) : l.how === "back" || l.how === "dart" ? 1 - Math.pow(1 - k, 1.7) : k;
+      const seen = l.how === "off" ? 1 - k * 1.05 : l.how === "back" ? k * 1.8 : l.how === "dart" ? 0.45 + 1.2 * Math.pow(k * 2 - 1, 2) : 0.62 * Math.sin(Math.PI * k);
+      const fast = l.how === "off" ? 0.5 + k : l.how === "back" ? (1 - k) * 1.6 : l.how === "dart" ? 1.5 - Math.abs(k * 2 - 1) : 1;
+      return Object.assign(Z, { run: true, x: lerp(l.a, l.b, at), y: 574, way, s: 0.6, speed: cl(fast, 0, 1), seen: cl(seen, 0, 1), dash: true });
+    }
+    // (back into its bed, a squash, and its breath back)
+    const k = t - from;
+    if (k < 620) return hop(1 - k / 620);
+    Z.y = Math.max(-3, 34 * Math.exp(-(k - 620) / 170) * Math.sin((k - 620) / 75)); Z.after = 1;
+    return Z;
+  }
   const paw = [{ x: 172, y: 458 }, { x: 590, y: 480 }];
-  let blinkAt = 2000, lookX = 0, lookY = 0, sway = 0, wag = 0, wake = 1, talk = 0, zAt = 0, last = 0, bob = 0, mX = 0, mY = 0, pose = 0, poseAt = 0, peak = 0.02, lips = [0, 0, 0], hiss = 0, side = 0, loud = 0.6, spin = 0, rest = "", lastRest = "", restAt = 0, busy = 0, actAt = 0, dripAt = 0, ducked = 0, nibble = 0, swapAt = 0, eyes = "", typed = 0, rate = 0, hotAt = 0, wokeAt = 0, sleptAt = 0, signed = "", dizzy = false, unsure = 0, think = 0, liked = -9999;
+  let stirred = 0, heard = 0, gaze = [0, 0], gazeAt = 0, trailAt = -9999, wasX = 0, wasY = 0;
+  let blinkAt = 2000, lookX = 0, lookY = 0, sway = 0, wag = 0, wake = 1, talk = 0, spokeAt = -1e9, zAt = 0, last = 0, bob = 0, mX = 0, mY = 0, pose = 0, poseAt = 0, peak = 0.02, lips = [0, 0, 0], hiss = 0, side = 0, loud = 0.6, spin = 0, rest = "", lastRest = "", restAt = 0, busy = 0, actAt = 0, dripAt = 0, ducked = 0, nibble = 0, swapAt = 0, eyes = "", typed = 0, rate = 0, hotAt = 0, wokeAt = 0, sleptAt = 0, signed = "", dizzy = false, unsure = 0, think = 0, liked = -9999;
   function frame(now) {
     requestAnimationFrame(frame);
     if (!O || !D || off) return;
@@ -821,26 +1266,44 @@
     const turn = (song ? Math.cos(beat * Math.PI) : Math.sin(now / 840) * 0.7) * g;
     // what it's playing with
     const padNow = D.p && D.pago !== null && D.pago !== undefined && D.pago < 8000 && (D.idle === null || D.pago <= D.idle + 400);
-    const m = O.mode === "auto" ? (padNow ? "pad" : mode === "pad" && D.pago < 60000 && D.idle >= D.pago - 400 ? "pad" : "desk") : O.mode;
+    let m = O.mode === "auto" ? (padNow ? "pad" : mode === "pad" && D.pago < 60000 && D.idle >= D.pago - 400 ? "pad" : "desk") : O.mode;
+    // (in its bed it isn't you: it has no keyboard, mouse or controller)
+    if (BED) m = "bed";
     mode = m;
-    const drum = m === "bongos" || (O.music === "drum" && playing && (D.idle === null || D.idle > 4000) && !padNow);
+    const drum = m === "bongos" || (O.music === "drum" && playing && (BED || D.idle === null || D.idle > 4000) && !padNow);
     P.kit.keyboard.setAttribute("class", drum || m !== "desk" ? "off" : "");
     P.kit.slab.setAttribute("class", drum || m !== "keys" ? "off" : "");
     P.kit.mouse.setAttribute("class", drum || m !== "desk" ? "off" : "");
     P.kit.mat.setAttribute("class", drum || (m !== "desk" && m !== "pad") ? "off" : "");
     P.kit.pad.setAttribute("class", drum || m !== "pad" ? "off" : "");
     P.kit.bongos.setAttribute("class", drum ? "" : "off");
+    // (its bongos stand in front of what its bed says)
+    if (BED && P.words) P.words.setAttribute("class", drum ? "off" : "");
     P.kit.pad.setAttribute("transform", "translate(24 30) rotate(191 400 460) translate(400 460) scale(1.06) translate(-400 -460)" + (O.flip ? " translate(800 0) scale(-1 1)" : ""));
-    const cheering = now - cheer < 2600 && cheer > 0;
+    // (someone's just been banned or timed out)
+    if (act && now - act.at > LASTS) { act = null; P.acts.hidden(); }
+    const B = act, bt = B ? now - B.at : 0, shoo = !!B && B.k === "shoo", inOut = B ? cl(bt / 260, 0, 1) * cl((LASTS - bt) / 300, 0, 1) : 0, eased = inOut * inOut * (3 - 2 * inOut);
+    // (each bark, or the length of a hiss: 0 to 1)
+    const yell = !shoo ? 0 : F.cry ? (bt < 2700 ? Math.pow(Math.max(0, Math.sin(Math.PI * ((bt - 250) % 620) / 400)), 0.6) * (bt > 250 && (bt - 250) % 620 < 400 ? 1 : 0) : 0) : cl((bt - 300) / 160, 0, 1) * cl((2700 - bt) / 260, 0, 1);
+    const fierce = shoo && bt < 2900;
+    const cheering = now - cheer < 2600 && cheer > 0 && !B;
     // asleep: nothing touched for a while (music it's drumming to, or a cheer, keeps it up)
-    const idle = D.idle === null || D.idle === undefined ? performance.now() : D.idle;
-    const away = O.sleep > 0 && idle > O.sleep * 1000 && !cheering && !(playing && O.music === "drum") && talk < 0.1;
+    let idle = D.idle === null || D.idle === undefined ? performance.now() : D.idle;
+    // (in its bed it goes by itself, however busy you are: every so often, for a while, and it's up when something happens)
+    if (BED) {
+      const long = rest === "sleep" ? 75000 : rest === "chair" ? (P.plan = P.plan || plan()).ms : rest === "knock" ? 24800 : 32000;
+      if (!stirred || cheering || B || (event && now - event.at < 2600) || (rest && now - restAt > long)) stirred = now;
+      idle = now - stirred;
+    }
+    // (talking: not away again until it's been quiet for a few seconds, as speech has gaps in it)
+    if (talk >= 0.1) spokeAt = now;
+    const away = !B && O.sleep > 0 && idle > O.sleep * 1000 && !cheering && !(playing && O.music === "drum") && now - spokeAt > 2800;
     // (and which it does: sleeps, or something else; Surprise Me: another each time)
     if (away && !rest) {
       // (from the ones you've ticked; never the same twice running, unless it's the only one)
       const another = (from, last) => { const l = from.filter((x) => x !== last), k = l.length ? l : from; return k[Math.floor(Math.random() * k.length)]; };
       signed = another(O.signs && O.signs.length ? O.signs : ["Gone Fishin'"], signed); P.say(O.sign || signed);
-      rest = O.idle === "mix" ? another(O.idles && O.idles.length ? O.idles : ["sleep"], lastRest) : O.idle || "sleep"; lastRest = rest; restAt = now; }
+      rest = O.idle === "mix" ? another(O.idles && O.idles.length ? O.idles : ["sleep"], lastRest) : O.idle || "sleep"; lastRest = rest; restAt = now; P.plan = null; }
     else if (!away && rest) rest = "";
     const asleep = rest === "sleep";
     wake += ((asleep ? 0 : 1) - wake) * ease(3);
@@ -852,17 +1315,22 @@
     // head to catch up; the other way around the next time)
     const CH = 8600, round = since % CH, way = Math.floor(since / CH) % 2 ? -1 : 1;
     let whirl = 0, rush = 0;
-    if (doing === "chair") {
+    if (doing === "chair" && !BED) {
       const q = cl(round / 520, 0, 1), w = cl((round - 520) / 4300, 0, 1);
       if (round < 520) whirl = -0.55 * Math.sin(q * Math.PI / 2);
       else if (w < 1) { whirl = -0.55 + (Math.PI * 8 + 0.55) * (1 - Math.pow(1 - w, 2.1)); rush = Math.pow(1 - w, 1.1) * cl(w * 12, 0, 1); }
       else { const e = (round - 4820) / 1000; whirl = 0.42 * Math.sin(e * 7) * Math.exp(-e * 2.6); }
       whirl *= way;
+      // (adrift: around and around, slowly, for ever)
+      if (O.adrift) { whirl = now / 3000 * Math.PI * 2; rush = 0; }
       // (you're back: straight around to you)
       if (!rest) whirl = Math.atan2(Math.sin(whirl), Math.cos(whirl)) * busy;
     }
     const facing = Math.cos(whirl), across = Math.sin(whirl);
-    dizzy = doing === "chair" && !!rest && round >= 4300 && round < 8000;
+    // (the zoomies, in its bed: a wiggle, up and out, back and forth past it, one stop to stare at you, and back in)
+    if (BED && doing === "chair" && !P.plan) P.plan = plan();
+    const Z = BED && doing === "chair" && rest ? zoomies(since) : null;
+    dizzy = !BED && doing === "chair" && !!rest && round >= 4300 && round < 8000;
     const woozy = dizzy ? Math.sin(Math.PI * cl((round - 4300) / 3700, 0, 1)) : 0;
     // (what it's knocking off: pats at 1.4, 2.1 and 2.8 seconds, then the last one)
     const pushing = since % 6200, thing = Math.floor(since / 6200) % 4;
@@ -878,6 +1346,9 @@
       peak = Math.max(l, peak * Math.exp(-dt / 0.6));
       if (l < peak * 0.2) voice *= 0.25;
     }
+    // (you're you: it doesn't talk for you there, it pricks its ears up)
+    heard += ((BED ? voice : 0) - heard) * ease(8);
+    if (BED) voice = 0;
     talk += (voice - talk) * ease(voice > talk ? 30 : 16);
 
     // the head: nods with the beat, breathes when it's still, leans to the mouse
@@ -888,25 +1359,59 @@
     const muse = unsure ? (now - unsure - 1200) / 3400 : 0, half = ((muse % 1) + 1) % 1, glide = (t) => { t = cl(t, 0, 1); return t * t * (3 - 2 * t); }, to2 = Math.floor(muse) % 2 ? -1 : 1;
     const tilt = lerp(-to2, to2, muse < 1 ? 0.5 + 0.5 * glide(half * 4) : glide(half * 4)) * think, mull = half > 0.42 && half < 0.86 ? Math.pow(Math.sin(Math.PI * (half - 0.42) / 0.22), 2) * think : 0;
     // (ducked under the desk: its eyes just over the edge, and now and then all the way down)
-    const duck = doing === "peek" ? busy * (since % 7000 > 5200 && since > 5200 ? 190 : 92) : 0;
+    const duck = doing === "sign" && !BED ? 660 * cl(busy * 2.2, 0, 1) : doing === "peek" ? busy * (since % 7000 > 5200 && since > 5200 ? 190 : BED ? 96 : 92) : 0;
     ducked += (duck - ducked) * ease(7);
-    const down = (1 - wake) * 20 + ducked + bob + mull * 7 + breath - lips[1] * 0.13;
+    const down = (1 - wake) * (BED ? 58 : 20) + ducked + bob + mull * 7 + breath - lips[1] * 0.13;
     // (squashed a little on the beat, and stretched between)
     const fat = (1 + (hit * 0.035 - g * 0.01)) * (doing === "smoke" ? 1 - 0.45 * Math.sin(Math.PI * cl(busy, 0, 1)) : doing === "chair" ? 0.68 + 0.32 * Math.abs(facing) : 1), tall = 1 - (hit * 0.06 - g * 0.018);
-    const lean = `translate(0 ${(down * 0.7 + jump + 2).toFixed(2)}) rotate(${(sway * 0.7 + mX * 0.8 * wake + tilt * 4.2 + rush * way * 5 + woozy * Math.sin(now / 330) * 4.5).toFixed(2)} 440 440) translate(440 440) scale(${fat.toFixed(4)} ${tall.toFixed(4)}) translate(-440 -440)`;
-    P.cat.setAttribute("transform", lean); P.on.setAttribute("transform", lean);
+    const puff = shoo && !F.cry ? yell : 0, leap = shoo && F.cry ? yell : 0, slam = B && B.k === "hammer" ? hammerAt(bt) : null;
+    const shakes = B && B.k === "no" ? Math.sin(bt / 190) * eased : 0;
+    const leaning = shakes * 3 + (slam ? slam.lean : 0) + puff * Math.sin(now / 28) * 0.7 + sway * 0.7 + mX * 0.8 * wake + tilt * 4.2 + rush * way * 5 + woozy * Math.sin(now / 330) * 4.5;
+    const lean = `translate(${(shakes * 8).toFixed(1)} ${(down * 0.7 + jump + 2 - leap * 22 + (slam ? slam.duck : 0)).toFixed(2)}) rotate(${leaning.toFixed(2)} 440 440) translate(440 440) scale(${(fat * (1 + puff * 0.05)).toFixed(4)} ${(tall * (1 + puff * 0.1 + (slam && !slam.done ? (BED ? 0.08 : 0.02) * slam.up * (1 - slam.swing) - 0.05 * slam.wind * (1 - slam.up) : 0))).toFixed(4)}) translate(-440 -440)`;
+    // (out of its bed it's in front of it, all of it showing)
+    const out = !!(Z && Z.run);
+    if (BED && P.isOut !== out) {
+      if (P.isOut === undefined) P.home = P.seen.nextSibling;
+      P.isOut = out; P.all.insertBefore(P.seen, out ? P.on : P.home); set(P.seen, { "clip-path": out ? null : "url(#above)" });
+      P.legs.setAttribute("class", out ? "" : "off"); if (!out) for (const e of [P.seen, P.on]) set(e, { filter: null, opacity: null });
+    }
+    if (BED) P.dash.setAttribute("class", out && Z.speed > 0.3 ? "" : "off");
+    let how2 = lean;
+    if (out) {
+      // (its middle, turned the way it's going; its feet are what's on the floor)
+      const s = Z.s, step = Math.abs(Math.sin(now / 62)) * 13 * Z.speed, bow = F.dog ? Z.prone : 0, low = F.dog ? 0 : Z.prone, long = 1 + 0.5 * Z.speed + 0.16 * low, short = 1 - 0.16 * Z.speed - 0.3 * low, mid = Z.y - step - 180 * s * short - bow * 8, shimmy = Z.wig * Math.sin(now / 27);
+      // (a cat goes flat; a dog goes down in front, its back end up. Either way that's what starts to go)
+      const turned = Z.r - Z.speed * 3 + Z.skid * 11 - bow * 15 + shimmy * 3.4;
+      how2 = `translate(${(Z.x + shimmy * 5).toFixed(1)} ${mid.toFixed(1)}) scale(${(Z.way * s * long).toFixed(3)} ${(s * short).toFixed(3)}) rotate(${turned.toFixed(2)}) translate(-448 -380)`;
+      P.feet.forEach(({ x, e }, i) => { const a = now / 34 + i * 1.7; set(e, { transform: Z.speed > 0.3 ? `translate(${(Math.cos(a) * 34).toFixed(1)} ${(Math.min(0, Math.sin(a)) * 26).toFixed(1)})` : `translate(${(-Z.skid * 22 + (i < 2 ? -30 : 16) * Z.prone).toFixed(1)} ${(-(F.dog ? (i < 2 ? 26 : -8) : 20) * Z.prone).toFixed(1)})` }); });
+      // (as fast as that, all there is to see is a streak)
+      const smear = Z.speed > 0.25 && Z.dash;
+      set(P.smear, { stdDeviation: `${(Z.speed * 34).toFixed(1)} 0` });
+      for (const e of [P.seen, P.on]) set(e, { filter: smear ? "url(#smear)" : null, opacity: Z.seen < 0.995 ? Z.seen.toFixed(3) : null });
+      set(P.dash, { transform: `translate(${Z.x.toFixed(1)} ${(Z.y - 108).toFixed(1)}) scale(${Z.way} 1) rotate(${Z.r.toFixed(1)}) translate(175 -26)`, opacity: (Math.max(0.35, Z.seen) * (0.75 + 0.25 * Math.sin(now / 40))).toFixed(2) });
+      if (now > actAt && Z.x > -5000 && !Z.hop && (Z.speed > 0.3 || Z.skid > 0.3)) { actAt = now + 60; bits("dust", 1, Z.x + Z.way * (Z.skid > 0.3 ? -110 : 130), Z.y + 4); }
+    } else if (Z && Z.hop) how2 = `translate(${Z.x.toFixed(1)} ${(560 + Z.y - 180 * Z.s).toFixed(1)}) scale(${Z.s.toFixed(3)}) translate(-448 -380)`;
+    else if (Z) how2 = `translate(${Z.shake.toFixed(1)} ${Z.y.toFixed(1)}) ` + lean;
+    P.cat.setAttribute("transform", how2); P.on.setAttribute("transform", how2);
+    if (!BED) { P.low = ducked > 1 && (doing === "sign" || !!P.low); const low = P.low; set(P.on, { "clip-path": low ? "url(#hatedge)" : null }); if (low) set(P.hatEdge, { transform: `translate(0 ${(-down * 0.7).toFixed(1)})` }); }
+    if (BED && P.tails) for (const e of [...P.tails, P.pom]) if (e) set(e, { transform: out || (Z && Z.hop) ? how2 : null });
 
     // the eyes: after the mouse; a blink now and then
-    lookX += ((m === "desk" ? mX : m === "pad" && D.p ? D.p.s[2] || D.p.s[0] : 0) - lookX) * ease(12);
-    lookY += ((m === "desk" ? mY : m === "pad" && D.p ? D.p.s[3] || D.p.s[1] : 0.25) - lookY) * ease(12);
+    if (now > gazeAt) { gazeAt = now + 1600 + Math.random() * 3600; gaze = Math.random() < 0.35 ? [0, 0.1] : [Math.random() * 2.4 - 1.2, Math.random() * 1.4 - 0.7]; }
+    const watches = BED && now - trailAt < 1500;
+    if (BED && (Math.abs(mX - wasX) > 0.004 || Math.abs(mY - wasY) > 0.004)) trailAt = now;
+    wasX = mX; wasY = mY;
+    lookX += ((BED ? (watches ? mX : gaze[0]) : m === "desk" ? mX : m === "pad" && D.p ? D.p.s[2] || D.p.s[0] : 0) - lookX) * ease(12);
+    lookY += ((BED ? (watches ? mY : gaze[1]) : m === "desk" ? mY : m === "pad" && D.p ? D.p.s[3] || D.p.s[1] : 0.25) - lookY) * ease(12);
     if (doing === "phone") { lookX += (0.15 - lookX) * ease(30); lookY += (1.5 + Math.sin(now / 700) * 0.25 - lookY) * ease(30); }
     if (doing === "book") { const c = (since % 1500) / 1500; lookX += ((c < 0.85 ? -0.8 + c * 1.9 : 0.8 - (c - 0.85) * 10) - lookX) * ease(30); lookY += (1.5 - lookY) * ease(30); }
-    if (doing === "knock") { const watch = pushing > 900 && pushing < 4300 && !(pushing > 2950 && pushing < 3500); lookX += ((watch ? 0 : 0.1) - lookX) * ease(20); lookY += ((watch ? 2.2 : -0.4) - lookY) * ease(20); }
+    if (doing === "knock") { const watch = pushing > 900 && pushing < 4300 && !(pushing > 2950 && pushing < 3500); lookX += ((watch ? -5 : 0.1) - lookX) * ease(20); lookY += ((watch ? 2.4 : -0.4) - lookY) * ease(20); }
     if (doing === "sign") { lookX += (0.1 - lookX) * ease(20); lookY += (-0.3 - lookY) * ease(20); }
     if (doing === "chair") { lookX += (0 - lookX) * ease(20); lookY += (0 - lookY) * ease(20); }
     if (doing === "peek") { lookX += (Math.sin(since / 900) * 1.5 - lookX) * ease(30); lookY += (0 - lookY) * ease(30); }
     // (up and to the side as it thinks, unless it's following your mouse)
-    if (think > 0.05 && m === "desk" && idle > 900) { lookX += (tilt * 1.25 - lookX) * ease(9) * think; lookY += ((mull > 0.02 ? 0.5 : -1.25) - lookY) * ease(9) * think; }
+    if (think > 0.05 && (BED || (m === "desk" && idle > 900))) { lookX += (tilt * 1.25 - lookX) * ease(9) * think; lookY += ((mull > 0.02 ? 0.5 : -1.25) - lookY) * ease(9) * think; }
+    if (Z && Z.run) blinkAt = Math.max(blinkAt, now + 400);
     if (now > blinkAt + 130 && blinkAt) blinkAt = now + 1800 + Math.random() * 4200;
     // (which eyes: its own, another pair now and then, or ones for what's just happened)
     let look2 = O.eyes;
@@ -930,11 +1435,15 @@
       else if (song && moves && loud > 0.88) felt = "happy";
     }
     if (doing === "knock" && pushing > 4300) felt = "happy";
+    if (B) { lookX += ((B.k === "watch" ? (bt % 1900 < 1200 ? 1.6 : 0) : B.k === "no" ? Math.sin(bt / 190) * 1.5 : slam ? (slam.done || slam.up > 0.3 ? 0 : 0.4) : 0) - lookX) * ease(16); lookY += ((B.k === "watch" ? (bt % 1900 < 1200 ? 1.6 : 0) : slam ? slam.look : 0) - lookY) * ease(16); }
     felt = felt && may(felt);
     if (dizzy) felt = "dizzy";
+    // (its face for it: whichever eyes you've ticked, these are only for a moment)
+    if (B && !(slam && slam.done)) felt = shoo || slam ? "angry" : B.k === "watch" || B.k === "no" || B.k === "card" ? "sleepy" : felt;
+    if (Z) felt = Z.after > 0.2 ? may("happy") : may(Z.run && Z.prone > 0.4 && !F.dog ? "big" : "wide");
     look2 = felt || look2;
     // (changed behind a blink)
-    if (look2 !== P.eyeKind && dizzy) P.eyesTo(look2);
+    if (look2 !== P.eyeKind && (dizzy || B || (Z && Z.run))) P.eyesTo(look2);
     else if (look2 !== P.eyeKind) { if (blinkAt < now - 130 || blinkAt > now) blinkAt = now - 1; if (now > blinkAt + 60) P.eyesTo(look2); }
     const joy = (cheering || (yes < 1500 && !felt)) && !(event && felt && now - event.at < 6000);
     const blink = now > blinkAt && now < blinkAt + 130, shut = wake < 0.5 || blink || joy;
@@ -950,7 +1459,12 @@
     // it. "ooo" is a small round one, "aah" a big one, "eee" a wide one
     let say = "shut";
     if (cheering) say = "aa";
-    else if (doing === "chair" && rush > 0.05) say = "aa";
+    else if (shoo) say = yell > 0.2 ? "aa" : "shut";
+    else if (slam && slam.hit > 0.3) say = "aa";
+    else if (B && B.k === "no" && voice < 0.07) say = Math.sin(bt / 190) > 0.3 ? "oh" : "uh";
+    else if (doing === "chair" && (rush > 0.05 || (Z && Z.run && Z.speed > 0.3))) say = "aa";
+    // (puffed out)
+    else if (Z && ((Z.prone > 0 && F.dog) || Z.after > 0)) say = Math.floor(now / 170) % 2 ? "eh" : "uh";
     else if (doing === "snack" && busy > 0.6 && since % 2600 > 1100) say = Math.floor(now / 110) % 2 ? "uh" : "shut";
     else if (voice > 0.07) {
       // (z: how hissy, o: how open, w: how wide. An "aah" is brighter than an "oh", or more open still)
@@ -958,7 +1472,7 @@
       say = z > 0.6 ? "ss" : w > 0.62 ? (o > 0.22 ? "eh" : "ee") : w < 0.36 ? (o < 0.13 ? "oo" : o > 0.6 || (o > 0.3 && z > 0.19) ? "aa" : "oh") : o > 0.35 ? "aa" : o > 0.15 ? "eh" : "uh";
     }
     if (say !== pose && now - poseAt > (say === "shut" ? 45 : 65)) { pose = say; poseAt = now; }
-    const LIPS = { shut: [8, 0, 0], uh: [12, 14, 0.3], eh: [18, 20, 0], ee: [24, 13, 0], ss: [20, 9, 0], oo: [11, 23, 1], oh: [14, 28, 0.85], aa: [21, 35, 0.1] }[pose] || [8, 0, 0], full = pose === "shut" ? 0 : 0.8 + 0.3 * Math.max(voice, cheering ? 0.7 : 0);
+    const LIPS = { shut: [8, 0, 0], uh: [12, 14, 0.3], eh: [18, 20, 0], ee: [24, 13, 0], ss: [20, 9, 0], oo: [11, 23, 1], oh: [14, 28, 0.85], aa: [21, 35, 0.1] }[pose] || [8, 0, 0], full = pose === "shut" ? 0 : 0.8 + 0.3 * Math.max(voice, cheering ? 0.7 : 0) + 0.22 * cl((voice - 0.75) * 4, 0, 1) + (fierce ? 0.15 : 0);
     lips = lips.map((v, i) => v + ((i === 1 ? LIPS[1] * full : LIPS[i]) - v) * ease(i === 1 ? 34 : 30));
     hiss += ((pose === "ss" ? 1 : 0) - hiss) * ease(30);
     const [mw, mo, mr] = lips, isOpen = mo > 2.5;
@@ -968,25 +1482,37 @@
       const f1 = (v) => v.toFixed(1), ly = lerp(320, 317 + mo / 2, mr), low = 318 + mo, side2 = (k) => `${f1(400 + k * mw)} ${f1(ly)}`;
       set(P.mouthOpen, { fill: mix("#ff8fa8", "#ffffff", hiss), d: `M ${side2(-1)} C ${f1(400 - mw * lerp(0.62, 1, mr))} ${f1(lerp(329, ly - mo * 0.28, mr))} ${f1(400 - mw * lerp(0.28, 0.55, mr))} ${f1(lerp(326, 317, mr))} 400 ${f1(lerp(316, 317, mr))} C ${f1(400 + mw * lerp(0.28, 0.55, mr))} ${f1(lerp(326, 317, mr))} ${f1(400 + mw * lerp(0.62, 1, mr))} ${f1(lerp(329, ly - mo * 0.28, mr))} ${side2(1)} C ${f1(400 + mw * lerp(1.12, 1, mr))} ${f1(lerp(low - mo * 0.12, ly + mo * 0.28, mr))} ${f1(400 + mw * 0.55)} ${f1(low)} 400 ${f1(low)} C ${f1(400 - mw * 0.55)} ${f1(low)} ${f1(400 - mw * lerp(1.12, 1, mr))} ${f1(lerp(low - mo * 0.12, ly + mo * 0.28, mr))} ${side2(-1)} Z` });
     }
+    // (a bill: the lower half down as far as a mouth would open, dark between)
+    if (P.bill) {
+      const down = mo * 0.78;
+      set(P.bill.low, { transform: `translate(0 ${down.toFixed(1)})` });
+      set(P.bill.inn, { class: isOpen ? "" : "off", cy: (P.bill.y + down / 2).toFixed(1), ry: (4 + down / 2).toFixed(1), rx: (P.bill.wide * 0.86).toFixed(1) });
+    }
     // (its lips draw in for the round ones, and what it's holding goes with its jaw)
+    P.lip.setAttribute("class", isOpen ? "off" : "");
+    P.tongue.setAttribute("class", isOpen && mo > 15 && mw > 13 && hiss < 0.3 ? "" : "off");
+    if (isOpen) set(P.tongue, { cx: 400, cy: (318 + mo).toFixed(1), rx: (mw * 0.72).toFixed(1), ry: (mo * 0.36).toFixed(1) });
+    set(P.gob, { d: P.mouthOpen.getAttribute("d") || "M 0 0" }); set(P.gobLine, { d: P.mouthOpen.getAttribute("d") || "M 0 0", class: isOpen ? "" : "off" });
+    P.fangs.setAttribute("class", isOpen && fierce ? "" : "off");
+    if (fierce) set(P.fangs, { transform: `translate(400 ${(318).toFixed(1)}) scale(${(mw / 21).toFixed(3)} ${cl(mo / 30, 0, 1.2).toFixed(3)})` });
     set(P.lip, { transform: `translate(400 0) scale(${(1 - mr * 0.3 * cl(mo / 10, 0, 1)).toFixed(3)} 1) translate(-400 0)` });
     set(P.jaw, { transform: `translate(0 ${(mo * 0.42).toFixed(1)}) rotate(${(-mo * 0.22).toFixed(1)} 400 322)` });
     // (a dog's tongue: out while the music's on or it's happy, panting)
     if (P.pant) { const out = !O.bite || O.bite === "none" ? cheering || (playing && O.music !== "off" && think < 0.3 && !isOpen && wake > 0.5) : false; P.pant.setAttribute("class", out ? "" : "off"); if (out) P.pant.setAttribute("transform", `translate(0 ${cheering ? 12 : 0}) translate(0 322) scale(1 ${(1 + Math.sin(now / 110) * 0.09).toFixed(3)}) translate(0 -322)`); }
     // the ears: a flick when a key's hit hard, back when it sleeps
     const flick = [0, 1].map((s) => { const t = now - Math.max(tap[s], tapSide[s]); return t < 160 ? Math.sin(t / 160 * Math.PI) * 4 : 0; });
-    P.ears.forEach((l, i) => l.forEach((e) => e.setAttribute("transform", `translate(${i ? "600 308" : "383 194"}) rotate(${((i ? 1 : -1) * (P.over ? -1 : 1) * (flick[i] + (1 - wake) * (P.over ? 2 : 5) + late * (P.over ? 7 : 4))).toFixed(2)})`)));
+    P.ears.forEach((l, i) => l.forEach((e) => e.setAttribute("transform", `translate(${i ? "600 308" : "383 194"}) rotate(${((i ? 1 : -1) * (P.over ? -1 : 1) * (flick[i] - heard * 7 + puff * 11 + (Z && !F.dog ? Z.prone * 9 : 0) + (1 - wake) * (P.over ? 2 : 5) + late * (P.over ? 7 : 4))).toFixed(2)})`)));
     // the tail
     // (a dog's wags, faster when it's happy; a cat's sways)
     if (P.tails) {
-      const quick = cheering ? 70 : playing && O.music !== "off" ? (F.dog ? 170 : 420) : F.dog ? 330 : 1100;
+      const quick = cheering || Z || B ? 70 : playing && O.music !== "off" ? (F.dog ? 170 : 420) : F.dog ? 330 : 1100;
       wag += dt * 1000 / quick;
       const beaten = song && moves && !cheering && !(F.dog);
       const tw = beaten ? Math.cos((beat - 0.18) * Math.PI) * 30 * (asleep ? 0.12 : 1) : Math.sin(wag) * (asleep ? 3 : F.dog ? 20 : 26);
       const d = F.tail === "curl" ? `M 610 500 C 700 500 746 460 ${(736 + tw * 0.5).toFixed(1)} 390 C ${(728 + tw).toFixed(1)} 346 ${(682 + tw).toFixed(1)} 348 ${(682 + tw).toFixed(1)} 382`
         : `M 610 510 C 690 504 724 440 ${(728 + tw).toFixed(1)} 350`;
       for (const x of P.tails) set(x, { d });
-      if (P.pom) set(P.pom, { cx: (728 + tw).toFixed(1), cy: 340 });
+      if (P.pom) set(P.pom, F.tail === "puff" ? { cx: (672 + tw * 0.16).toFixed(1), cy: 424, r: 30 } : { cx: (728 + tw).toFixed(1), cy: 340 });
     }
     if (P.cups) for (const c of P.cups) set(c, { fill: playing ? mix(O.colours[0], "#ffffff", cl((song ? wave(beat) : kick) * 0.65, 0, 1)) : mix(O.colours[0], "#4a4458", 0.35) });
 
@@ -1023,46 +1549,65 @@
 
     // the paws: held up, or down on what they hit. An arm on the mouse grows out of its side, and goes where the mouse goes
     const lift = down * 0.5, n1 = (v) => v.toFixed(2);
-    // (where its side is, as it leans: the arm starts there)
-    const rad = (sway * 0.7 + mX * 0.8 * wake) * Math.PI / 180, ox = (SW ? -188 : 181) * fat, oy = (SW ? 86 : 207) * tall, sx = 440 - ox * Math.cos(rad) + oy * Math.sin(rad), sy = 440 - oy * Math.cos(rad) - ox * Math.sin(rad) + down * 0.7 + jump + 2;
-    // (what it's knocking off its side of the desk: its paw reaches past it, and pulls it closer each time; the last one
-    // sends it up over the edge and down behind)
+    // (where its side is, as it leans, just as far as its body does, or their lines don't meet: the arm starts there)
+    const rad = leaning * Math.PI / 180, ox = (SW ? -188 : 181) * fat, oy = (SW ? 86 : 207) * tall, sx = 440 - ox * Math.cos(rad) + oy * Math.sin(rad), sy = 440 - oy * Math.cos(rad) - ox * Math.sin(rad) + down * 0.7 + jump + 2;
+    // (what it's knocking off its side of the desk, on the clear bit beside it, never at itself: its near paw reaches out
+    // past it, and pulls it closer to the edge each time; the last one sends it up over the edge and down behind)
     let KN = null;
     if (doing === "knock") {
-      const x0 = SW ? 470 : 332, y0 = edge(x0) + 112, arm = SW ? 566 : 420, pats = [1300, 2050, 2800, 3600], soft = (t) => { t = cl(t, 0, 1); return t * t * (3 - 2 * t); };
+      const x0 = 90, y0 = edge(x0) + 84, pats = [1300, 2050, 2800, 3600], soft = (t) => { t = cl(t, 0, 1); return t * t * (3 - 2 * t); };
       let near = 0, reach = 0, pull = 0;
-      pats.forEach((t, i) => { const p = pushing - t; if (i < 3) near += 25 * soft(p / 190); if (p > -420 && p < 420) { reach = p < 0 ? soft((p + 420) / 330) : 1 - soft((p - 200) / 220); pull = soft(p / 190); } });
-      const fly = Math.max(0, pushing - 3640) / 1000, came = cl(pushing / 280, 0, 1), last = pushing > 3200, x = x0 + near * 0.1 + fly * 46, over = fly > 0.07;
+      pats.forEach((t, i) => { const p = pushing - t; if (i < 3) near += 17 * soft(p / 190); if (p > -420 && p < 420) { reach = p < 0 ? soft((p + 420) / 330) : 1 - soft((p - 200) / 220); pull = soft(p / 190); } });
+      const fly = Math.max(0, pushing - 3640) / 1000, came = cl(pushing / 280, 0, 1), last = pushing > 3200, x = x0 - near * 0.1 - fly * 40, over = fly > 0.07;
       const y = y0 - near - (fly > 0 ? 560 * fly - 1150 * fly * fly : 0), base = y0 - near;
-      KN = { x, y, tip: fly > 0 ? fly * 330 : Math.sin(near * 0.9) * 5, size: came * (1 + 0.25 * Math.sin(Math.PI * came)), over, shown: fly < 0.9, arm };
+      KN = { x, y, tip: fly > 0 ? fly * -330 : Math.sin(near * 0.9) * 5, size: came * (1 + 0.25 * Math.sin(Math.PI * came)), over, shown: fly < 0.9 };
       // (the paw: from resting by the edge, around it and down past its foot, then back up with it)
-      const rest2 = [arm - 16, edge(arm) + 34], past = [x0 + 34 + near * 0.1, base + (reach > 0 && pull > 0 ? 25 * (pull < 1 && !last ? 1 - pull : last ? 1 - pull * 2.2 : 0) : 25) + 20];
+      const rest2 = [212, edge(212) + 62], past = [x0 + 50 - near * 0.1, base + (reach > 0 && pull > 0 ? 25 * (pull < 1 && !last ? 1 - pull : last ? 1 - pull * 2.2 : 0) : 25) + 20];
       KN.paw = [lerp(rest2[0], past[0], reach), lerp(rest2[1], past[1], reach) - Math.sin(Math.PI * reach) * 10];
+      // (from its bed: along the table beside it, a bit nearer the end each time, and off onto the floor)
+      if (BED) {
+        const bx = 54 - near * 0.95 - fly * 190, by = 436 - 150 * fly + 1150 * fly * fly;
+        Object.assign(KN, { x: bx, y: by, tip: fly > 0 ? fly * -300 : Math.sin(near * 0.9) * 4, over: false });
+        const push = [54 - near * 0.95 + 74 - (last ? pull * 18 : 0), 424];
+        KN.paw = [lerp(262, push[0], reach), lerp(edge(262) + 34, push[1], reach) - Math.sin(Math.PI * reach) * 34];
+      }
     }
+    if (B) banished(B, bt, eased, slam, yell, n1);
     for (const s of [0, 1]) {
       const a = P.arms[s], up = P.up[s];
       let to = null;
+      // (adrift in its chair: its paws tucked in)
+      if (P.legs5) { up.setAttribute("class", "off"); a.g.setAttribute("class", "off"); continue; }
+      // (the paw that's busy with it; both, for the watch)
+      if (B && (B.k === "watch" || (slam && !slam.done) || (s === 1 && ["card", "sign"].includes(B.k)))) { up.setAttribute("class", "off"); a.g.setAttribute("class", "off"); continue; }
+      if (B && s === 1 && B.k === "no") { a.g.setAttribute("class", "off"); up.setAttribute("class", ""); up.setAttribute("transform", `translate(0 ${n1(lift - 26 * eased)}) rotate(${n1(-Math.sin(bt / 95) * 15 * eased)} 552 470)`); continue; }
+      if (shoo) { a.g.setAttribute("class", "off"); up.setAttribute("class", ""); up.setAttribute("transform", `translate(0 ${n1(lift - yell * 26 + (s ? 1 : -1) * Math.sin(now / 60) * 5 * yell)})`); continue; }
       if (KN && busy > 0.3) {
         // (its own two arms: one at work, the other lying on the desk)
         up.setAttribute("class", "off"); a.g.setAttribute("class", "");
-        const c = s ? KN.arm : SW ? 330 : 276, p = s ? KN.paw : [c - 12, edge(c) + 44];
-        reachTo(a, p[0], p[1], c, true); continue;
+        const c = SW && !BED ? 566 : BED ? 540 : 420, p = s ? [c - 12, edge(c) + 44] : KN.paw;
+        if (s) { reachTo(a, p[0], p[1], c, true); continue; }
+        const lx = 181 * fat, ly = 207 * tall, [d, back, cuff] = sideArm(p[0], p[1], 440 - lx * Math.cos(rad) + ly * Math.sin(rad), 440 - ly * Math.cos(rad) - lx * Math.sin(rad) + down * 0.7 + jump + 2);
+        set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) set(a.sock, { d: cuff }); clawTo(a, p[0], p[1] - 22, 192); continue;
       }
       // (hands up as it goes around)
-      if (doing === "chair" && rest && busy > 0.3 && facing > 0.12) {
+      if (!BED && doing === "chair" && rest && busy > 0.3 && facing > 0.12) {
         up.setAttribute("class", ""); a.g.setAttribute("class", "off");
         const high = dizzy ? 4 * Math.sin(now / 330 + s * 3) * woozy : (round > 520 && round < 5000 ? -30 : 0) - 22 * rush + Math.sin(now / 80 + s * 2) * 6;
         up.setAttribute("transform", `translate(${n1((s ? 440 : 764) + across * 90)} ${n1(lift + high)}) scale(${facing.toFixed(3)} 1) translate(${s ? -440 : -764} 0)`);
         continue;
       }
-      if (gone || (doing === "peek" && busy > 0.25)) { up.setAttribute("class", "off"); a.g.setAttribute("class", "off"); continue; }
+      // (still under the desk: its arms come back up with the rest of it)
+      if (Z ? Z.run || Z.hop : gone || (!BED && ducked > 110) || (doing === "peek" && busy > 0.25)) { up.setAttribute("class", "off"); a.g.setAttribute("class", "off"); continue; }
       if (cheering) to = null;
       else if (drum) to = down2[s] ? [DRUM[s][0] + (s ? 6 : -4), drumY(DRUM[s][0]) + 8] : null;
       else if (m === "pad") to = [(s ? 604 : 270) + p.s[s ? 2 : 0] * 4, (s ? 510 : 460) + p.s[s ? 3 : 1] * 4 + p.t[s] * 5];
       else if (m === "keys") to = down2[s] ? slab(zone[s]) : null;
+      // (its paws over the front of its bed; up, to dance)
+      else if (BED) to = dance > 0.4 && !asleep ? null : [s ? 560 : 300, edge(s ? 560 : 300) + 34 + bob * 0.3];
       else if (s === mh) to = [mx + (SW ? -6 : 6), my - 16];
       else to = at;
-      if (!to && asleep) to = [s ? 556 : 262, s ? 478 : 424];
+      if (!to && asleep) to = BED ? [s ? 560 : 300, edge(s ? 560 : 300) + 34] : [s ? 556 : 262, s ? 478 : 424];
       up.setAttribute("class", to ? "off" : ""); a.g.setAttribute("class", to ? "" : "off");
       if (!to) { up.setAttribute("transform", `translate(0 ${n1(lift - (s ? 1 + turn : 1 - turn) * 7 * g + (cheering ? jump - 26 + Math.sin(now / 90 + s) * 8 : 0))})`); continue; }
       const q = paw[s];
@@ -1077,15 +1622,12 @@
         d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx + 24)} ${n1(sy + 22)} ${n1(x + 36)} ${n1(y - 78)} ${n1(x + 32)} ${n1(y - 16)} C ${n1(x + 28)} ${n1(y + 26)} ${n1(x - 20)} ${n1(y + 26)} ${n1(x - 36)} ${n1(y - 10)} C ${n1(x - 50)} ${n1(y - 40)} 592 ${n1(by + 26)} 560 ${n1(by)}`;
         cuff = `M ${n1(x + 32)} ${n1(y - 26)} L ${n1(x + 32)} ${n1(y - 16)} C ${n1(x + 28)} ${n1(y + 26)} ${n1(x - 20)} ${n1(y + 26)} ${n1(x - 36)} ${n1(y - 10)} L ${n1(x - 42)} ${n1(y - 20)} Q ${n1(x - 6)} ${n1(y - 42)} ${n1(x + 32)} ${n1(y - 26)} Z`;
       } else if (mine) {
-        const by = edge(282) - 1;
-        back = ` L 284 ${n1(edge(284) - 7)} L 238 ${n1(edge(238) - 7)} C 236 340 ${n1(sx - 15)} ${n1(sy + 54)} ${n1(sx + 9)} ${n1(sy + 6)}`;
-        d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx - 26)} ${n1(sy + 31)} ${n1(x - 36)} ${n1(y - 92)} ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} C ${n1(x + 56)} ${n1(y - 50)} 244 ${n1(by + 22)} 282 ${n1(by)}`;
-        cuff = `M ${n1(x - 32)} ${n1(y - 26)} L ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} L ${n1(x + 42)} ${n1(y - 20)} Q ${n1(x + 6)} ${n1(y - 42)} ${n1(x - 32)} ${n1(y - 26)} Z`;
+        [d, back, cuff] = sideArm(x, y, sx, sy);
       } else {
         // (on a controller, around its grips, from inside its own sides)
         reachTo(a, x, y, m === "pad" && !drum ? (s ? 599 : 287) : s ? Math.min(599, 114 + x * 0.8) : Math.max(279, 56 + x * 0.8)); continue;
       }
-      set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) set(a.sock, { d: cuff });
+      set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) set(a.sock, { d: cuff }); clawTo(a, x, y - 20, SW ? 168 : 192);
     }
 
     // what it does while you're away
@@ -1094,10 +1636,20 @@
     const night = asleep && wake < 0.5;
     if (P.nightHat) { P.nightHat.setAttribute("class", night ? "" : "off"); P.dayHat.setAttribute("class", night ? "off" : ""); }
     if (P.mask) { P.mask.setAttribute("class", night ? "" : "off"); if (P.specs) P.specs.setAttribute("class", night ? "off" : ""); set(P.mouth, { transform: `translate(${F.dog ? -34 : -38} ${(F.dog ? -46 : -66) + (night ? Math.max(gap, F.dog ? 16 : 26) : gap)})` }); }
-    P.book.setAttribute("class", doing === "book" ? "" : "off"); P.sign.setAttribute("class", doing === "sign" ? "" : "off"); P.shove.setAttribute("class", doing === "knock" && busy > 0.3 ? "" : "off");
-    P.chair.setAttribute("class", doing === "chair" && facing < 0 ? "" : "off"); P.chairBack.setAttribute("class", doing === "chair" && facing >= 0 ? "" : "off");
+    P.book.setAttribute("class", doing === "book" ? "" : "off"); P.sign.setAttribute("class", doing === "sign" || (B && B.k === "sign") ? "" : "off"); P.signPaw.setAttribute("class", doing === "sign" && !BED ? "off" : "");
+    if (!BED && P.tails) for (const e of [...P.tails, P.pom]) if (e) set(e, { transform: P.low ? `translate(0 ${n1(ducked * 0.7)})` : null }); P.shove.setAttribute("class", doing === "knock" && busy > 0.3 ? "" : "off");
+    if (BED) {
+      P.stand.setAttribute("class", doing === "knock" ? "" : "off");
+      if (doing === "knock") set(P.stand, { transform: `translate(0 ${n1((1 - busy) * 240)})` });
+      P.blanket.setAttribute("class", wake < 0.97 ? "" : "off"); set(P.blanket, { transform: `translate(0 ${n1(wake * 130 - 38 + breath * 1.5)})` });
+    }
+    P.chair.setAttribute("class", !BED && doing === "chair" && facing < 0 ? "" : "off"); P.chairBack.setAttribute("class", !BED && doing === "chair" && facing >= 0 ? "" : "off");
     P.whoosh.setAttribute("class", rush > 0.04 ? "" : "off"); P.daze.setAttribute("class", woozy > 0.02 ? "" : "off");
-    if (doing === "chair") {
+    if (P.legs5) {
+      for (const k of ["keyboard", "slab", "mat", "mouse", "pad", "bongos"]) P.kit[k].setAttribute("class", "off");
+      P.legs5.forEach((l, i) => { const a = whirl + i * Math.PI * 2 / 5, x = 450 + Math.cos(a) * 150, y = 706 + Math.sin(a) * 30, d = `M 450 676 L ${x.toFixed(1)} ${y.toFixed(1)}`; set(l.line, { d }); set(l.top, { d }); set(l.wheel, { cx: x.toFixed(1), cy: (y + 14).toFixed(1) }); });
+    }
+    if (doing === "chair" && !BED) {
       // (its back swings out to the side as it turns, and comes up from under the desk with it)
       const t = { transform: `translate(${n1(-across * 176)} ${n1(down * 0.7 + (1 - busy) * 260)}) rotate(${n1(rush * way * 5)} 450 460) translate(450 0) scale(${Math.max(0.3, Math.abs(facing)).toFixed(3)} 1) translate(-450 0)` };
       set(P.chair, t); set(P.chairBack, t);
@@ -1106,12 +1658,14 @@
     }
     else if (doing === "book") {
       // (a page turned every so often)
-      set(P.book, { transform: `translate(${(392 + sway).toFixed(1)} ${(356 + down * 0.7 + (1 - busy) * 150).toFixed(1)}) rotate(9)` });
+      set(P.book, { transform: `translate(${(392 + sway).toFixed(1)} ${(338 + down * 0.7 + (1 - busy) * 168).toFixed(1)}) rotate(9)` });
       const c = since % 4500, k = cl((c - 3900) / 600, 0, 1), x = 58 * Math.cos(Math.PI * k), y = 34 * Math.sin(Math.PI * k);
       set(P.leaf, { d: k > 0 && k < 1 ? `M 0 -44 Q ${n1(x * 0.5)} ${n1(-60 - y)} ${n1(x)} ${n1(-46 - y)} L ${n1(x)} 0 L 0 10 Z` : "M 0 0" });
     } else if (doing === "sign") {
-      const up2 = busy * busy * (3 - 2 * busy);
-      set(P.sign, { transform: `translate(0 ${((1 - up2) * 420 + down * 0.3).toFixed(1)}) rotate(${(Math.sin(now / 420) * 2.4 + sway * 0.5).toFixed(2)} 556 430)` });
+      // (at its desk, down it goes, and the sign's up where it was. In its bed, it holds it)
+      const k2 = BED ? busy : cl(busy * 2 - 1, 0, 1), up2 = k2 * k2 * (3 - 2 * k2);
+      if (!BED) set(P.sign, { transform: `translate(424 ${n1(212 + (1 - up2) * 460)}) scale(1.36) rotate(${(Math.sin(now / 620) * 1.3).toFixed(2)} 39 322) translate(-517 -108)` });
+      else set(P.sign, { transform: `translate(0 ${((1 - up2) * 420 + down * 0.3).toFixed(1)}) rotate(${(Math.sin(now / 420) * 2.4 + sway * 0.5).toFixed(2)} 556 430)` });
     } else if (doing === "knock") {
       P.things.forEach((g, i) => { const on = i === thing && KN.shown; g.setAttribute("class", on ? "" : "off"); if (on) set(g, { transform: `translate(${n1(KN.x)} ${n1(KN.y)}) rotate(${n1(KN.tip)}) scale(${KN.size.toFixed(3)})` }); });
       set(P.shove, { "clip-path": KN.over ? "url(#above)" : null });
@@ -1201,6 +1755,8 @@
       set(f.e, { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${(t < 0 ? 0 : (f.k * Math.min(1, t * 6)) * (O.flip && f.life > 2000 ? -1 : 1)).toFixed(2)} ${(t < 0 ? 0 : f.k * Math.min(1, t * 6)).toFixed(2)})`, opacity: cl((1 - t) * 1.6, 0, 1).toFixed(2) });
     }
   }
+  // (made another size in OBS: drawn again to fill it)
+  addEventListener("resize", () => { optsSig = ""; });
   poll(); hear(); look(); requestAnimationFrame(frame);
 })();
 </script>

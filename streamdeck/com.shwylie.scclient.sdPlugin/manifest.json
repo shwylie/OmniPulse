@@ -1,9 +1,9 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "Name": "OmniPulse",
-  "Version": "1.6.0.0",
+  "Version": "1.9.0.0",
   "Author": "SHWYLiE",
-  "Description": "Playback controls for OmniPulse: play, pause, skip, like, favourite, shuffle, repeat, clearing the queue or chat requests, rating Seamless Mix transitions, running your chatbot's actions, and dismissing the Chat Dock's highlighted messages, and the games: Chat Games, Spin the Wheel, Name That Tune, Bumper Rally and Chat Pinball.",
+  "Description": "Playback controls for OmniPulse: play, pause, skip, like, favourite, shuffle, repeat, clearing the queue or chat requests, rating Seamless Mix transitions, running your chatbot's actions, dismissing the Chat Dock's highlighted messages, adding the game you're in to Category Switching, and the games: Chat Games, Spin the Wheel, Name That Tune, Bumper Rally and Chat Pinball.",
   "UUID": "com.shwylie.scclient",
   "Icon": "imgs/plugin",
   "Category": "OmniPulse",
@@ -268,6 +268,52 @@
           "Image": "imgs/actions/chatbot-key",
           "TitleAlignment": "bottom",
           "FontSize": 11
+        }
+      ],
+      "PropertyInspectorPath": "ui/chatbot.html",
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Open the Overlay",
+      "UUID": "com.shwylie.scclient.overlay",
+      "Icon": "imgs/actions/overlay",
+      "Tooltip": "Single Monitor: opens OmniPulse over your game, or closes it",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/overlay-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Add This Game",
+      "UUID": "com.shwylie.scclient.add-game",
+      "Icon": "imgs/actions/add-game",
+      "Tooltip": "The Stream Suite: opens OmniPulse with the game you're in picked, to set your stream's category when it opens",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/add-game-key"
+        }
+      ],
+      "UserTitleEnabled": true
+    },
+    {
+      "Name": "Smart Scene (WIP)",
+      "UUID": "com.shwylie.scclient.smart",
+      "Icon": "imgs/actions/smart",
+      "Tooltip": "The Stream Suite: checks your stream's category, then switches to the scene you've made for that game",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/smart-key"
         }
       ],
       "PropertyInspectorPath": "ui/chatbot.html",

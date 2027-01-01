@@ -160,6 +160,13 @@ async function twitchSignedIn(who, clientId, relay, j) {
   return "Signed in to Twitch as " + me.login + (who === "bot" ? " (the bot)." : ".");
 }
 
+// (an account's name with its capitals, kept to be shown; everything else goes by the lower-case login)
+function nameKeep(key, name) {
+  if (!name || S()[key] === name) return;
+  OmniPulse.settings[key] = name;
+  OmniPulse.app.saveSettings({ [key]: name }).catch(() => {});
+}
+
 async function validate(token) {
   const r = await OmniPulse.fetch("https://id.twitch.tv/oauth2/validate", { headers: { Authorization: "OAuth " + token } });
   return r.ok ? r.json() : null;
@@ -243,6 +250,7 @@ function ranOnce(a, ctx, started, error) {
   history.push({ name: String(a.name || ""), from: String(ctx.command ? ctx.command : ctx.fromEvent || (a.trigger && a.trigger.type) || ""), who: String(ctx.user || ""), platform: String(ctx.platform || ""),
     time: t.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + t.toLocaleTimeString(), ms: Date.now() - started, error: error ? String(error).slice(0, 160) : "" });
   while (history.length > 300) history.shift();
+  if (ctx.fromEvent === "reward" && !error) OmniPulse.log("reward: \"" + String(a.name || "") + "\" finished in " + Math.round((Date.now() - started) / 100) / 10 + " s");
 }
 
 function noted(who, heard, did, platform) {
@@ -331,7 +339,12 @@ async function onChat(m) {
     return;
   }
   if (m.command === "CLEARMSG") { dockGone("twitch", m.tags["target-msg-id"] || "", ""); return; }
-  if (m.command === "CLEARCHAT") { dockGone("twitch", "", m.text || ""); return; }
+  if (m.command === "CLEARCHAT") {
+    dockGone("twitch", "", m.text || "");
+    // (someone banned or timed out on your own channel, not the whole chat cleared: your pet's told, never who)
+    if (m.text && String(m.channel || "").replace("#", "").toLowerCase() === String(S().login || "").toLowerCase()) petModded(num(m.tags["ban-duration"]) > 0 ? "timeout" : "ban");
+    return;
+  }
   if (m.command !== "PRIVMSG") return;
   const platform = m.platform || "twitch";
   // (which chat it came from: the reply goes back there)
@@ -360,7 +373,7 @@ async function onChat(m) {
   if (platform === "twitch" && sharedFrom(m) && !yes(S().sharedCommands)) return;
   seen[(m.nick || user).toLowerCase()] = Date.now();
   seenRank[(m.nick || user).toLowerCase()] = rank(m.tags || {});
-  present[platform + "|" + (m.nick || user).toLowerCase()] = { at: Date.now(), user, userId: m.tags["user-id"] || "", platform };
+  present[platform + "|" + (m.nick || user).toLowerCase()] = { at: Date.now(), user, login: (m.nick || user).toLowerCase(), userId: m.tags["user-id"] || "", platform };
   viewerSeen(platform, m.nick || user, user, m.tags["user-id"] || "", badges, m.tags.color || "");
   onActions(m, text, cmd, args, user, id, viaReward);
   gameChat(user, text, platform);
@@ -426,6 +439,54 @@ function loadActions() {
   all = a.filter((x) => x && x.trigger);
   live = all.filter((x) => x.on !== false);
   setTimers();
+  // (who earns points can change with them: a reward opened to other platforms)
+  const was = Array.from(altPlats).sort().join();
+  altPlats = new Set(live.flatMap((x) => { const alt = altOf(x); return alt ? alt.plats : []; }));
+  if (!stopped && Array.from(altPlats).sort().join() !== was) setPoints();
+}
+
+// ---------- a channel points reward, on the platforms without it: a command, paid with the chatbot's own points ----------
+let altPlats = new Set();
+const ALT_ALL = ["twitch", "kick", "youtube", "tiktok"];
+// (an action's: its command, its price, and where it's used: everywhere the reward itself isn't; null if it hasn't one)
+function altOf(a) {
+  const t = a.trigger || {};
+  if (t.type !== "event" || t.event !== "reward" || !yes(t.alt)) return null;
+  const cmd = String(t.altcommand || "").trim().toLowerCase().split(/\s+/)[0];
+  if (!cmd) return null;
+  const has = t.from === "twitch" || t.from === "kick" ? [t.from] : ["twitch", "kick"];
+  const cost = t.altcost === undefined || t.altcost === null || t.altcost === "" ? 500 : Math.max(0, Math.round(num(t.altcost)));
+  return { cmd, cost, plats: ALT_ALL.filter((p) => !has.includes(p)) };
+}
+// (what's been paid for and could be given back: by an id of its own, till OmniPulse closes)
+const altPaid = new Map(), altTold = {};
+let altN = 0;
+// Typed in chat: paid for, then run just as the reward would be (and any action waiting for that reward). True if it was one
+function altRedeem(base, login, cmd, args) {
+  const list = live.filter((a) => {
+    const alt = altOf(a), only = String(a.trigger.users || "").trim();
+    return alt && alt.cmd === cmd && alt.plats.includes(base.platform) && (!only || oneOf(base.user, only));
+  });
+  if (!list.length) return false;
+  // (once every 3 seconds each: a double press isn't paid for twice)
+  const k = "alt|" + base.platform + "|" + login + "|" + cmd;
+  if (cooldowns[k] && Date.now() - cooldowns[k] < 3000) return true;
+  cooldowns[k] = Date.now();
+  const cost = altOf(list[0]).cost, have = pointsOf(login), t = list[0].trigger;
+  const title = String(t.reward || "").trim() || list[0].name;
+  if (have < cost) {
+    // (YouTube's and TikTok's chats can't be written in: you're told instead, once a minute for each viewer)
+    if (base.platform === "youtube" || base.platform === "tiktok") {
+      if (!altTold[k] || Date.now() - altTold[k] > 60000) { altTold[k] = Date.now(); OmniPulse.app.dockChat({ notice: base.user + " tried " + cmd + " but has " + have + " of the " + cost + " " + pointsName() + " it costs." }).catch(() => {}); }
+    } else reply(base.msgId, "@" + base.user + " " + title + " costs " + cost + " " + pointsName() + ". You have " + have + ".", base.platform);
+    return true;
+  }
+  if (cost) addPoints(login, -cost);
+  const id = "points:" + (++altN) + ":" + Date.now();
+  if (cost) { altPaid.set(id, { login, cost }); if (altPaid.size > 500) altPaid.delete(altPaid.keys().next().value); }
+  const ctx = Object.assign({}, base, { reward: title, rewardId: String(t.rewardid || "").split(",")[0].trim(), redemptionId: cost ? id : "", rawInput: args, message: args, amount: "", altCmd: cmd }, words(args));
+  fire("reward", ctx);
+  return true;
 }
 
 const yes = (v) => v === true || v === "true";
@@ -586,7 +647,7 @@ function matchAction(a, base, r, tags, text, cmd, args) {
 function onActions(m, text, cmd, args, user, msgId, noCommands) {
   const r = rank(m.tags);
   const months = /subscriber\/(\d+)/.exec(m.tags["badge-info"] || "");
-  const base = { user, userId: m.tags["user-id"] || "", message: text, msgId, platform: m.platform || "twitch", isMod: r.mod, submonths: months ? months[1] : "" };
+  const base = { user, login: String(m.nick || user).toLowerCase(), userId: m.tags["user-id"] || "", message: text, msgId, platform: m.platform || "twitch", isMod: r.mod, submonths: months ? months[1] : "" };
   // (where it was sent: your channel, or a Shared Chat partner's; and its emotes, by name and picture)
   const sf = base.platform === "twitch" ? sharedFrom(m) : null;
   base.fromchannel = sf ? sf.name || sf.room : String(m.channel || (base.platform === "kick" ? S().kickLogin : S().login) || "").replace(/^#/, "");
@@ -614,6 +675,7 @@ function onActions(m, text, cmd, args, user, msgId, noCommands) {
     const ctx = matchAction(a, base, r, m.tags, text, cmd, args);
     if (ctx && cooled(a, user)) { run(a, ctx); if (a.trigger.type === "command") used = true; }
   }
+  if (!noCommands && !sf) altRedeem(base, base.login, cmd, args);
   // (a command that ran something: in the Activity Feed, for those who show commands there)
   if (used) OmniPulse.app.dockActivity({ type: "command", platform: base.platform, user, userId: base.userId, message: (cmd + " " + args).trim().slice(0, 120), chatbot: true }).catch(() => {});
 }
@@ -658,7 +720,7 @@ const DRY_SAYS = {
   givepick: "pick a giveaway winner", vqueue: "change the viewer queue", permit: "allow them one link", gamble: "gamble their points", slots: "spin the slots", duel: "start a duel", heist: "start a heist", trivia: "ask a trivia question",
   strike: "give them a strike", writefile: "write to a file", discord: "post to Discord", fetch: "fetch a web address", marker: "add a stream marker", clip: "make a clip",
   title: "change the title", game: "change the category", poll: "start a poll", predict: "start a prediction", ad: "run an ad", raid: "start a raid", chatmode: "change the chat mode",
-  obsscene: "switch the OBS scene", obslayout: "apply an OBS layout", obssource: "show or hide an OBS source", obstext: "change OBS text", obsmute: "mute or unmute in OBS", obsfilter: "switch an OBS filter",
+  obsscene: "switch the OBS scene", smartscene: "switch to a Smart Scene", obssource: "show or hide an OBS source", obstext: "change OBS text", obsmute: "mute or unmute in OBS", obsfilter: "switch an OBS filter",
   obsrecord: "start or stop recording", obsstream: "start or stop streaming", obsmedia: "control OBS media", obsbrowser: "change a browser source", obsreplay: "save a replay", obsshot: "take a screenshot", obsraw: "send OBS a request",
 };
 
@@ -692,6 +754,12 @@ async function tryChat(text, platform, asMod, real) {
   for (const a of live) {
     const ctx = matchAction(a, base, r, tags, t, cmd, args);
     if (ctx) { ctx.dry = out; ctx.real = !!real; jobs.push(runNow(a, ctx, 0)); }
+    // (a reward's command: tried as if from a platform that has it, and nothing taken)
+    const alt = altOf(a);
+    if (alt && alt.cmd === cmd) {
+      out.push("(on " + alt.plats.map((x) => ({ twitch: "Twitch", kick: "Kick", youtube: "YouTube", tiktok: "TikTok" })[x]).join(", ").replace(/, ([^,]*)$/, " and $1") + ", this takes " + alt.cost + " " + pointsName() + ")");
+      jobs.push(runNow(a, Object.assign({}, base, { reward: String(a.trigger.reward || a.name), rawInput: args, message: args, fromEvent: "reward" }, words(args)), 0));
+    }
   }
   await Promise.race([Promise.all(jobs), new Promise((ok) => setTimeout(ok, 5000))]);
   return out;
@@ -718,19 +786,129 @@ function onPlatform(t, platform) {
 
 // An event (ours: follow, sub...), to the actions waiting for it
 function fire(ev, ctx) {
-  if (!ctx.replay) { credit(ev, ctx.user); feed(ev, ctx); suiteHear(ev, ctx); }
+  if (!ctx.replay) { credit(ev, ctx.user); feed(ev, ctx); suiteHear(ev, ctx); if (ev === "reward") smartReward(ctx.reward); }
   ctx.fromEvent = ev;
+  let ran = 0;
   for (const x of live) {
     const t = x.trigger;
-    if (t.type !== "event" || t.event !== ev || !onPlatform(t, ctx.platform)) continue;
-    if (num(t.min) > 0 && num(ctx.amount) < num(t.min)) continue;
+    if (t.type !== "event" || t.event !== ev) continue;
+    // (redeemed with the chatbot's points: this action's own command, wherever its reward is)
+    const alt = ctx.altCmd ? altOf(x) : null, own = !!alt && alt.cmd === ctx.altCmd && alt.plats.includes(ctx.platform);
+    if (!own && !onPlatform(t, ctx.platform)) continue;
+    if (ev !== "reward" && num(t.min) > 0 && num(ctx.amount) < num(t.min)) continue;
     if (String(t.users || "").trim() && !oneOf(ctx.user, t.users)) continue;
     // (by its id, or one of several: a Twitch reward's and a Kick reward's in one action)
+    if (own) { ran++; run(x, ctx); continue; }
     if (ev === "reward" && String(t.rewardid || "").trim()) { if (!String(t.rewardid).split(",").map((x) => x.trim()).filter(Boolean).includes(String(ctx.rewardId || ""))) continue; }
     else if (ev === "reward" && String(t.reward || "").trim() && String(t.reward).trim().toLowerCase() !== String(ctx.reward || "").toLowerCase()) continue;
+    ran++;
     run(x, ctx);
   }
+  // (a reward: in the log whether anything ran for it, for when one seems not to have)
+  if (ev === "reward") OmniPulse.log("reward: " + (ctx.user || "someone") + " redeemed \"" + (ctx.reward || "") + "\": " + (ran ? ran + (ran === 1 ? " action" : " actions") + " started" : "no action is set for it"));
+  return ran;
 }
+
+// ---------- a post in Discord, with your stream's card if it's asked for ----------
+// (its title, category, pictures and where to watch, on Twitch or Kick)
+async function streamCard(platform) {
+  if (platform === "kick") {
+    const c = ((await kickApi("GET", "channels?broadcaster_user_id=" + encodeURIComponent(S().kickUserId))).data || [])[0] || {};
+    const who = c.slug || S().kickLogin || "";
+    return { who, url: "https://kick.com/" + who, title: c.stream_title || "", game: (c.category || {}).name || "", box: (c.category || {}).thumbnail || "", face: "", colour: 0x53fc18 };
+  }
+  const id = encodeURIComponent(S().userId);
+  const c = ((await helix("GET", "channels?broadcaster_id=" + id)).data || [])[0] || {};
+  const u = ((await helix("GET", "users?id=" + id)).data || [])[0] || {};
+  const g = c.game_id ? ((await helix("GET", "games?id=" + encodeURIComponent(c.game_id))).data || [])[0] || {} : {};
+  return { who: u.display_name || S().login, url: "https://twitch.tv/" + S().login, title: c.title || "", game: c.game_name || "", box: String(g.box_art_url || "").replace("{width}", "570").replace("{height}", "760"), face: u.profile_image_url || "", colour: 0x9146ff };
+}
+// (words of yours put in Discord's: none of them taken as its formatting, or a ping)
+const dMd = (t) => String(t || "").replace(/\s+/g, " ").trim().replace(/[\\*_~`|[\]<>]/g, "\\$&").replace(/@/g, "@\u200b").replace(/^(?=[#+\-\d])/, "\u200b");
+const PLACE = { twitch: "Twitch", kick: "Kick" };
+const ranFor = (at) => { const m = Math.max(1, Math.round((Date.now() - at) / 60000)), h = Math.floor(m / 60); return (h ? h + "h " : "") + (m % 60) + "m"; };
+// (a post as Discord's older cards have it: only where it turns down the newer layout)
+const cardEmbed = (x, over) => {
+  const c = x.card, e = { author: { name: (c.who + (over ? " was live" : " is live")).slice(0, 256), url: c.url }, title: (c.title || c.who || "Live").slice(0, 256), url: c.url, color: over ? 0x6b7280 : c.colour };
+  if (/^https:/.test(c.face)) e.author.icon_url = c.face;
+  if (c.game) e.fields = [{ name: over ? "Played" : "Playing", value: c.game.slice(0, 1024) }];
+  if (/^https:/.test(c.box)) e.thumbnail = { url: c.box };
+  e.description = over ? "The stream has ended. It ran for " + ranFor(x.at) + "." : x.links.map((l) => "[Watch on " + PLACE[l.on] + "](" + l.url + ")").join("  ·  ");
+  return e;
+};
+// A going-live post: the banner (the app draws it), your words, where to watch, and who's pinged; over, it says so
+// (type 17 a box, 12 pictures, 10 words, 14 a line)
+function livePost(x, over) {
+  const c = x.card, say = (t) => ({ type: 10, content: t }), links = x.links.map((l) => "[" + (over ? "Follow" : "Watch") + " on " + PLACE[l.on] + "](" + l.url + ")").join("  ·  ");
+  const title = dMd(c.title || c.who), when = "<t:" + Math.floor(x.at / 1000) + ":R>";
+  const inner = over
+    ? [say("## That's a wrap!" + (title ? "\n" + title : "") + "\n-# " + (c.game ? dMd(c.game) + " · " : "") + "Live for " + ranFor(x.at)), { type: 14 }, say(links)]
+    : [{ type: 12, instead: "## " + (title || "Live Now") + (c.game ? "\nPlaying **" + dMd(c.game) + "**" : "") }].concat(x.text ? [say(x.text)] : [], [say(links + "\n-# " + (x.ping ? x.ping + " · " : "") + "Started " + when)]);
+  const body = { flags: 32768, components: [{ type: 17, components: inner }] };
+  if (over) { body.components[0].accent_color = 0x6b7280; body.attachments = []; }
+  return body;
+}
+const liveBanner = (c) => ({ title: c.title || "", who: c.who || "", game: c.game || "", box: c.box || "", pill: "LIVE NOW" });
+// (a post that's there, changed: no one pinged again)
+const postChange = (x, over) => {
+  const body = x.plain ? { embeds: [cardEmbed(x, over)] } : livePost(x, over);
+  body.allowed_mentions = { parse: [] };
+  return OmniPulse.app.postJson(x.url, body, x.id, x.plain || over ? null : liveBanner(x.card));
+};
+// (one at a time: going live on two platforms at once, the second finds the first's post)
+let discordLine = Promise.resolve();
+const inLine = (f) => { const r = discordLine.then(f); discordLine = r.catch(() => {}); return r; };
+const discordPost = (...a) => inLine(() => discordPostNow(...a));
+async function discordPostNow(url, text, name, ping, card, after, ctx) {
+  const body = {};
+  if (name) body.username = name.slice(0, 80);
+  const p = String(ping || "").replace(/^[@<&\s]+|[>\s]+$/g, "").toLowerCase();
+  let at = "";
+  if (p === "everyone" || p === "here") { at = "@" + p; body.allowed_mentions = { parse: ["everyone"] }; }
+  else if (/^\d+$/.test(p)) { at = "<@&" + p + ">"; body.allowed_mentions = { roles: [p] }; }
+  const plain = Object.assign({ content: ((at ? at + " " : "") + text).slice(0, 1900) }, body);
+  if (!card) { await OmniPulse.app.postJson(url, plain); return; }
+  const platform = ctx.platform === "kick" || !S().token ? "kick" : "twitch";
+  // (its details not to be had: the post still goes, with its link)
+  let c;
+  try { c = await streamCard(platform); } catch (e) { OmniPulse.log("Send to Discord: no stream details, " + e.message); c = { who: platform === "kick" ? S().kickLogin : S().login, url: platform === "kick" ? "https://kick.com/" + S().kickLogin : "https://twitch.tv/" + S().login, colour: 0x8e9bff }; }
+  const live = ctx.fromEvent === "online", link = { on: platform, url: c.url };
+  // (live on the other one too, minutes apart: its link put on the post that's there, not a second post and ping)
+  const posts = Array.isArray(S().discordPosts) ? S().discordPosts : [];
+  const open = live ? posts.find((x) => x.url === url && Date.now() - x.at < 1800000 && !x.links.some((l) => l.on === platform)) : null;
+  if (open) {
+    open.links.push(link);
+    open.on.push(platform);
+    await keepPosts(posts);
+    await postChange(open);
+    return;
+  }
+  const x = { url, at: Date.now(), on: [platform], links: [link], card: c, text: text.slice(0, 1900), ping: at, after: !!after };
+  let got;
+  try { got = await OmniPulse.app.postJson(url, Object.assign(livePost(x), body), "", liveBanner(c)); } catch (e) {
+    // (Discord turning the layout down: the older card, so the post isn't missed)
+    if (!/Discord said 400/.test(e.message)) throw e;
+    OmniPulse.log("Send to Discord: the banner post was turned down, so a plain one goes: " + e.message);
+    x.plain = true;
+    got = await OmniPulse.app.postJson(url, Object.assign({ embeds: [cardEmbed(x)] }, plain));
+  }
+  // (kept, for the other platform's link and to say when it's over: only one a stream started)
+  const made = got && got.ok && got.ok.id; if (live && made) { x.id = String(made); await keepPosts(posts.concat([x]).slice(-10)); }
+}
+async function keepPosts(list) { OmniPulse.settings.discordPosts = list; await OmniPulse.app.saveSettings({ discordPosts: list }); }
+// (a stream over: its posts say so, once it's over everywhere they said it was live)
+const discordOver = (platform) => inLine(async () => {
+  const posts = Array.isArray(S().discordPosts) ? S().discordPosts : [];
+  if (!posts.length) return;
+  const left = [];
+  for (const x of posts) {
+    x.on = x.on.filter((y) => y !== platform);
+    if (x.on.length) { if (Date.now() - x.at < 3 * 86400000) left.push(x); continue; }
+    if (!x.after) continue;
+    try { await postChange(x, true); } catch (e) { OmniPulse.log("Send to Discord: the post couldn't be changed, " + e.message); }
+  }
+  await keepPosts(left);
+});
 
 function onEvent(type, e) {
   const ev = EVENT_OF[type];
@@ -739,7 +917,7 @@ function onEvent(type, e) {
   if (ev === "hypetrain" || ev === "hypetrainprogress" || ev === "hypetrainend") trainTwitch(ev, e);
   if (ev === "hypetrainprogress") return;
   if (ev === "online") { isLive = true; liveAt = Date.now(); spoken.clear(); credits = {}; chatters.clear(); viewersSoon(); }
-  if (ev === "offline") { isLive = false; liveAt = 0; }
+  if (ev === "offline") { isLive = false; liveAt = 0; discordOver("twitch"); }
   const a = asAlert(type, e) || {};
   if (ev === "sub" && e.is_gift) return;
   // (a poll's or a prediction's winner: its top choice, or the outcome that won)
@@ -949,7 +1127,7 @@ function fill(text, ctx) {
   return String(text == null ? "" : text).replace(/%([A-Za-z0-9_]+(?::[A-Za-z0-9_ ]+)?)%/g, (whole, k) => {
     if (k.startsWith("var:")) { const v = getVar(k.slice(4).trim(), ctx.user); return v === "" ? "0" : String(v); }
     if (!k.includes(":")) { const p = listPick(k, ctx); if (p !== undefined) return fill(p, Object.assign({}, ctx, { _lists: [] })); }
-    if (k === "points") return String(channelMode() ? spentOf(ctx.user) : pointsOf(ctx.user));
+    if (k === "points") return String(channelMode() && !altPlats.has(ctx.platform) ? spentOf(ctx.user) : pointsOf(ctx.login || ctx.user));
     if (k === "pointsname") return pointsName();
     if (k === "rank") return rankOf(ctx.user);
     if (k === "credits") return creditsLine();
@@ -1190,7 +1368,7 @@ async function step(st, ctx, depth) {
       break;
     }
     case "wait": await new Promise((ok) => setTimeout(ok, Math.min(3600, Math.max(0, num(f("seconds")))) * 1000)); break;
-    case "sound": await OmniPulse.app.sound(f("file").trim().replace(/^"|"$/g, ""), num(f("volume")), yes(st.wait)); break;
+    case "sound": if (!f("file").trim()) break; await OmniPulse.app.sound(f("file").trim().replace(/^"|"$/g, ""), num(f("volume")), yes(st.wait)); break;
     case "speak": await OmniPulse.app.speak(f("text").slice(0, 500), f("voice").trim(), Math.min(3, Math.max(0.5, num(f("rate")) || 1)), num(f("volume"))); break;
     case "overlay": await OmniPulse.app.overlay({ text: f("text").slice(0, 300), image: f("image").trim().replace(/^"|"$/g, ""), video: f("video").trim().replace(/^"|"$/g, ""), place: st.place || "middle", seconds: Math.min(120, Math.max(1, num(f("seconds")) || 6)) }); break;
     case "if": return test(f("left"), st.test, f("right"));
@@ -1303,20 +1481,30 @@ async function step(st, ctx, depth) {
       const where = st.where || "here";
       const toKick = where === "kick" || where === "both" || (where === "here" && onKick);
       const toTwitch = where === "twitch" || where === "both" || (where === "here" && !onKick);
-      // (its OBS layout, whether or not Twitch or Kick take the category)
-      obsLayoutFor("game", f("text"), ctx);
+      // (on both: one that can't (not signed in, or no such category there) doesn't stop the other, or the steps
+      // after; only when neither could)
+      const bad = [];
+      let set = 0;
       if (toKick) {
-        const c = await kickCategories(f("text").trim());
-        const id = c.data && c.data[0] && c.data[0].id;
-        if (!id) throw new Error("Kick has no category called " + f("text"));
-        await kickApi("PATCH", "channels", { category_id: id });
+        try {
+          const c = await kickCategories(f("text").trim());
+          const id = c.data && c.data[0] && c.data[0].id;
+          if (!id) throw new Error("Kick has no category called " + f("text"));
+          await kickApi("PATCH", "channels", { category_id: id });
+          set++;
+        } catch (e) { bad.push(e.message); }
       }
       if (toTwitch) {
-        const g = await helix("GET", "games?name=" + encodeURIComponent(f("text").trim()));
-        const id = g.data && g.data[0] && g.data[0].id;
-        if (!id) throw new Error("Twitch has no category called " + f("text"));
-        await helix("PATCH", "channels?broadcaster_id=" + S().userId, { game_id: id });
+        try {
+          const g = await helix("GET", "games?name=" + encodeURIComponent(f("text").trim()));
+          const id = g.data && g.data[0] && g.data[0].id;
+          if (!id) throw new Error("Twitch has no category called " + f("text"));
+          await helix("PATCH", "channels?broadcaster_id=" + S().userId, { game_id: id });
+          set++;
+        } catch (e) { bad.push(e.message); }
       }
+      if (bad.length && !set) throw new Error(bad.join(". "));
+      if (bad.length) OmniPulse.log("Set the Category: " + bad.join(". "));
       break;
     }
     case "poll": {
@@ -1414,9 +1602,7 @@ async function step(st, ctx, depth) {
       break;
     }
     case "discord": {
-      const body = { content: f("text").slice(0, 2000) };
-      if (f("name").trim()) body.username = f("name").trim().slice(0, 80);
-      await OmniPulse.app.postJson(f("webhook").trim(), body);
+      await discordPost(f("webhook").trim(), f("text"), f("name").trim(), f("ping"), yes(st.card), yes(st.after), ctx);
       break;
     }
     case "obsmedia": await obsCall("TriggerMediaInputAction", { inputName: f("source"), mediaAction: "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_" + String(st.what || "restart").toUpperCase() }); break;
@@ -1430,17 +1616,7 @@ async function step(st, ctx, depth) {
       break;
     }
     case "obsscene": await obsCall("SetCurrentProgramScene", { sceneName: f("scene") }); break;
-    case "obslayout": {
-      const want = f("layout").trim();
-      const l = obsLayouts().find((x) => same(x.name, want) || x.id === want);
-      if (!l) throw new Error(want ? "there's no OBS layout called " + want : "pick an OBS layout for this step");
-      // (this one, not the one its game or group would have picked)
-      ctx._layout = true;
-      if (obsWant) { clearTimeout(obsWant.off); obsWant = null; }
-      const left = obsLeftOut(await obsPut(l));
-      if (left) OmniPulse.app.say("OBS layout " + l.name + " applied." + left).catch(() => {});
-      break;
-    }
+    case "smartscene": await smartGo(f("name").trim()); break;
     case "obssource": {
       const sceneName = f("scene") || (await obsCall("GetCurrentProgramScene")).currentProgramSceneName;
       const sceneItemId = (await obsCall("GetSceneItemId", { sceneName, sourceName: f("source") })).sceneItemId;
@@ -1958,7 +2134,6 @@ async function step(st, ctx, depth) {
       });
       OmniPulse.settings.actions = list;
       loadActions();
-      if (list.some((x) => String(x.group || "").trim().toLowerCase() === g && x.on !== false)) obsLayoutFor("group", g, ctx);
       await OmniPulse.app.saveSettings({ actions: list });
       break;
     }
@@ -2060,7 +2235,7 @@ function obsConnect() {
     } else if (m.op === 2) {
       obsReady = true;
       obsState = "connected"; obsWhy = ""; obsTries = 0;
-      obsCall("GetSceneList").then((d) => { obsSceneNames = obsNames(d.scenes); }).catch(() => {});
+      obsCall("GetSceneList").then((d) => { obsSceneNames = obsNames(d.scenes); cgSceneIs(d.currentProgramSceneName); smartSaw(d.currentProgramSceneName); }).catch(() => {});
     } else if (m.op === 5) {
       onObs(m.d.eventType, m.d.eventData || {});
     } else if (m.op === 9) {
@@ -2102,155 +2277,67 @@ function obsCall(requestType, requestData) {
   });
 }
 
-// Several requests at once, done together in OBS (one refused doesn't stop the rest): how each went
-function obsBatch(requests) {
-  if (!obs || !obsReady) return Promise.reject(new Error("OBS isn't connected"));
-  if (!requests.length) return Promise.resolve([]);
-  const requestId = "b" + ++obsN;
-  return new Promise((ok, no) => {
-    obsWaiting[requestId] = { ok, no };
-    obs.send(JSON.stringify({ op: 8, d: { requestId, haltOnFailure: false, executionType: 0, requests } }));
-    setTimeout(() => { if (obsWaiting[requestId]) { delete obsWaiting[requestId]; no(new Error("OBS didn't answer")); } }, 8000);
-  });
-}
-
-// ---------- OBS layouts (WIP): where a scene's sources are and which are showing, kept by name, and put back when a
-// game's picked or a group of actions is switched on. Only ever moves, sizes, shows and hides what's in the scene ----------
 const obsNames = (scenes) => (scenes || []).map((x) => String(x.sceneName || "")).reverse();
 const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-const OBS_KEEP = ["positionX", "positionY", "scaleX", "scaleY", "rotation", "alignment", "width", "height", "sourceWidth", "sourceHeight", "cropLeft", "cropTop", "cropRight", "cropBottom", "boundsType", "boundsAlignment", "boundsWidth", "boundsHeight"];
 
-function obsLayouts() {
-  const v = S().obsLayouts;
-  try { const l = typeof v === "string" ? JSON.parse(v || "[]") : v; return Array.isArray(l) ? l.filter((x) => x && typeof x === "object") : []; } catch (e) { return []; }
+// ---------- Smart Scenes (WIP): one button for a kind of scene, like Gameplay. It looks at your stream's category and
+// goes to that game's scene; with none for it, to the usual one, or the one it went to last. Set off by a shortcut, a
+// Stream Deck key, the overlay, a chat command, a redeem, words said, or an action's step ----------
+// (each: id, name, scenes [{ game, scene }], other "scene" or "last", scene, command, who "mods" or "all", reward)
+function smartList() {
+  const v = S().smartScenes;
+  try { const l = typeof v === "string" ? JSON.parse(v || "[]") : v; return Array.isArray(l) ? l.filter((x) => x && typeof x === "object" && x.id) : []; } catch (e) { return []; }
 }
-
-// A scene's things as they are in OBS now (bottom first), those inside its groups too. Two of one name in one place are
-// told apart by which one they are (nth)
-async function obsItems(sceneName, groups) {
+// (your category now: asked for as it's pressed, so it's never out of date. Twitch's, then Kick's)
+async function smartGames() {
   const out = [];
-  const add = (list, parent) => {
-    const seen = {};
-    for (const it of list.slice().sort((a, b) => num(a.sceneItemIndex) - num(b.sceneItemIndex))) {
-      const name = String(it.sourceName || "");
-      seen[name] = (seen[name] || 0) + 1;
-      out.push({ name, uuid: String(it.sourceUuid || ""), id: it.sceneItemId, nth: seen[name] - 1, parent, on: it.sceneItemEnabled !== false, t: it.sceneItemTransform || {}, group: !!it.isGroup, input: String(it.inputKind || "") });
-    }
-  };
-  const top = (await obsCall("GetSceneItemList", { sceneName })).sceneItems || [];
-  add(top, "");
-  for (const g of top.filter((x) => x.isGroup && (!groups || groups.has(String(x.sourceName))))) {
-    try { add((await obsCall("GetGroupSceneItemList", { sceneName: g.sourceName })).sceneItems || [], String(g.sourceName)); } catch (e) { OmniPulse.log("OBS group " + g.sourceName + ": " + e.message); }
-  }
-  return out;
+  if (S().userId && apiToken) { try { out.push(String((((await helix("GET", "channels?broadcaster_id=" + S().userId)).data || [])[0] || {}).game_name || "")); } catch (e) {} }
+  if (yes(S().kickOn) && S().kickToken && S().kickUserId) { try { out.push(String(((((await kickApi("GET", "channels?broadcaster_user_id=" + encodeURIComponent(S().kickUserId))).data || [])[0] || {}).category || {}).name || "")); } catch (e) {} }
+  return out.filter(Boolean);
 }
-
-// A snapshot of a scene (the one named, or the one showing now), as a layout keeps it
-async function obsCapture(want) {
-  const l = await obsCall("GetSceneList");
-  obsSceneNames = obsNames(l.scenes);
-  const name = String(want || "").trim() || l.currentProgramSceneName;
-  const sc = (l.scenes || []).find((x) => same(x.sceneName, name));
-  if (!sc) throw new Error("OBS has no scene called " + name);
-  const v = await obsCall("GetVideoSettings");
-  const items = await obsItems(sc.sceneName, null);
-  return { obsSceneName: sc.sceneName, obsSceneUuid: String(sc.sceneUuid || ""), base: { w: num(v.baseWidth) || 1920, h: num(v.baseHeight) || 1080 },
-    items: items.map((x) => {
-      const transform = {};
-      for (const k of OBS_KEEP) if (x.t[k] !== undefined && x.t[k] !== null) transform[k] = x.t[k];
-      return { obsSourceName: x.name, obsSourceUuid: x.uuid, obsSceneItemId: x.id, nth: x.nth, parentGroup: x.parent, enabled: x.on, transform };
-    }) };
+// (where it goes, and why: worked out apart from the going, so it can be tried)
+function smartPick(b, games, last) {
+  const list = (b.scenes || []).filter((x) => x && x.game && x.scene);
+  for (const g of games) { const m = list.find((x) => same(x.game, g)); if (m) return { scene: m.scene, game: g }; }
+  const usual = String(b.scene || "").trim();
+  const was = String(last || "").trim();
+  return { scene: b.other === "last" ? was || usual : usual || was, game: "" };
 }
-
-// What to send OBS for one thing: where it was kept, fitted to OBS's canvas as it is now (`k` times the size, `ox`, `oy`
-// across and down), and to its source if that's another resolution now
-function obsTransform(kept, now, input, k, ox, oy) {
-  const t = {}, has = (x) => typeof kept[x] === "number" && isFinite(kept[x]);
-  if (has("positionX")) t.positionX = kept.positionX * k + ox;
-  if (has("positionY")) t.positionY = kept.positionY * k + oy;
-  for (const x of ["rotation", "alignment"]) if (has(x)) t[x] = kept[x];
-  let sx = 1, sy = 1;
-  const [w0, h0, w1, h1] = [num(kept.sourceWidth), num(kept.sourceHeight), num(now.sourceWidth), num(now.sourceHeight)];
-  // (the same shape at another resolution, like a camera gone from 720p to 1080p: as big on screen as it was. Words are
-  // as big as what they say, so theirs is left alone)
-  if (w0 > 0 && h0 > 0 && w1 > 0 && h1 > 0 && (w0 !== w1 || h0 !== h1) && Math.abs(w0 / h0 / (w1 / h1) - 1) < 0.02 && !/text/i.test(input)) { sx = w0 / w1; sy = h0 / h1; }
-  if (has("scaleX")) t.scaleX = kept.scaleX * k * sx;
-  if (has("scaleY")) t.scaleY = kept.scaleY * k * sy;
-  for (const x of ["cropLeft", "cropRight"]) if (has(x)) t[x] = Math.max(0, Math.round(kept[x] / sx));
-  for (const x of ["cropTop", "cropBottom"]) if (has(x)) t[x] = Math.max(0, Math.round(kept[x] / sy));
-  if (kept.boundsType) {
-    t.boundsType = kept.boundsType;
-    if (has("boundsAlignment")) t.boundsAlignment = kept.boundsAlignment;
-    // (OBS takes no box under a pixel, and says 0 when there isn't one)
-    if (kept.boundsType !== "OBS_BOUNDS_NONE") for (const x of ["boundsWidth", "boundsHeight"]) if (has(x)) t[x] = Math.max(1, kept[x] * k);
-  }
-  return t;
+let smartLast = {};
+// (a scene of one of the buttons live, however it got there: that button's last one)
+function smartSaw(scene) {
+  const name = String(scene || "");
+  if (!name) return;
+  for (const b of smartList()) if ([b.scene].concat((b.scenes || []).map((x) => x && x.scene)).some((x) => x && (same(x, name) || ovIs(name, x)))) smartLast[b.id] = name;
 }
-const obsMoved = (t, now) => Object.keys(t).some((k) => typeof t[k] === "number" ? Math.abs(t[k] - num(now[k])) > (k.startsWith("scale") ? 0.0001 : 0.01) : t[k] !== now[k]);
-
-// A layout put into OBS: all of it in one go. What isn't in OBS any more is left out, and named
-async function obsApply(l) {
-  const sl = await obsCall("GetSceneList");
-  const scenes = sl.scenes || [];
-  const sc = scenes.find((x) => l.obsSceneUuid && x.sceneUuid === l.obsSceneUuid) || scenes.find((x) => same(x.sceneName, l.obsSceneName));
-  if (!sc) throw new Error("OBS has no scene called " + l.obsSceneName);
-  const v = await obsCall("GetVideoSettings");
-  const W = num(v.baseWidth), H = num(v.baseHeight), w0 = num(l.base && l.base.w) || W, h0 = num(l.base && l.base.h) || H;
-  // (another canvas size: all of it bigger or smaller together, in the middle if the canvas is another shape)
-  const k = W && H ? Math.min(W / w0, H / h0) : 1, ox = W && H ? (W - w0 * k) / 2 : 0, oy = W && H ? (H - h0 * k) / 2 : 0;
-  const kept = (l.items || []).filter((x) => x && x.obsSourceName);
-  const now = await obsItems(sc.sceneName, new Set(kept.map((x) => x.parentGroup).filter(Boolean)));
-  const used = new Set(), found = new Map(), missing = [];
-  const take = (it, test) => { const x = now.find((n) => !used.has(n) && n.parent === String(it.parentGroup || "") && test(n)); if (x) { used.add(x); found.set(it, x); } return !!x; };
-  // (its number in the scene and its name together; else the same source renamed; else by name, which one of them first)
-  let left = kept.filter((it) => !take(it, (n) => n.id === it.obsSceneItemId && n.name === it.obsSourceName));
-  left = left.filter((it) => !take(it, (n) => it.obsSourceUuid && n.uuid === it.obsSourceUuid && n.id === it.obsSceneItemId));
-  left = left.filter((it) => !take(it, (n) => n.name === it.obsSourceName && n.nth === num(it.nth)));
-  left = left.filter((it) => !take(it, (n) => same(n.name, it.obsSourceName)));
-  for (const it of left) missing.push(it.obsSourceName);
-  const asks = [];
-  // (what's inside a group before the group itself: the group's box follows what's in it)
-  for (const [it, x] of [...found].sort((a, b) => (a[1].parent ? 0 : 1) - (b[1].parent ? 0 : 1))) {
-    const at = { sceneName: x.parent || sc.sceneName, sceneItemId: x.id };
-    const t = x.parent ? obsTransform(it.transform || {}, x.t, x.input, 1, 0, 0) : obsTransform(it.transform || {}, x.t, x.input, k, ox, oy);
-    if (Object.keys(t).length && obsMoved(t, x.t)) asks.push([x.name, { requestType: "SetSceneItemTransform", requestData: Object.assign({ sceneItemTransform: t }, at) }]);
-    if (typeof it.enabled === "boolean" && it.enabled !== x.on) asks.push([x.name, { requestType: "SetSceneItemEnabled", requestData: Object.assign({ sceneItemEnabled: it.enabled }, at) }]);
-  }
-  const res = await obsBatch(asks.map((a) => a[1]));
-  const refused = [];
-  res.forEach((r, i) => { if (r && r.requestStatus && r.requestStatus.result === false && asks[i]) { refused.push(asks[i][0]); OmniPulse.log("OBS layout: " + asks[i][0] + ": " + (r.requestStatus.comment || "refused")); } });
-  return { scene: sc.sceneName, changed: asks.length - refused.length, found: found.size, missing: [...new Set(missing)], refused: [...new Set(refused)] };
+async function smartGo(which) {
+  const b = smartList().find((x) => x.id === which || same(x.name, which));
+  if (!b) throw new Error("There's no Smart Scene called " + which + ". Make one in the Stream Suite, under Smart Scenes.");
+  const on = obsReady ? "obs" : slobsReady ? "slobs" : meldReady ? "meld" : "";
+  if (!on) throw new Error("Connect OBS, Streamlabs Desktop or Meld Studio first, in the Stream Suite.");
+  const games = await smartGames();
+  const to = smartPick(b, games, smartLast[b.id]);
+  if (!to.scene) throw new Error((games[0] ? "There's no scene for " + games[0] : "Your category couldn't be read") + ", and " + b.name + " has no usual scene. Pick one in Smart Scenes.");
+  // (picked from a list, where | and = in a name are spaces: the scene's own name)
+  // (a game's scene that's gone from there: the usual one instead)
+  const there = (await ovState("")).scenes || [], real = (n) => there.find((x) => same(x, n) || ovIs(x, n)) || "";
+  let scene = real(to.scene);
+  if (!scene && to.game) { to.game = ""; scene = real(smartPick(b, [], smartLast[b.id]).scene) || real(b.scene); }
+  if (!scene) throw new Error("There's no scene called " + to.scene + " in your streaming software.");
+  await step({ type: on + "scene", scene }, { user: S().login || S().kickLogin || "", platform: "all", rawInput: "", message: "" }, 0);
+  smartLast[b.id] = scene;
+  return "Switched to " + scene + (to.game ? " for " + to.game : "") + ".";
 }
-
-// One at a time, in the order they were asked for
-let obsLast = Promise.resolve();
-function obsPut(l) {
-  const p = obsLast.then(() => obsApply(l));
-  obsLast = p.catch(() => {});
-  return p;
+const smartTold = (p) => p.catch((e) => { OmniPulse.log("Smart Scenes: " + e.message); OmniPulse.app.say(e.message).catch(() => {}); });
+// (a command of one of them: your moderators' and yours, unless it's for everyone. Once every 3 seconds)
+let smartAt = 0;
+function smartCommand(cmd, mod) {
+  const b = smartList().find((x) => String(x.command || "").trim() && String(x.command).trim().toLowerCase() === cmd);
+  if (!b) return false;
+  if ((mod || b.who === "all") && Date.now() - smartAt > 3000) { smartAt = Date.now(); smartTold(smartGo(b.id)); }
+  return true;
 }
-const obsLeftOut = (r) => (r.missing.length ? " Not in OBS any more, so left out: " + r.missing.join(", ") + "." : "") + (r.refused.length ? " OBS wouldn't change: " + r.refused.join(", ") + "." : "");
-
-// A game set, or a group of actions switched on: the layout linked to it, a moment later (an action often does both: one
-// layout then, the game's)
-let obsWant = null;
-function obsLayoutFor(kind, name, ctx) {
-  if (!yes(S().obsOn) || S().obsLayoutAuto === false || S().obsLayoutAuto === "false" || (ctx && ctx._layout)) return;
-  const l = obsLayouts().find((x) => ((kind === "game" ? x.games : x.groups) || []).some((g) => String(g).trim() && same(g, name)));
-  if (!l) return;
-  const w = obsWant && obsWant.kind === "game" && kind !== "game" ? obsWant : { kind, l };
-  if (obsWant) clearTimeout(obsWant.off);
-  obsSoon(w);
-}
-function obsSoon(w) {
-  obsWant = { kind: w.kind, l: w.l };
-  obsWant.off = setTimeout(() => {
-    obsWant = null;
-    if (!obsReady) return OmniPulse.log("OBS layout " + w.l.name + ": OBS isn't connected");
-    obsPut(w.l).then((r) => { const t = obsLeftOut(r); if (t) OmniPulse.app.say("OBS layout " + w.l.name + " applied." + t).catch(() => {}); })
-      .catch((e) => { OmniPulse.log("OBS layout " + w.l.name + ": " + e.message); OmniPulse.app.say("OBS layout " + w.l.name + ": " + e.message).catch(() => {}); });
-  }, 500);
-}
+function smartReward(title) { for (const b of smartList()) if (String(b.reward || "").trim() && same(b.reward, title)) smartTold(smartGo(b.id)); }
 
 // OBS's events, to the actions waiting for them
 function onObs(type, d) {
@@ -2303,6 +2390,7 @@ async function aitumItem(sceneName, sourceName) {
 // Streaming software's events (OBS's, Meld Studio's, Streamlabs Desktop's, Aitum's), to the actions waiting for
 // them: on the one they're set to, or any (Any leaves out Aitum: its vertical stream starting isn't your stream)
 function onBroadcast(app, when, scene, output) {
+  if (when === "scene" && app !== "aitum") { cgSceneIs(scene); smartSaw(scene); }
   for (const a of live) {
     const t = a.trigger;
     if (t.type !== "obs" || (t.when || "scene") !== when) continue;
@@ -2519,6 +2607,7 @@ function meldConnect() {
       for (const name of ["sessionChanged", "isStreamingChanged", "isRecordingChanged"]) if (meldObj.sig[name] != null) s.send(JSON.stringify({ type: 7, object: "meld", signal: meldObj.sig[name] }));
       meldReady = true;
       meldScene = meldCurrentScene();
+      cgSceneIs(meldScene); smartSaw(meldScene);
       s.send(JSON.stringify({ type: 4 }));
       return;
     }
@@ -2581,6 +2670,7 @@ function slobsConnect() {
       await slobsCall("auth", "TcpServerService", [String(S().slobsToken).trim()], true);
       slobsReady = true;
       for (const [ev, res] of [["sceneSwitched", "ScenesService"], ["streamingStatusChange", "StreamingService"], ["recordingStatusChange", "StreamingService"]]) slobsCall(ev, res, [], true).catch(() => {});
+      slobsCall("activeScene", "ScenesService").then((x) => { cgSceneIs(x && x.name); smartSaw(x && x.name); }).catch(() => {});
     } catch (e) { OmniPulse.app.say("Streamlabs Desktop didn't take its token: " + e.message).catch(() => {}); }
   };
   s.onmessage = (data) => {
@@ -3103,13 +3193,20 @@ async function makePointRewards(values) {
 function setPoints() {
   if (pointsTimer) clearInterval(pointsTimer);
   pointsTimer = null;
-  if (!yes(S().pointsOn) || channelMode()) return;
+  // (Points off, or channel points in their place: only viewers where a reward's opened to these points earn them)
+  const some = !yes(S().pointsOn) || channelMode();
+  if (some && !altPlats.size) return;
   const every = Math.max(1, num(S().pointsEvery) || 10) * 60000;
   pointsTimer = setInterval(() => {
-    if (!chat || (!isLive && !yes(S().pointsOffline))) return;
     const since = Date.now() - every;
+    // (live: heard going live, or found live since (OmniPulse opened mid-stream, or only on Kick); and YouTube's and
+    // TikTok's chats are only there with a stream)
+    const here = Object.values(present).filter((p) => p.at >= since);
+    const on = isLive || !!(sessionStats.twitch && sessionStats.twitch.live) || !!(sessionStats.kick && sessionStats.kick.live) || here.some((p) => p.platform === "youtube" || p.platform === "tiktok");
+    if (stopped || (!on && !yes(S().pointsOffline))) return;
     const base = Math.round(num(S().pointsAmount) || 10);
     const paid = new Set();
+    if (some) { for (const p of here) if (altPlats.has(p.platform) && !paid.has(p.login)) { payOut(p.login, base, seenRank[p.login] || {}); paid.add(p.login); } return; }
     for (const [who, at] of Object.entries(seen)) if (at >= since) { payOut(who, base, seenRank[who] || {}); paid.add(who); }
     // (Lurkers Too: everyone in your Twitch chat by Twitch's list, chatting or not; mods and VIPs by Twitch's lists)
     if (yes(S().pointsLurkers)) for (const u of twitchIn.list || []) if (!paid.has(u.login)) payOut(u.login, base, { mod: twitchMods.has(u.userId), vip: twitchVips.has(u.userId) });
@@ -3198,6 +3295,18 @@ async function kickSignInFlow(values, said, copy, who) {
   Object.assign(OmniPulse.settings, keep);
   restart();
   return "Signed in to Kick as " + (u.name || "you") + (bot ? " (the bot)." : ".");
+}
+
+// Categories by name, on Twitch and Kick (whichever's signed in), each name once: { name, art }
+async function catFind(q) {
+  const list = [];
+  if (q && S().userId && apiToken) {
+    try { ((await helix("GET", "search/categories?first=8&query=" + encodeURIComponent(q))).data || []).forEach((c) => list.push({ name: c.name, art: String(c.box_art_url || "").replace("{width}", "52").replace("{height}", "72") })); } catch (e) {}
+  }
+  if (q && S().kickToken) {
+    try { ((await kickCategories(q)).data || []).slice(0, 8).forEach((c) => { if (!list.some((x) => x.name.toLowerCase() === String(c.name || "").toLowerCase())) list.push({ name: c.name, art: c.thumbnail || "" }); }); } catch (e) {}
+  }
+  return list;
 }
 
 // Kick's API, as your channel (or who: "bot", the bot account); a token that's run out, renewed once
@@ -3352,6 +3461,7 @@ async function kickGuestConnect(slug) {
   const ch = await r.json();
   const room = ch.chatroom && ch.chatroom.id, channelId = ch.id;
   if (!room) throw new Error("Kick has no channel called " + slug);
+  kickGuestBadges[slug] = kickBadgeSet(ch);
   if (g && !g.userId && ch.user_id) { g.userId = String(ch.user_id); await guestKeep(g); }
   const client = randomText(8) + "-" + randomText(4) + "-4" + randomText(3) + "-a" + randomText(3) + "-" + randomText(12);
   const conn = await kickPost("connection", { client: { id: client, type: "web" }, capabilities: { accepted_providers: [{ provider: "centrifugo" }] } });
@@ -3400,7 +3510,7 @@ async function kickConnect() {
   if (!r.ok) throw new Error("Kick didn't answer for " + slug + " (" + r.status + ")");
   const ch = await r.json();
   kickRoom = ch.chatroom && ch.chatroom.id;
-  kickSubBadges = (ch.subscriber_badges || []).map((b) => ({ months: num(b.months), url: (b.badge_image && b.badge_image.src) || "" })).filter((b) => b.url);
+  kickSubBadges = kickBadgeSet(ch);
   kickChannelId = ch.id;
   if (!kickRoom) throw new Error("Kick has no channel called " + slug);
   if (!S().kickUserId && ch.user_id) OmniPulse.settings.kickUserId = String(ch.user_id);
@@ -3516,7 +3626,7 @@ function onKick(event, d, guest) {
   // (Co-Stream: a guest's channel's (guest: its slug), marked with its name)
   const gch = guest ? String(guest).toLowerCase() : "";
   if (ev === "MessageDeletedEvent") { dockGone("kick", String((d.message && d.message.id) || d.id || ""), ""); return; }
-  if (ev === "UserBannedEvent") { const u = d.user || {}; dockGone("kick", "", String(u.slug || u.username || "")); return; }
+  if (ev === "UserBannedEvent") { const u = d.user || {}; dockGone("kick", "", String(u.slug || u.username || "")); if (!guest) petModded(d.permanent === false || d.expires_at || num(d.duration) > 0 ? "timeout" : "ban"); return; }
   if (ev === "ChatroomClearEvent") { dockGone("kick", "", ""); return; }
   if (ev === "ChatMessageEvent") {
     const sender = d.sender || {};
@@ -3527,7 +3637,7 @@ function onKick(event, d, guest) {
       const kinds = ((sender.identity && sender.identity.badges) || []).map((b) => String(b.type || "").toLowerCase());
       // (a subscriber's badge as the channel's own picture, for how long they've subscribed)
       const sub = ((sender.identity && sender.identity.badges) || []).find((b) => String(b.type || "").toLowerCase() === "subscriber");
-      const subImg = sub ? kickSubBadges.filter((b) => b.months <= Math.max(1, num(sub.count))).sort((a, b) => b.months - a.months)[0] : null;
+      const subImg = sub ? (guest ? kickGuestBadges[String(guest).toLowerCase()] || [] : kickSubBadges).filter((b) => b.months <= Math.max(1, num(sub.count))).sort((a, b) => b.months - a.months)[0] : null;
       const badgeImgs = subImg ? [{ url: subImg.url, title: "Subscriber (" + Math.max(1, num(sub.count)) + " months)" }] : [];
       // (each badge as Kick names it, new ones too (Pioneer...): Kick sends no pictures for them)
       const badgeList = ((sender.identity && sender.identity.badges) || []).map((b) => ({ type: String(b.type || "").toLowerCase(), text: String(b.text || b.type || ""), count: num(b.count) }));
@@ -3549,7 +3659,7 @@ function onKick(event, d, guest) {
     return;
   }
   const alert = (a) => { if (S().alerts !== false) sendAlert(Object.assign({ platform: "kick", channel: gch }, a)); };
-  const go = (ours, ctx) => { if (guest && (ours === "online" || ours === "offline")) return; if (ours === "online" || ours === "offline") { if (kickLiveSaid === ours) return; kickLiveSaid = ours; } const c = Object.assign({ platform: "kick", channel: gch, rawInput: "", message: "", amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(ours, c); };
+  const go = (ours, ctx) => { if (guest && (ours === "online" || ours === "offline")) return; if (ours === "online" || ours === "offline") { if (kickLiveSaid === ours) return; kickLiveSaid = ours; if (ours === "offline") discordOver("kick"); } const c = Object.assign({ platform: "kick", channel: gch, rawInput: "", message: "", amount: "" }, ctx); Object.assign(c, words(c.rawInput)); fire(ours, c); };
   switch (ev) {
     case "SubscriptionEvent": {
       const months = num(d.months);
@@ -3789,7 +3899,9 @@ async function start() {
   twitchBadgesRead();
   emotesRead();
   // (your name as Twitch shows it, capitals and all: the sign-in keeps only the lower-case login)
-  if (S().userId) helix("GET", "users?id=" + encodeURIComponent(S().userId)).then((r) => { myName = ((r.data || [])[0] || {}).display_name || ""; }).catch(() => {});
+  if (S().userId) helix("GET", "users?id=" + encodeURIComponent(S().userId)).then((r) => { myName = ((r.data || [])[0] || {}).display_name || ""; nameKeep("loginName", myName); }).catch(() => {});
+  // (and the bot's, the same way)
+  if (S().botLogin) helix("GET", "users?login=" + encodeURIComponent(S().botLogin)).then((r) => nameKeep("botName", ((r.data || [])[0] || {}).display_name || "")).catch(() => {});
   chat = connectChat(token, S().login, onChat);
   if (S().botToken && S().botLogin) {
     const bot = await fresh("bot");
@@ -3897,6 +4009,7 @@ function suitePush() {
       timer: Object.assign({ stopwatch: yes(x.timerStopwatch), label: String(x.timerLabel || ""), now: Date.now() }, st.timer),
       raid: st.raid,
       moment: st.moment || null,
+      modded: st.modded || null,
       // (the fun's: the meter's level and how full, the skip votes, the wheel's last spin, the top points, and
       // emote rain's bursts)
       hype: trainMode() ? {
@@ -4062,8 +4175,8 @@ function suiteHear(ev, ctx) {
   if (ev === "online") sessionSubs.twitch = 0;
   if (sub) { const pl = ctx.platform === "kick" ? "kick" : "twitch"; sessionSubs[pl] += ev === "gift" ? Math.max(1, num(ctx.amount)) : 1; }
   // (the Desk Pet's glow: what just happened, and when; never whose)
-  const kind = ev === "resub" ? "sub" : ev === "kicks" ? "bits" : ev;
-  if (["follow", "sub", "gift", "bits", "donation", "raid"].includes(kind)) st.moment = { kind, at: Date.now() };
+  const kind = momentOf(ev);
+  if (kind) st.moment = { kind, at: Date.now() };
   if (ev === "follow") { g.follow++; st.latest.follow = { user: ctx.user, platform: ctx.platform, at: Date.now() }; if (yes(x.timerSubathon)) timerAdd(num(x.timerFollow) * 1000); }
   if (sub) {
     const n = ev === "gift" ? Math.max(1, num(ctx.amount)) : 1, tier = tierOf(ctx.tier);
@@ -4081,10 +4194,29 @@ function suiteHear(ev, ctx) {
   if (ev === "kicks") hypeAdd(num(ctx.amount) / 10, ctx.user, ctx.platform);
   if (ev === "donation") hypeAdd(money(ctx.amount) * 10, ctx.user, ctx.platform);
   if (ev === "raid" && !trainMode()) hypeAdd(Math.max(10, num(ctx.amount)), "", ctx.platform);
-  // (what pours emotes, as Emote Rain's set)
-  const pour = (k, d) => yes(x[k] === undefined ? d : x[k]);
-  if ((sub && pour("rainOnSub", true)) || (ev === "raid" && pour("rainOnRaid", true)) || (ev === "bits" && num(ctx.amount) >= 100 && pour("rainOnBits", true)) || (ev === "follow" && pour("rainOnFollow", false)) || (ev === "donation" && pour("rainOnDono", true))) fun.burst++;
+  if (pours(ev, ctx)) fun.burst++;
   if (["follow", "bits", "kicks", "donation", "raid", "online"].includes(ev) || sub) { suiteKeep(); suitePush(); }
+}
+// (what pours emotes, as Emote Rain's set)
+function pours(ev, ctx) {
+  const x = S();
+  const pour = (k, d) => yes(x[k] === undefined ? d : x[k]);
+  const sub = ev === "sub" || ev === "resub" || ev === "gift";
+  return ((sub && pour("rainOnSub", true)) || (ev === "raid" && pour("rainOnRaid", true)) || (ev === "bits" && num(ctx.amount) >= 100 && pour("rainOnBits", true)) || (ev === "follow" && pour("rainOnFollow", false)) || (ev === "donation" && pour("rainOnDono", true)));
+}
+// (what the Desk Pet glows and reacts for)
+const momentOf = (ev) => { const kind = ev === "resub" ? "sub" : ev === "kicks" ? "bits" : ev; return ["follow", "sub", "gift", "bits", "donation", "raid"].includes(kind) ? kind : ""; };
+// (something from the feed shown again: the widgets react as they did, and nothing's counted twice: not the goals,
+// the timer, the hype meter or the session's numbers)
+function suiteAgain(ev, ctx) {
+  const st = suiteNow(), kind = momentOf(ev), at = Date.now();
+  if (kind) st.moment = { kind, at };
+  if (pours(ev, ctx)) fun.burst++;
+  // (the latest follow or sub: its card slides in again, if it's still theirs)
+  const l = kind === "follow" ? st.latest.follow : kind === "sub" || kind === "gift" ? st.latest.sub : null;
+  if (l && l.user === ctx.user) l.at = at;
+  if (ev === "banned") petModded(num(ctx.amount) > 0 ? "timeout" : "ban");
+  suitePush();
 }
 
 // (the shoutout, when it's asked for (the Stream Deck's Raid Shoutout, or its sheet): your latest raider shown,
@@ -4116,6 +4248,109 @@ async function raidIn(ctx) {
     } catch (e) { OmniPulse.log("raid clip: " + e.message); }
   }
   suitePush();
+}
+
+// ---------- the Single Monitor overlay (WIP): its scenes and keys, in OBS, Streamlabs Desktop or Meld Studio
+// (whichever's connected, in that order) and on Twitch and Kick ----------
+// (your microphone, by its name in OBS: the one picked, or OBS's own first Mic/Aux)
+// (picked from a list, where | and = in a name are spaces)
+const ovIs = (name, want) => !!want && (name === want || String(name).replace(/[|=]/g, " ") === want);
+async function ovMic(want) {
+  const list = ((await obsCall("GetInputList")).inputs || []).map((x) => String(x.inputName || ""));
+  const mine = list.find((x) => ovIs(x, want));
+  if (mine) return mine;
+  const sp = await obsCall("GetSpecialInputs");
+  return [sp.mic1, sp.mic2, sp.mic3, sp.mic4].find((x) => x && list.includes(x)) || "";
+}
+async function ovState(want) {
+  const out = { app: "", scene: "", scenes: [], mic: "", muted: null, mics: [], recording: null, replay: null,
+    twitch: !!(S().token && S().userId), kick: yes(S().kickOn) && !!S().kickLogin, raided: !!(suite && suite.lastRaid), actions: all.map((a) => String(a.name || "")).filter(Boolean),
+    watching: null, since: 0 };
+  // (live since: the first of them to start, in ms)
+  const starts = [sessionStats.twitch, sessionStats.kick].map((x) => (x && x.live && x.started) || 0).filter(Boolean).map((x) => new Date(x).getTime()).filter((x) => x > 0);
+  if (starts.length) out.since = Math.min(...starts);
+  const seen = [sessionStats.twitch, sessionStats.kick].map((x) => x && x.live ? x.viewers : null).filter((x) => x != null);
+  if (seen.length) out.watching = seen.reduce((a, b) => a + num(b), 0);
+  if (obsReady) {
+    out.app = "OBS";
+    // (each asked at once; one that's not there, like a replay buffer that's off, leaves the rest alone)
+    const ask = (t, d) => obsCall(t, d).catch(() => null);
+    const [sc, rec, rep, inputs, mic] = await Promise.all([ask("GetSceneList"), ask("GetRecordStatus"), ask("GetReplayBufferStatus"), ask("GetInputList"), ovMic(String(want || "")).catch(() => "")]);
+    if (sc) { out.scene = String(sc.currentProgramSceneName || ""); out.scenes = obsNames(sc.scenes); }
+    if (rec) out.recording = !!rec.outputActive;
+    if (rep) out.replay = !!rep.outputActive;
+    // (only what makes sound can be a microphone)
+    out.mics = ((inputs && inputs.inputs) || []).filter((x) => /wasapi|audio|dshow|coreaudio|pulse|alsa|asio/i.test(String(x.inputKind || "")) && !/output/i.test(String(x.inputKind || ""))).map((x) => String(x.inputName || ""));
+    out.mic = mic;
+    if (mic) { const m = await ask("GetInputMute", { inputName: mic }); if (m) out.muted = !!m.inputMuted; }
+  } else if (slobsReady) {
+    out.app = "Streamlabs Desktop";
+    const ask = (m, r) => slobsCall(m, r).catch(() => null);
+    const [list, now, audio, st] = await Promise.all([ask("getScenes", "ScenesService"), ask("activeScene", "ScenesService"), ask("getSources", "AudioService"), ask("getModel", "StreamingService")]);
+    out.scenes = (list || []).map((x) => String(x.name || ""));
+    out.scene = String((now && now.name) || "");
+    out.mics = (audio || []).map((x) => String(x.name || ""));
+    const m = (audio || []).find((x) => ovIs(x.name, want)) || (audio || []).find((x) => /mic/i.test(String(x.name || "")));
+    if (m) { out.mic = m.name; out.muted = !!m.muted; }
+    if (st) { out.recording = st.recordingStatus === "recording"; out.replay = st.replayBufferStatus === "running"; }
+  } else if (meldReady) {
+    out.app = "Meld Studio";
+    const list = Object.values(meldItems());
+    out.scenes = list.filter((x) => x.type === "scene").map((x) => String(x.name || ""));
+    out.scene = meldCurrentScene();
+    const tracks = list.filter((x) => x.type === "track");
+    out.mics = tracks.map((x) => String(x.name || ""));
+    const m = tracks.find((x) => ovIs(x.name, want)) || tracks.find((x) => /mic/i.test(String(x.name || "")));
+    if (m) { out.mic = m.name; out.muted = !!m.muted; }
+    out.recording = !!(meldObj && meldObj.props.isRecording);
+  }
+  return out;
+}
+// (what it did, in words; why it couldn't is thrown)
+async function ovDo(what, want) {
+  const at = what.indexOf(":"), kind = at < 0 ? what : what.slice(0, at), arg = at < 0 ? "" : what.slice(at + 1);
+  const on = obsReady ? "obs" : slobsReady ? "slobs" : meldReady ? "meld" : "";
+  const go = (st) => step(st, { user: S().login || S().kickLogin || "", platform: "all", rawInput: "", message: "" }, 0);
+  const soft = () => { if (!on) throw new Error("Connect OBS, Streamlabs Desktop or Meld Studio first, on the Suite's page."); };
+  const twitch = () => { if (!S().token || !S().userId) throw new Error("Sign in to Twitch first, on the Suite's page."); };
+  switch (kind) {
+    case "scene": soft(); await go({ type: on + "scene", scene: arg }); return "Switched to " + arg + ".";
+    case "mic": {
+      soft();
+      const now = await ovState(want);
+      if (!now.mic) throw new Error("Pick your microphone in Single Monitor's settings first.");
+      await go(on === "meld" ? { type: "meldmute", track: now.mic, what: now.muted ? "unmute" : "mute" } : { type: on + "mute", source: now.mic, what: now.muted ? "unmute" : "mute" });
+      return now.muted ? "Your microphone's on." : "Your microphone's muted.";
+    }
+    case "record": soft(); await go({ type: on + "record", what: "toggle" }); return "";
+    case "replay": {
+      soft();
+      if (on === "obs") {
+        const r = await obsCall("GetReplayBufferStatus").catch(() => null);
+        if (!r) throw new Error("Turn the replay buffer on in OBS first (Settings > Output > Replay Buffer).");
+        if (!r.outputActive) { await obsCall("StartReplayBuffer"); return "Started the replay buffer. Press it again to save a replay."; }
+        await obsCall("SaveReplayBuffer");
+        return "Saved a replay.";
+      }
+      if (on === "meld") { await go({ type: "meldclip", seconds: "30" }); return "Saved a clip in Meld Studio."; }
+      await slobsCall("saveReplay", "StreamingService");
+      return "Saved a replay.";
+    }
+    case "clip": twitch(); await go({ type: "clip" }); return "Clipped it.";
+    case "marker": twitch(); await go({ type: "marker", text: "" }); return "Added a stream marker.";
+    case "ad": twitch(); await go({ type: "ad", seconds: "60" }); return "Running a 60 second ad on Twitch.";
+    case "shoutout": return shoutout();
+    case "wheel": return suiteTest("wheel");
+    case "smart": return smartGo(arg);
+    case "action": {
+      loadActions();
+      const a = all.find((x) => same(x.name, arg));
+      if (!a) throw new Error("There's no action called " + arg + " any more.");
+      await run(a, { user: S().login || S().kickLogin || "", rawInput: "", message: "", platform: "all" });
+      return "Ran " + a.name + ".";
+    }
+  }
+  throw new Error("The overlay has no key called " + what + ".");
 }
 
 // ---------- the Suite's fun: a hype meter, vote skip, a wheel, emote rain's bursts, a leaderboard ----------
@@ -4751,8 +4986,36 @@ const CG_SPIN = 4200, CG_LAND = 2000;
 function cgTalk() { const t = String(S().gamesTalk || ""); return ["all", "wins", "none"].includes(t) ? t : funOn("gamesChat") ? "all" : "none"; }
 // (Always On: a break that starts by itself and carries on for as long as its switch is on. Switched off, the
 // break it started stops)
+// (when they run: all the time, while one scene's live, or when you start them. Not picked yet: as the old
+// Always On switch was)
+function cgWhen() { const w = String(S().gamesWhen || ""); return ["always", "scene", "hand"].includes(w) ? w : yes(S().gamesAlways) ? "always" : "hand"; }
+// (the break scene: games start as it goes live in OBS, Streamlabs Desktop or Meld Studio, and stop once it's left.
+// Acted on only when that changes, so a break you've stopped or started by hand on the way stays as you left it.
+// While it isn't live its source shows a made-up game, to place it by: from a few seconds after it's left, with the
+// change of scene over, till the moment it's live again)
+let cgSceneNow = "", cgSceneWas = "", cgSceneT = null;
+function cgSceneIs(name) { cgSceneNow = String(name || ""); cgScene(); }
+function cgScene() {
+  const want = cgWhen() === "scene" && cgLive() ? String(S().gamesScene || "").trim() : "";
+  const here = !!want && !!cgSceneNow && (same(cgSceneNow, want) || ovIs(cgSceneNow, want));
+  const key = want + "|" + here + "|" + !!cgSceneNow;
+  if (key === cgSceneWas) return;
+  cgSceneWas = key;
+  clearTimeout(cgSceneT);
+  if (here) {
+    cg.sample = false;
+    if (!cg.on) { cg.byScene = true; cgBreak(true); } else suitePush();
+    return;
+  }
+  cgSceneT = setTimeout(() => {
+    if (cg.on && cg.byScene) cgBreak(false);
+    cg.sample = !!want;
+    suitePush();
+  }, 2500);
+}
 function cgAlways() {
-  const want = yes(S().gamesAlways) && cgLive();
+  cgScene();
+  const want = cgWhen() === "always" && cgLive();
   if (want && !cg.on) { cg.always = true; cgBreak(true); }
   else if (!want && cg.on && cg.always) { cg.always = false; cgBreak(false, true); }
 }
@@ -4896,7 +5159,7 @@ function cgEnd(winner) {
 function cgBreak(on, quiet) {
   on = on === undefined ? !cg.on : !!on;
   // (Always On: they don't stop till that's switched off)
-  if (!on && !quiet && yes(S().gamesAlways) && cgLive()) return "Games are set to Always On. Switch that off in Settings > Streaming > Suite > Games to stop them.";
+  if (!on && !quiet && cgWhen() === "always" && cgLive()) return "Games are set to run all the time. Change When They Run in Settings > Streaming > Suite > Games to stop them.";
   if (on === cg.on) return on ? "A break's running already." : "No break's running.";
   if (on && !cgLive()) return "Chat Games is switched off. Switch it on in the Suite's Widgets first.";
   cg.on = on;
@@ -4905,6 +5168,7 @@ function cgBreak(on, quiet) {
     if (!cg.round) cgSpin();
     return "A break's started: games run until you stop it.";
   }
+  cg.byScene = false;
   clearTimeout(cg.t); clearTimeout(cg.hintT);
   if (cg.round && cg.round.big) OmniPulse.app.gamePoke({ game: cg.round.game, what: "stop" }).catch(() => {});
   cg.round = null; cg.done = null; cg.next = 0; cg.pick = null; cg.intro = null; cg.asking = false;
@@ -4972,7 +5236,7 @@ function cgChat(user, text, platform, isMod, id) {
 function cgState() {
   const r = cg.round;
   return {
-    on: cgLive(), brk: cg.on, now: Date.now(), next: cg.next, done: cg.done, pick: cg.pick, intro: cg.intro,
+    on: cgLive(), brk: cg.on, sample: !!cg.sample && !cg.on, scene: cgWhen() === "scene" ? String(S().gamesScene || "") : "", now: Date.now(), next: cg.next, done: cg.done, pick: cg.pick, intro: cg.intro,
     round: r ? { game: r.game, name: r.name, how: r.how, big: !!r.big, tiles: r.tiles, target: r.target || 0, text: r.text || "", hint: r.hint || "", best: r.best ? { user: r.best.user, off: r.best.off || 0, len: r.best.len || 0 } : null, secs: r.secs, endsAt: r.endsAt, n: r.n, view: r.view || null, foot: r.foot || "", rev: r.rev || 0 } : null,
     scores: Object.entries(cg.scores).sort((a, b) => b[1] - a[1]).slice(0, 5),
     // (the full-screen page's own look: /games/full)
@@ -5143,6 +5407,7 @@ function leaders() {
 // vote skip and the wheel)
 async function suiteCommand(cmd, args, r, id, platform, user) {
   const x = S();
+  if (smartCommand(cmd, !!r.mod)) return true;
   // (both off until they're switched on: neither takes a command you might already use)
   if (yes(x.skipOn) && cmd === String(x.skipCommand || "!skip").trim().toLowerCase()) { voteSkip(user, id, platform); return true; }
   if (yes(x.wheelOn) && cmd === String(x.wheelCommand || "!spin").trim().toLowerCase()) { await wheelSpin(user, id, platform, false); return true; }
@@ -5190,8 +5455,10 @@ function timerDo(what, n) {
   return what === "add" || what === "remove" ? "Timer: " + (what === "add" ? "added " : "took off ") + n + " min." : "Timer: " + what + ".";
 }
 // (a widget tried from its sheet: a follow, a sub, a raid, as if it had happened; not counted for keeps)
+function petModded(kind) { suiteNow().modded = { kind, at: Date.now() }; suitePush(); }
 function suiteTest(kind) {
   const st = suiteNow();
+  if (kind === "modban" || kind === "modtimeout") { petModded(kind.slice(3)); return "Watch your pet."; }
   if (kind.startsWith("glow")) { st.moment = { kind: kind.slice(4), at: Date.now() }; suitePush(); return "Watch your pet."; }
   if (kind === "follow") st.latest.follow = { user: "TestFollower", platform: "twitch", at: Date.now() };
   if (kind === "sub") st.latest.sub = { user: "TestSubscriber", platform: "twitch", tier: 1, months: 6, gift: 0, at: Date.now() };
@@ -5282,7 +5549,7 @@ function sendAlert(a) {
 function feed(ev, ctx) {
   let alert = null;
   if (lastAlert && Date.now() - lastAlert.at < 3000 && String(lastAlert.a.user || "").toLowerCase() === String(ctx.user || "").toLowerCase()) { alert = lastAlert.a; lastAlert = null; }
-  const keep = { type: ev, platform: ctx.platform || "twitch", channel: String(ctx.channel || ""), user: ctx.user || "", userId: ctx.userId || "", amount: String(ctx.amount == null ? "" : ctx.amount), message: ctx.message || "", rawInput: ctx.rawInput || "", reward: ctx.reward || "", rewardId: ctx.rewardId || "", redemptionId: ctx.redemptionId || "", currency: ctx.currency || "", winner: ctx.winner || "", service: ctx.service || "", chatbot: true };
+  const keep = { type: ev, platform: ctx.platform || "twitch", channel: String(ctx.channel || ""), user: ctx.user || "", userId: ctx.userId || "", amount: String(ctx.amount == null ? "" : ctx.amount), message: ctx.message || "", rawInput: ctx.rawInput || "", reward: ctx.reward || "", rewardId: ctx.rewardId || "", altCmd: ctx.altCmd || "", redemptionId: ctx.redemptionId || "", currency: ctx.currency || "", winner: ctx.winner || "", service: ctx.service || "", chatbot: true };
   if (alert) keep.alert = Object.assign({ feed: false }, alert);
   // (an ad's warnings: one in the feed at a time, its minutes as its amount; gone when the ad starts)
   if (ev === "adsoon") { keep.amount = String(ctx.minutes || ""); keep.replaces = ["adsoon"]; }
@@ -5295,28 +5562,61 @@ function dockGone(platform, id, login) { OmniPulse.app.dockGone({ platform, id, 
 // (Twitch's badges as pictures, by "set/version": the global ones and your channel's own (its subscriber
 // badges, bits), read once it's signed in)
 let twitchBadges = {};
+let globalBadges = {};
+// (another channel's own, by its id: a Shared Chat partner's or a Co-Stream guest's)
+const roomBadges = {};
+const badgeSet = (r) => { const into = {}; ((r && r.data) || []).forEach((s) => (s.versions || []).forEach((v) => { into[s.set_id + "/" + v.id] = { url: v.image_url_2x || v.image_url_1x || "", title: v.title || s.set_id }; })); return into; };
 async function twitchBadgesRead() {
-  const into = {};
-  const take = (r) => ((r && r.data) || []).forEach((s) => (s.versions || []).forEach((v) => { into[s.set_id + "/" + v.id] = { url: v.image_url_2x || v.image_url_1x || "", title: v.title || s.set_id }; }));
-  try { take(await helix("GET", "chat/badges/global")); } catch (e) {}
-  if (S().userId) { try { take(await helix("GET", "chat/badges?broadcaster_id=" + encodeURIComponent(S().userId))); } catch (e) {} }
-  if (Object.keys(into).length) twitchBadges = into;
+  let own = {};
+  try { globalBadges = badgeSet(await helix("GET", "chat/badges/global")); } catch (e) {}
+  if (S().userId) { try { own = badgeSet(await helix("GET", "chat/badges?broadcaster_id=" + encodeURIComponent(S().userId))); } catch (e) {} }
+  if (Object.keys(globalBadges).length || Object.keys(own).length) twitchBadges = Object.assign({}, globalBadges, own);
+}
+// (looked up once and kept; not to be had: asked again after a minute)
+function roomBadgesRead(room) {
+  const had = roomBadges[room];
+  if (!room || (had && (had.set || Date.now() - had.at < 60000))) return;
+  const mine = roomBadges[room] = { at: Date.now(), set: null };
+  helix("GET", "chat/badges?broadcaster_id=" + encodeURIComponent(room)).then((r) => { mine.set = badgeSet(r); }).catch(() => {});
+}
+// A message's badges ("set/version"), and as pictures. From another channel's chat: the ones they have there, drawn
+// as that channel has them, never as yours (theirs not read yet: Twitch's plain ones)
+const badgesOf = (m) => { const t = m.tags || {}; return String(sharedFrom(m) && t["source-badges"] !== undefined ? t["source-badges"] : t.badges || "").split(",").filter(Boolean); };
+function badgePics(m) {
+  const sf = sharedFrom(m), room = sf ? sf.room : String((m.tags || {})["room-id"] || "");
+  const own = !room || room === String(S().userId || "");
+  if (!own) roomBadgesRead(room);
+  const set = own ? twitchBadges : Object.assign({}, globalBadges, (roomBadges[room] || {}).set || {});
+  return badgesOf(m).map((b) => set[b] || (/^subscriber\//.test(b) ? globalBadges["subscriber/0"] : null)).filter((b) => b && b.url);
 }
 // (Kick's subscriber badges, by months: from the channel, as its chat connects)
 let kickSubBadges = [];
+// (and a Co-Stream guest's, by their channel)
+const kickGuestBadges = {};
+const kickBadgeSet = (ch) => (ch.subscriber_badges || []).map((b) => ({ months: num(b.months), url: (b.badge_image && b.badge_image.src) || "" })).filter((b) => b.url);
 
 // (Twitch Shared Chat: a partner channel's name by its id, looked up once and kept; and whether one's on now,
 // from its start and end, and read again with the chat modes)
 const sharedNames = {};
+const sharedPics = {};
 let twitchSharedChatOn = false;
 function sharedFrom(m) {
   const room = String((m.tags && m.tags["source-room-id"]) || "");
   if (!room || room === String(S().userId || "") || room === String((m.tags && m.tags["room-id"]) || room)) return null;
   if (!(room in sharedNames)) {
     sharedNames[room] = "";
-    helix("GET", "users?id=" + encodeURIComponent(room)).then((r) => { sharedNames[room] = ((r.data || [])[0] || {}).display_name || ""; }).catch(() => {});
+    helix("GET", "users?id=" + encodeURIComponent(room)).then((r) => { const u = (r.data || [])[0] || {}; sharedNames[room] = u.display_name || ""; sharedPics[room] = u.profile_image_url || ""; }).catch(() => {});
   }
-  return { room, name: sharedNames[room] };
+  return { room, name: sharedNames[room], pic: sharedPics[room] || "" };
+}
+// (a Co-Stream guest's own picture, the same way, by their Twitch name)
+function guestPic(login) {
+  const k = "@" + String(login || "").toLowerCase();
+  if (!(k in sharedPics)) {
+    sharedPics[k] = "";
+    helix("GET", "users?login=" + encodeURIComponent(k.slice(1))).then((r) => { sharedPics[k] = ((r.data || [])[0] || {}).profile_image_url || ""; }).catch(() => {});
+  }
+  return sharedPics[k];
 }
 function dockTwitch(m) {
   const login = String(m.nick || "").toLowerCase();
@@ -5329,10 +5629,11 @@ function dockTwitch(m) {
     replyTo: m.tags["reply-parent-msg-id"] || "",
     // (from a Shared Chat partner: their badges in their own channel, and whose chat it is; each as Twitch
     // draws it, where it's known)
-    badges: String((sharedFrom(m) && m.tags["source-badges"]) || m.tags.badges || "").split(",").map((b) => b.split("/")[0]).filter(Boolean),
-    badgeImgs: String((sharedFrom(m) && m.tags["source-badges"]) || m.tags.badges || "").split(",").filter(Boolean).map((b) => twitchBadges[b]).filter((b) => b && b.url), text, emotes: m.tags.emotes || "", gifs: m.tags.gifs || "", first: m.tags["first-msg"] === "1", me: !!me,
+    badges: badgesOf(m).map((b) => b.split("/")[0]),
+    badgeImgs: badgePics(m), text, emotes: m.tags.emotes || "", gifs: m.tags.gifs || "", first: m.tags["first-msg"] === "1", me: !!me,
     // (Co-Stream: from a guest's chat, marked with their channel, for the dock's split and its tag)
     shared: isGuestChannel(m.channel) || !!sharedFrom(m), sharedFrom: isGuestChannel(m.channel) ? String(guestByChannel(m.channel).login) : (sharedFrom(m) || {}).name || "",
+    sharedPic: isGuestChannel(m.channel) ? guestPic(guestByChannel(m.channel).login) : (sharedFrom(m) || {}).pic || "",
     channel: String(m.channel || S().login || "").replace(/^#/, "").toLowerCase(),
     self: [S().login, S().botLogin, isGuestChannel(m.channel) ? guestByChannel(m.channel).login : ""].some((x) => x && String(x).toLowerCase() === login),
   }).catch(() => {});
@@ -5349,7 +5650,12 @@ async function modRead() {
     modState.chat = { slow: !!c.slow_mode, slowSecs: c.slow_mode_wait_time, follow: !!c.follower_mode, followMins: c.follower_mode_duration, sub: !!c.subscriber_mode, emote: !!c.emote_mode, unique: !!c.unique_chat_mode };
   } catch (e) {}
   try { modState.shield = !!(((await helix("GET", "moderation/shield_mode?" + q)).data || [])[0] || {}).is_active; } catch (e) {}
-  try { twitchSharedChatOn = !!((await helix("GET", "shared_chat/session?broadcaster_id=" + S().userId)).data || [])[0]; } catch (e) {}
+  try {
+    const on = ((await helix("GET", "shared_chat/session?broadcaster_id=" + S().userId)).data || [])[0];
+    twitchSharedChatOn = !!on;
+    // (each partner's badges read before their chatters' messages come)
+    ((on && on.participants) || []).forEach((p) => { if (String(p.broadcaster_id) !== String(S().userId)) roomBadgesRead(String(p.broadcaster_id || "")); });
+  } catch (e) {}
   suitePush();
 }
 setInterval(modRead, 30000);
@@ -5565,6 +5871,15 @@ async function dockDo(cmd) {
     // app made (in OmniPulse), not ones made on its dashboard)
     case "refund": {
       const rid = String(cmd.rewardId || ""), id = String(cmd.redemptionId || "");
+      // (paid with the chatbot's points)
+      if (id.startsWith("points:")) {
+        const p = altPaid.get(id);
+        if (!p) throw new Error("it's been refunded already, or it was before OmniPulse last started");
+        altPaid.delete(id);
+        addPoints(p.login, p.cost);
+        OmniPulse.app.dockChat({ notice: "Gave " + (cmd.user || p.login) + " " + p.cost + " " + pointsName() + " back for " + (cmd.reward || "the reward") + "." }).catch(() => {});
+        return "";
+      }
       if (!rid || !id) throw new Error("that redemption can't be refunded from here");
       try {
         await helix("PATCH", "channel_points/custom_rewards/redemptions?broadcaster_id=" + S().userId + "&reward_id=" + encodeURIComponent(rid) + "&id=" + encodeURIComponent(id), { status: "CANCELED" });
@@ -5582,13 +5897,7 @@ async function dockDo(cmd) {
     case "stats": await statsRefresh(); return "";
     case "catsearch": {
       const q = String(cmd.q || "").trim().slice(0, 80);
-      const list = [];
-      if (q && S().userId && apiToken) {
-        try { ((await helix("GET", "search/categories?first=8&query=" + encodeURIComponent(q))).data || []).forEach((c) => list.push({ name: c.name, art: String(c.box_art_url || "").replace("{width}", "52").replace("{height}", "72") })); } catch (e) {}
-      }
-      if (q && S().kickToken) {
-        try { ((await kickCategories(q)).data || []).slice(0, 8).forEach((c) => { if (!list.some((x) => x.name.toLowerCase() === String(c.name || "").toLowerCase())) list.push({ name: c.name, art: c.thumbnail || "" }); }); } catch (e) {}
-      }
+      const list = await catFind(q);
       streamInfo.found = { q, list };
       suitePush();
       return "";
@@ -5736,6 +6045,13 @@ async function dockDo(cmd) {
       OmniPulse.app.saveSettings({ abOn: !!x.abOn, abTerms: x.abTerms, abReasons: x.abReasons }).catch(() => {});
       suitePush();
       OmniPulse.log("Auto-Ban from the Chat Dock: " + cmd.op + (term ? " " + term : ""));
+      // (from a message: whoever sent it banned too, and the message taken down)
+      const w = cmd.op === "add" && term ? cmd.who : null;
+      if (w && typeof w === "object") {
+        const base = { platform: w.platform, id: String(w.id || ""), user: w.user, login: w.login, userId: w.userId, channel: w.channel || "", reason: String(own[term.toLowerCase()] || x.abReason || "Spam (auto-ban)") };
+        if (base.id) { try { await dockDo(Object.assign({ do: "delete" }, base)); } catch (e) { OmniPulse.log("auto-ban delete: " + e.message); } }
+        return await dockDo(Object.assign({ do: "ban" }, base));
+      }
       return "";
     }
     // (Twitch's chat modes, Shield Mode and clearing chat, from the dock)
@@ -5774,6 +6090,8 @@ async function dockDo(cmd) {
       await modRead();
       return "";
     }
+    // (from the bot, not you: a request it told chat about that turned out to have nothing to play it from)
+    case "botsay": reply(null, String(cmd.text || "").trim().slice(0, 500), "all"); return "";
     case "say": {
       const text = String(cmd.text || "").trim().slice(0, 500);
       if (text) sayAsMe(text, cmd.platform === "kick" || cmd.platform === "twitch" || /^(twitch|kick):./.test(String(cmd.platform || "")) ? cmd.platform : "all", String(cmd.replyTo || "").slice(0, 100));
@@ -5901,12 +6219,16 @@ async function dockDo(cmd) {
       const long = secs % 3600 === 0 ? secs / 3600 + (secs === 3600 ? " hour" : " hours") : secs % 60 === 0 ? secs / 60 + (secs === 60 ? " minute" : " minutes") : secs + " seconds";
       return cmd.do === "timeout" ? "Timed out " + who + " for " + long + "." : cmd.do === "ban" ? "Banned " + who + "." : "Let " + who + " back in.";
     }
+    case "rewidget":
     case "rerun": {
       const e = cmd.event || {};
-      const ctx = { user: e.user || "", userId: e.userId || "", amount: e.amount || "", message: e.message || "", rawInput: e.rawInput || "", reward: e.reward || "", currency: e.currency || "", winner: e.winner || "", platform: e.platform || "twitch", replay: true };
+      const ctx = { user: e.user || "", userId: e.userId || "", amount: e.amount || "", message: e.message || "", rawInput: e.rawInput || "", reward: e.reward || "", rewardId: e.rewardId || "", altCmd: e.altCmd || "", channel: e.channel || "", currency: e.currency || "", winner: e.winner || "", platform: e.platform || "twitch", replay: true };
       Object.assign(ctx, words(ctx.rawInput));
-      fire(String(e.type || ""), ctx);
-      return "Ran " + (e.type || "its") + "'s actions again" + (ctx.user ? " for " + ctx.user : "") + ".";
+      suiteAgain(String(e.type || ""), ctx);
+      // (its alert shown again: only the widgets with it)
+      if (cmd.do === "rewidget") return "";
+      const ran = fire(String(e.type || ""), ctx), what = e.type === "reward" && e.reward ? e.reward : e.type || "it";
+      return (ran ? "Ran " + (ran === 1 ? "1 action" : ran + " actions") + " again for " + what : "No actions are set for " + what) + (ctx.user ? " (" + ctx.user + ")" : "") + ".";
     }
   }
   throw new Error("a dock can't " + cmd.do);
@@ -6067,7 +6389,6 @@ function stopAll() {
   duels = {}; heists = {}; trivia = null;
   if (tune) { clearInterval(tune.tick); tune = null; OmniPulse.app.tuneMask(false).catch(() => {}); }
   tipSockets = [];
-  if (obsWant) { clearTimeout(obsWant.off); obsWant = null; }
   obsReady = false; obsState = "disconnected"; obsWhy = ""; obsTries = 0;
 }
 
@@ -6076,6 +6397,8 @@ function restart() { start().catch((e) => OmniPulse.log("start: " + e.message));
 OmniPulse.register({
   start() { restart(); return true; },
   dock(cmd) { return dockDo(cmd || {}); },
+  // (Category Switching's page: a category searched for; signed: whether there's an account to search with)
+  async catFind(q) { return { signed: !!((S().userId && apiToken) || S().kickToken), list: await catFind(String(q || "").trim().slice(0, 80)) }; },
   // (what OmniPulse hears on your TikTok LIVE, an event at a time)
   tiktok(ev) { ttEvent(ev); return true; },
   suiteTest(kind) { return suiteTest(String(kind || "")); },
@@ -6118,6 +6441,9 @@ OmniPulse.register({
     quoteShow(got.q, "You", "twitch");
     return "Showing quote #" + got.q.n + " on stream.";
   },
+  // (the Single Monitor overlay (WIP): how your streaming software is now, for its scenes and keys; one of its keys pressed)
+  async overlayState(mic) { return ovState(mic); },
+  async overlayDo(what, mic) { return ovDo(String(what || ""), mic); },
   suiteShoutout() { return shoutout(); },
   // (the games from a Stream Deck key: a Chat Games break started or stopped, a round played or ended, the
   // wheel spun, a Name That Tune round)
@@ -6317,17 +6643,18 @@ OmniPulse.register({
   },
   // the Actions page: its actions as they're changed (kept by the app), and Run Now
   setActions(list) { OmniPulse.settings.actions = list; loadActions(); return true; },
-  // (the Scene Creator's OBS layouts: a snapshot of a scene as it is now; one put into OBS, saved or not)
-  obsCapture(scene) { return obsCapture(scene); },
-  async obsApply(layout) { const r = await obsPut(layout); return "Applied to " + r.scene + " in OBS." + obsLeftOut(r); },
+  // (Smart Scenes: one of them, by its id or its name; and your category now, for its page)
+  async smartScene(which) { return smartGo(String(which || "")); },
+  smartWhere(b, games, last) { return smartPick(b, games, last); },
+  async smartCategory() { return (await smartGames())[0] || ""; },
   // (OBS's sign-in, for its test)
   obsAuth(password, salt, challenge) { return obsAuth(password, salt, challenge); },
-  async runAction(name) {
+  async runAction(name, typed) {
     loadActions();
     const a = all.find((x) => String(x.name || "").toLowerCase() === String(name || "").toLowerCase());
     if (!a) return "There's no action called " + name + ".";
     if (!chat && !obs && !kick) return "Not in your chat yet: sign in to Twitch or Kick first (in the chatbot's settings).";
-    await run(a, { user: S().login || S().kickLogin || "", rawInput: "", message: "", platform: "all" });
+    await run(a, Object.assign({ user: S().login || S().kickLogin || "", rawInput: typed || "", message: typed || "", platform: "all" }, words(typed || "")));
     return "Ran " + a.name + ".";
   },
   // the app's own: a song starting, a song requested

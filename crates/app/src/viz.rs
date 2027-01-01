@@ -41,6 +41,34 @@ pub fn peaks(b: &[f32; BANDS]) -> [f32; BANDS] {
     out
 }
 
+/// How hard the beat is landing just now, 0 to 1: at its most on the beat, gone well before the next; a bar's first the
+/// hardest, and softer where the song's soft
+pub fn on_beat(beat: Option<(f64, f64, f32)>) -> f32 {
+    let Some((n, _, loud)) = beat else { return 0.0 };
+    // (from a touch before it, so it's seen as it's heard)
+    let n = n + 0.04;
+    let first = n.floor().rem_euclid(4.0) < 0.5;
+    (-(n.fract().rem_euclid(1.0) as f32) * 4.2).exp() * if first { 1.0 } else { 0.72 } * (0.35 + 0.65 * loud)
+}
+/// The bands with the beat in them: the low end the most lifted, everything a little lower between beats
+pub fn lift(mut b: [f32; BANDS], hit: f32, known: bool) -> [f32; BANDS] {
+    if !known { return b; }
+    for (k, v) in b.iter_mut().enumerate() { *v = (*v * (0.93 + hit * (0.3 - 0.2 * k as f32 / BANDS as f32))).min(1.0); }
+    b
+}
+/// Pulse: a ring out from the cover on every beat, four at a time, each (how far out: 0 at the cover, 1 gone; how strong),
+/// and how big the cover is. With no beat known, they go out slowly, as strong as the music is loud
+pub fn pulse(beat: Option<(f64, f64, f32)>, level: f32, secs: f64) -> (Vec<(f32, f32)>, f32) {
+    let (n, loud) = match beat { Some((n, _, l)) => (n + 0.04, l), None => (secs / 1.6, level * 0.6) };
+    let rings = (0..4).map(|k| {
+        let of = n.floor() - k as f64;
+        let age = ((n - of) / 4.0) as f32;
+        let first = beat.is_some() && of.rem_euclid(4.0) < 0.5;
+        (age.powf(0.8), (1.0 - age).powf(1.6) * if first { 1.0 } else { 0.55 } * (0.3 + 0.7 * loud))
+    }).collect();
+    (rings, 1.0 + 0.07 * on_beat(beat) + 0.03 * level)
+}
+
 /// What the engine's tap feeds (its frames, stereo, at `rate`)
 pub fn tap(rate: u32) -> omnipulse_audio::Tap {
     *SOUND.lock().unwrap() = Some(Ring { buf: vec![0.0; RING], left: vec![0.0; RING], right: vec![0.0; RING], at: 0, rate: rate.max(1) });
@@ -358,6 +386,21 @@ pub fn halo(b: &[f32; BANDS]) -> HaloFrame {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_bars_first_beat_lands_the_hardest() {
+        use super::*;
+        let at = |n: f64| on_beat(Some((n, 500.0, 1.0)));
+        assert!(at(4.0) > at(5.0) && at(5.0) > at(5.5) && at(5.9) < 0.05, "{} {} {} {}", at(4.0), at(5.0), at(5.5), at(5.9));
+        assert_eq!(on_beat(None), 0.0);
+        let b = [0.5; BANDS];
+        assert_eq!(lift(b, 1.0, false), b);
+        let l = lift(b, 1.0, true);
+        assert!(l[0] > l[BANDS - 1] && l[0] <= 1.0 && lift(b, 0.0, true)[0] < 0.5);
+        // a ring a beat, each further out and fainter; a bar's first the strongest
+        let (r, _) = pulse(Some((4.5, 500.0, 1.0)), 0.5, 0.0);
+        assert!(r.windows(2).all(|w| w[0].0 < w[1].0) && r[0].1 > r[1].1 * 1.5, "{r:?}");
+    }
     #[test]
     fn a_tone_lights_its_own_band() {
         for hz in [60.0f32, 1000.0, 8000.0] {

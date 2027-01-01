@@ -37,6 +37,10 @@ const ACTIONS: &[&str] = &[
     "raid-shoutout",
     // the Chat Dock's highlighted messages: the oldest dismissed, or all of them
     "chat-dismiss", "chat-dismiss-all",
+    // Category Switching: the game in front now, picked on its Add a Game
+    "add-game",
+    // Single Monitor: the overlay opened, or closed
+    "overlay",
 ];
 
 static GEN: AtomicU64 = AtomicU64::new(0);

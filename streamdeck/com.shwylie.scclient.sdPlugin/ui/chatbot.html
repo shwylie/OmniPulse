@@ -13,11 +13,12 @@
 </style>
 </head>
 <body>
-  <label for="action">Action</label>
+  <label for="action" id="what">Action</label>
   <select id="action"></select>
   <div class="note" id="note">Asking OmniPulse for your actions...</div>
 <script>
-  let socket = null, context = "", action = "", settings = {}, names = [];
+  // (and a Smart Scene key's: which of your Smart Scenes it presses, by the same page)
+  let socket = null, context = "", action = "", settings = {}, names = [], smart = false;
   const pick = document.getElementById("action"), note = document.getElementById("note");
   function paint() {
     const want = settings.action || "";
@@ -38,11 +39,13 @@
   window.connectElgatoStreamDeckSocket = (port, uuid, registerEvent, info, actionInfo) => {
     context = uuid;
     try { const a = JSON.parse(actionInfo); action = a.action; settings = (a.payload || {}).settings || {}; } catch (e) { settings = {}; }
+    smart = /\.smart$/.test(action);
+    if (smart) { document.getElementById("what").textContent = "Smart Scene"; note.textContent = "Asking OmniPulse for your Smart Scenes..."; }
     paint();
     socket = new WebSocket("ws://127.0.0.1:" + port);
     socket.onopen = () => {
       socket.send(JSON.stringify({ event: registerEvent, uuid }));
-      socket.send(JSON.stringify({ event: "sendToPlugin", action, context, payload: { ask: "actions" } }));
+      socket.send(JSON.stringify({ event: "sendToPlugin", action, context, payload: { ask: smart ? "smart" : "actions" } }));
     };
     socket.onmessage = (m) => {
       try {
@@ -50,7 +53,7 @@
         if (msg.event === "didReceiveSettings") { settings = (msg.payload || {}).settings || {}; paint(); }
         if (msg.event === "sendToPropertyInspector" && msg.payload) {
           names = msg.payload.actions || [];
-          note.textContent = msg.payload.error ? msg.payload.error : names.length ? "Pressed: it runs, as the Actions page's Run Now does." : "No actions yet: make some in OmniPulse (Settings > Streaming > the chatbot > Actions).";
+          note.textContent = msg.payload.error ? msg.payload.error : smart ? (names.length ? "Pressed: it switches to the scene for your stream's category." : "No Smart Scenes yet: make one in OmniPulse (Stream Suite > Smart Scenes), then come back.") : names.length ? "Pressed: it runs, as the Actions page's Run Now does." : "No actions yet: make some in OmniPulse (Settings > Streaming > the chatbot > Actions).";
           paint();
         }
       } catch (e) { /* not for this page */ }

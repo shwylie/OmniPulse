@@ -365,10 +365,10 @@
     const tight = opt.space === "tight";
     const meta = document.createElement(tight ? "span" : "div"); meta.className = "meta" + (tight ? " in" : ""); meta.textContent = ago(e.ts); meta.dataset.ts = e.ts; (tight ? line : what).append(meta);
     const acts = document.createElement("div"); acts.className = "acts";
-    if (e.alert) acts.append(iconButton("replay", "Show its alert again", "", "", (b) => act({ do: "replay", n: e.n }, b, "Replayed")));
+    if (e.alert) acts.append(iconButton("replay", "Show its alert again, with your widgets reacting to it", "", "", (b) => act({ do: "replay", n: e.n }, b, "Replayed")));
     // (a Twitch reward: its points given back, its redemption cancelled)
-    if (e.type === "reward" && e.redemptionId && (e.platform || "twitch") === "twitch") acts.append(iconButton("refund", "Refund " + (e.user || "their") + "'s points", "", "", (b) => act({ do: "refund", rewardId: e.rewardId, redemptionId: e.redemptionId, user: e.user, reward: e.reward }, b, "Refunded")));
-    if (e.chatbot) acts.append(iconButton("bolt", "Run the chatbot's actions for it again (its thanks in chat, its sounds...)", "", "", (b) => act({ do: "rerun", n: e.n }, b, "Ran them again")));
+    if (e.type === "reward" && e.redemptionId && ((e.platform || "twitch") === "twitch" || e.redemptionId.startsWith("points:"))) acts.append(iconButton("refund", "Refund " + (e.user || "their") + "'s points", "", "", (b) => act({ do: "refund", rewardId: e.rewardId, redemptionId: e.redemptionId, user: e.user, reward: e.reward }, b, "Refunded")));
+    if (e.chatbot) acts.append(iconButton("bolt", "Run it all again: its alert, your widgets, and the chatbot's actions. Nothing is counted twice.", "", "", (b) => act({ do: "rerun", n: e.n }, b, "Ran them again")));
     r.append(g, what, acts);
     return r;
   }

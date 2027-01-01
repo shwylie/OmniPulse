@@ -13,13 +13,13 @@ pub fn inputs() -> Vec<String> {
 }
 
 /// A microphone being heard, till it's dropped
-pub struct Mic { stop: Arc<AtomicBool>, level: Arc<AtomicU32>, bright: Arc<AtomicU32>, shape: Arc<[AtomicU32; 2]>, failed: Arc<AtomicBool> }
+pub struct Mic { stop: Arc<AtomicBool>, level: Arc<AtomicU32>, bright: Arc<AtomicU32>, shape: Arc<[AtomicU32; 2]>, failed: Arc<AtomicBool>, accent: Arc<AtomicBool> }
 
 impl Mic {
     /// The one with this name (`same` says whether a device's name is the one asked for), or Windows' own choice
     pub fn open(name: Option<String>, same: fn(&str, &str) -> bool) -> Mic {
-        let m = Mic { stop: Default::default(), level: Default::default(), bright: Default::default(), shape: Default::default(), failed: Default::default() };
-        let (stop, level, bright, shape, failed) = (m.stop.clone(), m.level.clone(), m.bright.clone(), m.shape.clone(), m.failed.clone());
+        let m = Mic { stop: Default::default(), level: Default::default(), bright: Default::default(), shape: Default::default(), failed: Default::default(), accent: Default::default() };
+        let (stop, level, bright, shape, failed, accent) = (m.stop.clone(), m.level.clone(), m.bright.clone(), m.shape.clone(), m.failed.clone(), m.accent.clone());
         // (a cpal stream stays on the thread that made it)
         std::thread::spawn(move || {
             let host = cpal::default_host();
@@ -28,6 +28,7 @@ impl Mic {
                 let fmt = c.sample_format();
                 let cfg: cpal::StreamConfig = c.into();
                 let mut ear = Ear::new(cfg.sample_rate.0, cfg.channels, level.clone(), bright.clone(), shape.clone());
+                ear.accent = accent.clone();
                 let f = failed.clone();
                 let err = move |_: cpal::StreamError| f.store(true, Ordering::Relaxed);
                 match fmt {
@@ -48,18 +49,20 @@ impl Mic {
     pub fn now(&self) -> (f32, f32) { (f32::from_bits(self.level.load(Ordering::Relaxed)), f32::from_bits(self.bright.load(Ordering::Relaxed))) }
     /// The mouth's shape: how open (0 an "ee" or an "oo", 1 an "ah") and how wide (0 an "oo", 1 an "ee")
     pub fn shape(&self) -> (f32, f32) { (f32::from_bits(self.shape[0].load(Ordering::Relaxed)), f32::from_bits(self.shape[1].load(Ordering::Relaxed))) }
+    /// Whether "oo" is said as it is in Scotland and Northern Ireland: rounded sooner, for a higher voice's too
+    pub fn accent(&self, on: bool) { self.accent.store(on, Ordering::Relaxed); }
     pub fn failed(&self) -> bool { self.failed.load(Ordering::Relaxed) }
 }
 
 impl Drop for Mic { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); } }
 
 /// Works the level out, about 50 times a second
-struct Ear { every: u32, ch: usize, at: usize, n: u32, sum: f64, crossings: u32, last: f32, level: Arc<AtomicU32>, bright: Arc<AtomicU32>, rate: u32, shape: Arc<[AtomicU32; 2]>, thin: usize, pile: (f32, usize), heard: std::collections::VecDeque<f32>, was: [(f32, f32); 2] }
+struct Ear { every: u32, ch: usize, at: usize, n: u32, sum: f64, crossings: u32, last: f32, level: Arc<AtomicU32>, bright: Arc<AtomicU32>, rate: u32, shape: Arc<[AtomicU32; 2]>, thin: usize, pile: (f32, usize), heard: std::collections::VecDeque<f32>, was: [(f32, f32); 2], accent: Arc<AtomicBool> }
 
 /// The mouth's shape for a moment of sound at `rate` a second, from how its throat and mouth colour it (linear
 /// prediction: the voice's own pitch left out), or None when there's nothing to go by. An "ah" is strong around 750 Hz
 /// where an "oo" and an "ee" are around 300; an "ee" is strong again above 2000 Hz, where an "oo" has next to nothing
-fn shape_of(x: &[f32], rate: f32) -> Option<(f32, f32)> {
+fn shape_of(x: &[f32], rate: f32, accent: bool) -> Option<(f32, f32)> {
     use std::f32::consts::PI;
     let n = x.len();
     if n < 64 { return None; }
@@ -88,14 +91,20 @@ fn shape_of(x: &[f32], rate: f32) -> Option<(f32, f32)> {
         }).sum::<f32>() / (steps + 1) as f32
     };
     let db = |a: f32, b: f32| 10.0 * (a / b).log10();
-    Some((((db(band(600.0, 1000.0), band(200.0, 450.0)) + OPEN.0) / OPEN.1).clamp(0.0, 1.0), ((db(band(1700.0, 3000.0), band(600.0, 1300.0)) + WIDE.0) / WIDE.1).clamp(0.0, 1.0)))
+    let (low, high) = (db(band(600.0, 1000.0), band(200.0, 450.0)), db(band(1700.0, 3000.0), band(600.0, 1300.0)));
+    // (a Scottish or Northern Irish "oo" is said further forward, so it's strong where an "ee" nearly is. Round lips
+    // still give it away: it falls off sooner above that than an "ee" or an "ih" does)
+    let front = db(band(1300.0, 2000.0), band(2150.0, 3300.0));
+    let round = if accent { ((front + 1.0) / 2.0).clamp(0.0, 1.0) * ((-6.5 - low) / 3.0).clamp(0.0, 1.0) }
+        else { ((front + db(band(2100.0, 2450.0), band(2550.0, 3300.0)) - 20.0) / 6.0).clamp(0.0, 1.0) * ((-7.0 - low) / 2.0).clamp(0.0, 1.0) };
+    Some((((low + OPEN.0) / OPEN.1).clamp(0.0, 1.0), ((high + WIDE.0) / WIDE.1).clamp(0.0, 1.0) * (1.0 - round)))
 }
 const OPEN: (f32, f32) = (8.0, 36.0);
 const WIDE: (f32, f32) = (10.0, 20.0);
 
 impl Ear {
     fn new(rate: u32, channels: u16, level: Arc<AtomicU32>, bright: Arc<AtomicU32>, shape: Arc<[AtomicU32; 2]>) -> Ear {
-        Ear { every: (rate / 50).max(1), ch: channels.max(1) as usize, at: 0, n: 0, sum: 0.0, crossings: 0, last: 0.0, level, bright, rate, shape, thin: (rate as usize / 11000).max(1), pile: (0.0, 0), heard: Default::default(), was: [(0.5, 0.5); 2] }
+        Ear { every: (rate / 50).max(1), ch: channels.max(1) as usize, at: 0, n: 0, sum: 0.0, crossings: 0, last: 0.0, level, bright, rate, shape, thin: (rate as usize / 11000).max(1), pile: (0.0, 0), heard: Default::default(), was: [(0.5, 0.5); 2], accent: Default::default() }
     }
     fn hear(&mut self, b: impl Iterator<Item = f32>) {
         for x in b {
@@ -118,7 +127,7 @@ impl Ear {
                 let hz = self.crossings as f32 / 2.0 * self.rate as f32 / self.n as f32;
                 self.level.store(((self.sum / self.n as f64).sqrt() as f32).min(1.0).to_bits(), Ordering::Relaxed);
                 self.bright.store((hz / 4000.0).clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-                if let Some(now) = (self.sum / self.n as f64 > 4e-7).then(|| shape_of(self.heard.make_contiguous(), self.rate as f32 / self.thin as f32)).flatten() {
+                if let Some(now) = (self.sum / self.n as f64 > 4e-7).then(|| shape_of(self.heard.make_contiguous(), self.rate as f32 / self.thin as f32, self.accent.load(Ordering::Relaxed))).flatten() {
                     // (the middle one of the last three: a stray one doesn't show)
                     let mid = |a: f32, b: f32, c: f32| a.max(b).min(a.min(b).max(c));
                     let [a, b] = self.was;
@@ -187,6 +196,26 @@ mod tests {
             assert!(ee.0 < 0.2 && ee.1 > 0.6, "ee {ee:?} at {rate}, {pitch}");
             assert!(oh.0 > oo.0 && oh.0 < ah.0 && oh.1 < 0.4, "oh {oh:?} at {rate}, {pitch}");
         } }
+    }
+
+    /// "Oo" as it's said in Scotland and Northern Ireland: round, and an "ee" still wide
+    #[test]
+    fn an_oo_said_further_forward_is_still_round() {
+        let hear = |accent: bool, pitch: f32, k: f32, t: [f32; 3]| {
+            let s: Arc<[AtomicU32; 2]> = Default::default();
+            let mut e = Ear::new(48000, 1, Default::default(), Default::default(), s.clone());
+            e.accent.store(accent, Ordering::Relaxed);
+            e.hear(vowel(48000, pitch, [(t[0] * k, 80.0), (t[1] * k, 100.0), (t[2] * k, 140.0)]).into_iter());
+            (f32::from_bits(s[0].load(Ordering::Relaxed)), f32::from_bits(s[1].load(Ordering::Relaxed)))
+        };
+        for (pitch, k) in [(110.0, 1.0), (150.0, 1.0), (215.0, 1.15)] {
+            for oo in [[330.0, 1600.0, 2250.0], [320.0, 1780.0, 2250.0], [345.0, 1500.0, 2300.0], [350.0, 1720.0, 2280.0]] {
+                let (by_itself, told) = (hear(false, pitch, k, oo), hear(true, pitch, k, oo));
+                assert!(told.0 < 0.13 && told.1 < 0.36, "{oo:?} at {pitch}: {told:?}");
+                assert!(pitch > 200.0 || (by_itself.0 < 0.13 && by_itself.1 < 0.36), "{oo:?} at {pitch}, not told: {by_itself:?}");
+            }
+            for ee in [[280.0, 2250.0, 2900.0], [300.0, 2100.0, 2750.0]] { for accent in [false, true] { let x = hear(accent, pitch, k, ee); assert!(x.1 > 0.62, "ee {ee:?} at {pitch}: {x:?}"); } }
+        }
     }
 
     /// What a recording reads as, every 40 thousandths of a second: OMNIPULSE_HEAR=<a 16-bit mono .wav>
