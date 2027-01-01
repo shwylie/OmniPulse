@@ -669,7 +669,7 @@ static SPOTIFY_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// artist's like (from Last.fm) and by the crew, searched, with Premium only (a free account's play from
 /// YouTube Music anyway, and the search's allowance is shared: Deezer's stand in then)
 fn spotify_fresh() -> bool {
-    SPOTIFY_ON.load(std::sync::atomic::Ordering::Relaxed) && core::spotify::spotify_signed_in() && core::spotify_engine::spe_premium() == Some(true)
+    SPOTIFY_ON.load(std::sync::atomic::Ordering::Relaxed) && core::spotify::spotify_signed_in() && core::spotify_engine::spe_premium() == Some(true) && !core::spotify_engine::spe_refused()
 }
 
 pub fn lang_of(prefs: &Value) -> String {
@@ -848,6 +848,12 @@ fn not_a_listen(title: &str, ms: u64) -> bool {
     NOT.iter().any(|w| t.contains(&format!(" {w} "))) || title.matches('#').count() >= 2 || (ms > 0 && ms < 90_000)
 }
 
+/// A light show on a launchpad (or the like) as the song plays: one to watch, hardly different to hear
+fn light_show(title: &str, song: &str) -> bool {
+    let (t, s) = (folded(title), folded(song));
+    [" launchpad ", " unipad ", " midi fighter ", " light show ", " lightshow "].iter().any(|w| t.contains(w) && !s.contains(w))
+}
+
 /// Who else has a well-known song of this name, if this one's clearly the song people mean by it (None: it isn't). From
 /// how much each is played on Deezer, every artist's own: a remix of Eminem's "Without Me" often doesn't name him
 fn well_known(song: &Track, list: &[(String, String, u64)]) -> Option<Vec<String>> {
@@ -937,16 +943,20 @@ async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked, avoid: &
     crate::queue::shuffle_in_place(&mut fresh);
     stale.sort_by_key(|t| used.iter().position(|k| *k == t.key).unwrap_or(0));
     let mut seeds: Vec<Track> = fresh.into_iter().chain(stale).collect();
-    seeds.truncate(24);
-    if let Ok(mut u) = REMIX_USED.lock() {
-        u.retain(|k| !seeds.iter().any(|t| t.key == *k));
-        u.extend(seeds.iter().map(|t| t.key.clone()));
-        let over = u.len().saturating_sub(pool.len().saturating_sub(12).max(24).min(96));
-        u.drain(..over);
-    }
+    // (each song once, though you have it from two places: one remix of a song in a batch)
+    let mut once: Vec<(String, Vec<String>)> = Vec::new();
+    seeds.retain(|t| {
+        let (n, by) = (folded(&song_name(&t.title)), artists_of(t));
+        if once.iter().any(|(o, b)| *o == n && (by.is_empty() || b.is_empty() || b.iter().any(|x| by.contains(x)))) { return false; }
+        once.push((n, by));
+        true
+    });
+    seeds.truncate(48);
+    let mut done = 0;
     let sc = core::soundcloud::signed_in();
     let mut found: Vec<Vec<Track>> = Vec::new();
-    for chunk in seeds.chunks(6) {
+    for chunk in seeds.chunks(8) {
+        done += chunk.len();
         let got = futures_util::future::join_all(chunk.iter().map(|song| async move {
             // (whose song it is, in both searches, and then checked of each one found: plenty of songs share a name)
             let artist = artists_of(song).into_iter().next().unwrap_or_default();
@@ -962,7 +972,7 @@ async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked, avoid: &
             );
             let (mut hits, mut asked): (Vec<Track>, Option<Option<Vec<String>>>) = (Vec::new(), None);
             for (f, says) in a.into_iter().chain(b).chain(c) {
-                if !remix_of(song, &f) || liked.has(&f) || avoid.contains(&f.key) { continue; }
+                if !remix_of(song, &f) || light_show(&says.title, &song.title) || light_show(&f.title, &song.title) || liked.has(&f) || avoid.contains(&f.key) { continue; }
                 // (it says it's theirs; or it names nobody else, and theirs is the song people mean by that name)
                 let sure = by_them(song, &says) || {
                     if asked.is_none() { asked = Some(well_known_song(song).await); }
@@ -973,16 +983,21 @@ async fn remix_tracks(pool: &[Track], genres: &[String], liked: &Liked, avoid: &
             }
             // (the genres you like first, then the most played)
             hits.sort_by(|x, y| genre_fits(&y.genre, genres).cmp(&genre_fits(&x.genre, genres)).then(y.plays.cmp(&x.plays)));
-            let mut seen = std::collections::HashSet::new();
-            hits.retain(|h| seen.insert(plain(&h.title)));
-            // (one cover of a song at most: remixes come first here)
-            let mut covers = 0;
-            hits.retain(|h| { let t = folded(&h.title); if t.contains(" cover") && !MADE.iter().any(|w| t.contains(w)) { covers += 1; covers < 2 } else { true } });
-            hits.truncate(2);
+            // (one for each song; a cover only when nobody has remixed it)
+            hits.sort_by_key(|h| { let t = folded(&h.title); t.contains(" cover") && !MADE.iter().any(|w| t.contains(w)) });
+            hits.truncate(1);
             hits
         })).await;
         found.extend(got);
-        if found.iter().map(|l| l.len()).sum::<usize>() >= 40 { break; }
+        if found.iter().map(|l| l.len()).sum::<usize>() >= 30 { break; }
+    }
+    // (only the songs looked at are used up)
+    seeds.truncate(done);
+    if let Ok(mut u) = REMIX_USED.lock() {
+        u.retain(|k| !seeds.iter().any(|t| t.key == *k));
+        u.extend(seeds.iter().map(|t| t.key.clone()));
+        let over = u.len().saturating_sub(pool.len().saturating_sub(12).max(24).min(96));
+        u.drain(..over);
     }
     let mut out = crate::sources::interleave(found);
     let mut seen = std::collections::HashSet::new();
@@ -1558,6 +1573,7 @@ mod remix_tests {
         let other = |title: &str, by: &str, about: &str, artists: bool| someone_elses(&em, &says(title, by, about, artists), &others);
         assert!(!other("Without Me (GRiZ Flip)", "GRiZ", "", false));
         assert!(not_a_listen("Misery Business - Paramore Drum Cover HD", 200_000) && not_a_listen("stay by @rihanna cover #rihanna #stay", 0) && not_a_listen("Hello (Adele Cover)", 45_000));
+        assert!(light_show("Alan Walker - Faded (Launchpad Cover)", "Faded") && light_show("Skrillex - Bangarang // Launchpad Pro Remix", "Bangarang") && !light_show("Faded (Tiësto Remix)", "Faded") && !light_show("Launchpad (VIP Remix)", "Launchpad"));
         assert!(!not_a_listen("HomeTown - Hello (Adele Studio Cover)", 240_000) && !not_a_listen("Home (Piano Cover)", 0));
         assert!(!other("GRiZ - Without Me (Flip)", "GRiZ", "", false));
         assert!(!other("Without Me (GRiZ Flip)", "GRiZ", "", true));

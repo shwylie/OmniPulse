@@ -10156,7 +10156,7 @@ fn paint_settings(a: &App) {
     ui.set_set_rows_streaming(rows("Streaming"));
     // the closed categories (the web app's setting too: by their titles)
     let closed = |t: &str| a.web.prefs["setClosed"][t].as_bool() == Some(true);
-    ui.set_overlay_on(overlay::opt(a.web.prefs["pluginSettings"][BOT].as_object().unwrap_or(&serde_json::Map::new())).on);
+    { let o = overlay::opt(a.web.prefs["pluginSettings"][BOT].as_object().unwrap_or(&serde_json::Map::new())); ui.set_overlay_on(o.on); ui.set_app_seen(o.app_seen); }
     ui.set_closed_look(closed("App & Look"));
     ui.set_closed_integrations(closed("Integrations"));
     ui.set_closed_library(closed("Library"));
@@ -11529,7 +11529,7 @@ fn bot_act(shared: &Shared, act: &str) {
         let (what, arg) = rest.split_once(':').unwrap_or((rest, ""));
         match what {
             "pick" => overlay::pick(shared, arg),
-            "tidy" => { bot_set(shared, "ovSpots", ""); say("Click Save to put them back."); }
+            "tidy" => { bot_set(shared, "ovSpots", ""); bot_set(shared, "ovSizes", ""); say("Click Save to put them back."); }
             "clear" => bot_set(shared, arg, "none"),
             "add" => {
                 let v = overlay::ADD.with(|a| std::mem::take(&mut *a.borrow_mut()));
@@ -12021,7 +12021,7 @@ fn settings_close(shared: &Shared) {
 struct SetFound { path: String, label: String, note: String, cat: String, panel: String, key: String, toggle: bool }
 
 /// The settings drawn by hand (not from SET_ROWS): their category, name and description
-const SET_HAND: [(&str, &str, &str); 28] = [
+const SET_HAND: [(&str, &str, &str); 29] = [
     ("About", "Updates", "Checks for a newer version a little after it starts, and installs it."),
     ("About", "Bugs and Ideas", "Report a bug or suggest a feature, to the developer."),
     ("About", "Send Crash Logs", "Off until you turn it on. After a crash or a freeze, sends the developer what went wrong."),
@@ -12040,6 +12040,7 @@ const SET_HAND: [(&str, &str, &str); 28] = [
     ("App & Look", "Display Name", "Shown in the title bar and taskbar."),
     ("App & Look", "Minimize to Tray", "Minimizing hides the window in the tray, and the music keeps playing. Use the tray's menu to open it again or quit."),
     ("App & Look", "Taskbar Widget", "What's playing, always on show in the taskbar by the clock, with its controls."),
+    ("App & Look", "Show OmniPulse to Viewers", "Whether OmniPulse's window shows in recordings and streams, from OBS, Meld Studio and the like."),
     ("App & Look", "Hardware Acceleration", "Draws the app with your graphics card. Takes effect the next time OmniPulse starts."),
     ("App & Look", "Animations", "Fades and motion."),
     ("App & Look", "Rounded Corners", "Rounds the corners of the sidebar, the page and the queue. Turn it off for square corners."),
@@ -15073,9 +15074,12 @@ fn accounts_paint(shared: &Shared) {
         let signed = account_signed(key);
         let busy = ACCOUNT_BUSY.with(|b| b.borrow().contains(key));
         let who = if private { None } else { ACCOUNT_NAMES.with(|n| n.borrow().get(key).cloned()).filter(|s| !s.is_empty()) };
+        // (Spotify signed in only through your own app, which can't play songs, while its plugin can: it says so,
+        // with a button that turns playback on)
+        let sp_off = key == "spotify" && signed && omnipulse_core::spotify_engine::available() && !omnipulse_core::spotify_engine::spe_signed_in();
         // (its tile's line: who, short; all of it, in its tip)
         let short = if busy { "Signing in...".to_string() } else if !signed { "Not signed in".to_string() } else {
-            let plan = if key == "spotify" && omnipulse_core::spotify_engine::spe_signed_in() { match omnipulse_core::spotify_engine::spe_premium() { Some(false) => " · Free", _ => " · Premium" } } else { "" };
+            let plan = if key == "spotify" && omnipulse_core::spotify_engine::spe_signed_in() { match omnipulse_core::spotify_engine::spe_premium() { Some(false) => " · Free", _ if omnipulse_core::spotify_engine::spe_refused() => " · Playback Refused", _ => " · Premium" } } else if sp_off { " · Playback Off" } else { "" };
             format!("{}{plan}", who.clone().unwrap_or_else(|| "Signed in".into()))
         };
         let status = if busy {
@@ -15083,8 +15087,10 @@ fn accounts_paint(shared: &Shared) {
         } else if signed {
             match (key, who) {
                 ("spotify", Some(w)) if omnipulse_core::spotify_engine::spe_signed_in() && omnipulse_core::spotify_engine::spe_premium() == Some(false) => format!("Signed in as {w} · Free: your likes and playlists are here; Spotify songs play from YouTube Music."),
+                ("spotify", _) if omnipulse_core::spotify_engine::spe_signed_in() && omnipulse_core::spotify_engine::spe_refused() => "Spotify won't unlock its songs outside its own apps for your account, so they play from your other sources. Your likes and playlists still work.".to_string(),
                 ("spotify", Some(w)) if omnipulse_core::spotify_engine::spe_signed_in() => format!("Signed in as {w} · Premium: Spotify plays in full here."),
-                ("spotify", Some(w)) => format!("Signed in as {w} · Free: Spotify tracks play from YouTube Music."),
+                ("spotify", _) if sp_off => "Your likes and playlists are here, through your own app keys. Spotify songs play from your other sources until you turn playback on: click the play button. It needs Premium.".to_string(),
+                ("spotify", Some(w)) => format!("Signed in as {w}: your likes and playlists are here. Spotify songs play from your other sources."),
                 (_, Some(w)) => format!("Signed in as {w}."),
                 ("spotify", None) if private && omnipulse_core::spotify_engine::spe_premium() == Some(false) => "Signed in (your name's hidden in Streamer Mode) · Free: Spotify songs play from YouTube Music.".to_string(),
                 ("spotify", None) if private => "Signed in (your name is hidden in Streamer Mode) · Premium, so Spotify plays in full here.".to_string(),
@@ -15108,7 +15114,7 @@ fn accounts_paint(shared: &Shared) {
         let on = SET_ROWS.iter().find(|r| r.3 == sw).map(|r| set_row_on(&prefs, sw, r.4)).unwrap_or(true);
         // (each platform's plans, as the web app's Manage subscription links)
         let manage = match key { "soundcloud" => "https://soundcloud.com/you/subscriptions", "spotify" => "https://www.spotify.com/account/subscription/manage/", "youtube" => "https://www.youtube.com/paid_memberships", _ => "https://www.last.fm/settings/subscription" };
-        Account { short: short.into(), name: name.into(), status: status.into(), signed, busy, keys: keys.into(), switch: sw.into(), on, manage: if signed { manage.into() } else { "".into() }, settings: if key == "youtube" { "youtube".into() } else { "".into() } }
+        Account { short: short.into(), name: name.into(), status: status.into(), signed, busy, keys: keys.into(), switch: sw.into(), on, manage: if signed { manage.into() } else { "".into() }, settings: if key == "youtube" { "youtube".into() } else { "".into() }, playback: sp_off && !busy }
     }).collect();
     ui.set_accounts(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
@@ -15142,12 +15148,15 @@ fn accounts_refresh(shared: &Shared) {
 }
 
 /// An account's button: signs in (in your browser) or out
-fn account_act(shared: &Shared, i: usize) {
+fn account_act(shared: &Shared, i: usize) { account_do(shared, i, false) }
+
+/// `playback`: Spotify's own sign-in added beside your app's (the one that plays songs), nobody signed out
+fn account_do(shared: &Shared, i: usize, playback: bool) {
     let Some(&(key, name)) = ACCOUNTS.get(i) else { return };
     if ACCOUNT_BUSY.with(|b| b.borrow().contains(key)) {
         return;
     }
-    let out = account_signed(key);
+    let out = account_signed(key) && !playback;
     // signing in where your own keys are needed first: the key setup (then the sign-in)
     let plat = match key { "youtube" => Some("youtube"), "lastfm" => Some("lastfm"), _ => None };
     if let Some(plat) = plat.filter(|p| !out && !keysetup::has_keys(p)) {
@@ -15159,6 +15168,7 @@ fn account_act(shared: &Shared, i: usize) {
     accounts_paint(shared);
     rt.spawn(async move {
         let done: Result<(), String> = match (key, out) {
+            ("spotify", false) if playback => omnipulse_core::spotify_engine::spe_login().await.map_err(|e| if e.to_lowercase().contains("premium account required") { "Spotify says this account doesn't have Premium, which playing songs here needs. If it does, check that your browser is signed in to the right Spotify account, then click the play button again.".into() } else { e }),
             ("soundcloud", false) => omnipulse_core::soundcloud::login().await,
             ("soundcloud", true) => omnipulse_core::soundcloud::logout(),
             // Premium: Spotify's own sign-in; a free account (which it turns down): your developer app's
@@ -15171,6 +15181,7 @@ fn account_act(shared: &Shared, i: usize) {
                 other => other,
             },
             ("spotify", true) => {
+                SP_FREE_SEEN.store(false, std::sync::atomic::Ordering::Relaxed);
                 let _ = omnipulse_core::spotify_engine::spe_logout().await;
                 omnipulse_core::spotify::spotify_logout()
             }
@@ -15190,6 +15201,7 @@ fn account_act(shared: &Shared, i: usize) {
             }
             ui.set_status(match &done {
                 Ok(()) if out => format!("Signed out of {name}."),
+                Ok(()) if playback => "Spotify songs now play from Spotify.".to_string(),
                 Ok(()) => format!("Signed in to {name}."),
                 Err(e) => format!("{name}: {e}"),
             }.into());
@@ -17334,7 +17346,7 @@ fn listen_host_pos() -> u64 {
 /// Whether Spotify songs play through Spotify here: signed in for playback with Premium (a free account,
 /// signed in for its library, plays them from YouTube Music)
 fn sp_plays_here() -> bool {
-    omnipulse_core::spotify_engine::spe_signed_in() && omnipulse_core::spotify_engine::spe_premium() != Some(false)
+    omnipulse_core::spotify_engine::spe_signed_in() && omnipulse_core::spotify_engine::spe_premium() != Some(false) && !omnipulse_core::spotify_engine::spe_refused()
 }
 
 /// Whether a song can't play in full from its own source here, so it plays from elsewhere anyway: a Go+
@@ -19360,6 +19372,12 @@ fn plugin_app(shared: &Shared, plugin: &str, ask: serde_json::Value, answer: Box
             match ask["op"].as_str().unwrap_or("") { "dockChat" => { if omnipulse_core::docks::chat_push(v.clone()).is_some() { hl_cue(shared); } } "dockGone" => omnipulse_core::docks::chat_gone(&s("platform"), &s("id"), &s("login")), _ => omnipulse_core::docks::activity_push(v.clone()) }
             send(serde_json::json!({ "ok": true }));
         }
+        // (chat from before OmniPulse opened: asked with nothing, whether it's wanted; given a list, it's put in the Chat Dock)
+        "dockPast" => {
+            if plugin != "chatbot" { return send(serde_json::json!({ "error": "only OmniPulse's chatbot can" })); }
+            let n = args.first().and_then(|v| v.as_array()).map_or(0, |l| omnipulse_core::docks::chat_past(l));
+            send(serde_json::json!({ "ok": true, "want": omnipulse_core::docks::past_wanted(), "new": n }));
+        }
         // (the chatbot's TikTok: your LIVE's chat listened to by your name, what's heard handed back to it an event at
         // a time; an empty name stops it)
         "tiktok" => {
@@ -19606,7 +19624,9 @@ fn min_to_tray(prefs: &serde_json::Value) -> bool {
 /// with Minimize to Tray on
 fn minimize(shared: &Shared) {
     let Some(ui) = shared.borrow().ui.upgrade() else { return };
-    if min_to_tray(&shared.borrow().web.prefs) {
+    // (run as administrator: it stays on the taskbar. Hidden, its pinned icon would start OmniPulse again to bring
+    // it back, and Windows asks your permission each time that happens)
+    if min_to_tray(&shared.borrow().web.prefs) && !desktop::as_admin() {
         save_session_now(&shared.borrow());
         let _ = ui.window().hide();
     } else {
@@ -20486,6 +20506,7 @@ fn main() -> Result<(), slint::PlatformError> {
     accounts_refresh(&shared);
     let s = shared.clone();
     ui.on_account_act(move |i| account_act(&s, i as usize));
+    { let s = shared.clone(); ui.on_account_playback(move |i| account_do(&s, i as usize, true)); }
     folders_paint(&shared);
     let s = shared.clone();
     ui.on_folder_add(move || {
@@ -20766,12 +20787,15 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let s = shared.clone();
+    ui.set_as_admin(desktop::as_admin());
     ui.on_close_to_tray_changed(move |on| set_look_pref(&s, "minToTray", serde_json::json!(on)));
     let s = shared.clone();
     ui.on_app_pref(move |key, on| {
         // (Start With Windows: Windows' own list, not a setting; never changed by a self-test)
         // (Single Monitor: kept with the overlay's own settings; its page)
         if key == "singleMonitor" { bot_keep(&s, "ovOn", serde_json::json!(on)); hotkeys_update(&s); return; }
+        // (kept beside the overlay's own, which its page shows with it)
+        if key == "appSeen" { bot_keep(&s, "ovAppSeen", serde_json::json!(on)); if let Some(ui) = s.borrow().ui.upgrade() { ui.set_status(if on { "Your viewers can see OmniPulse when you capture it." } else { "OmniPulse is hidden from recordings and streams." }.into()); } return; }
         if key == "singleMonitorPage" { return overlay::page_open(&s); }
         if key == "startWithWindows" {
             let r = if std::env::var_os("OMNIPULSE_SELFTEST").is_some() { println!("selftest: start with windows {on} (not changed)"); Ok(()) } else { desktop::autostart::set(on) };
@@ -23310,6 +23334,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     match &w[7..] { "wide" => overlay::open_as(&s, overlay::View::Wide, true), "cards" => overlay::open_as(&s, overlay::View::Cards, true), "closed" => overlay::close(&s, false), _ => overlay::open(&s, false) }
                 }
                 w if w.starts_with("qcard:") => qcard_act(&s, &w[6..]),
+                // (chat from before it opened, and a message since)
+                "pastdemo" => {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                    omnipulse_core::docks::chat_push(serde_json::json!({ "platform": "twitch", "id": "new1", "user": "Sir Naps-a-Lot", "login": "napsalot", "userId": "4", "color": "#ff6b81", "text": "first time catching you live, hi!" }));
+                    let old: Vec<serde_json::Value> = [("twitch", "BiscuitBandit", "#1e90ff", "is there a stream today?", 90_000_000u64), ("kick", "toast_goblin", "#53fc18", "on my way home, save me a seat", 1_500_000), ("twitch", "MildPanic", "#8a2be2", "what did I miss", 1_200_000), ("twitch", "MildPanic", "#8a2be2", "oh wait you're not live yet", 1_190_000)].iter().enumerate()
+                        .map(|(i, (p, u, c, t, ago))| serde_json::json!({ "platform": p, "id": format!("old{i}"), "user": u, "login": u.to_lowercase(), "userId": "9", "color": c, "text": t, "badges": [], "ts": now - ago })).collect();
+                    println!("selftest: {} from before", omnipulse_core::docks::chat_past(&old));
+                }
+                // (said by one of its cards: "ovpart:window:winpick:1")
+                w if w.starts_with("ovpart:") => { let (p, x) = w[7..].split_once(':').unwrap_or((&w[7..], "")); overlay::act(&s, p, x) }
                 w if w.starts_with("ovact:") => overlay::act(&s, "all", &w[6..]),
                 w if w.starts_with("ovshot:") => overlay::shot(&s, &format!("{dir}/overlay-{}.png", &w[7..])),
                 "flowsdemo" => {
@@ -23367,6 +23401,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 "listsopen" => ui.set_flow_lists_open(true),
                 w if w.starts_with("wiz:") => wiz_act(&s, &w[4..]),
+                w if w.starts_with("keys:") => { KS_SIGNED_IN.with(|k| k.set(true)); ks_open(&s, &w[5..], 1); }
                 w if w.starts_with("openpanel:") => { ui.invoke_nav("settings".into()); panel_open(&s, &w[10..]); }
                 // (a page's button pressed, as if clicked: "ppress:alEdit:follow")
                 w if w.starts_with("ppress:") => { panel_press(&s, &w[7..]); pf_paint(&s); }
@@ -23591,6 +23626,7 @@ fn main() -> Result<(), slint::PlatformError> {
     slint::run_event_loop_until_quit()?;
     // (closed as it should be: next time won't ask about a crash)
     crash_marker(false);
+    overlay::quit(&shared);
     let _ = ui.hide();
     // (the session, if a write was still waiting)
     queue::flush_session();

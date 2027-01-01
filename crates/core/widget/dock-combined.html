@@ -250,7 +250,7 @@
       if (!PV && opt.counts !== false) {
         if (placed("chat")) {
           const c = C.chat, j = await (await fetch("/dock/chat.json?after=" + (c.last < 0 ? 999999999 : c.last) + "&hl=" + c.hln, { cache: "no-store" })).json();
-          if (c.last >= 0 && !inSight("chat")) c.n += (j.items || []).filter((m) => !m.self && !m.gone).length;
+          if (c.last >= 0 && !inSight("chat")) c.n += (j.items || []).filter((m) => !m.self && !m.gone && !m.past).length;
           c.last = Number(j.last || 0); c.hln = Number(j.hln || 0);
           if (Array.isArray(j.hl)) c.hl = j.hl.length;
         }

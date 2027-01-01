@@ -360,7 +360,8 @@ pub async fn spotify_login() -> Result<(), String> {
     rand::thread_rng().fill_bytes(&mut buf);
     let state = URL_SAFE_NO_PAD.encode(buf);
 
-    let scope = "streaming user-read-email user-read-private user-library-read user-library-modify user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-follow-read user-follow-modify";
+    // (only what the Web API needs: "streaming" is for Spotify's own web player, and its apps may not have it)
+    let scope = "user-library-read user-library-modify user-read-playback-state user-modify-playback-state playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-follow-read user-follow-modify";
     let url = format!(
         "https://accounts.spotify.com/authorize?response_type=code&client_id={}&scope={}&redirect_uri={}&code_challenge_method=S256&code_challenge={}&state={}",
         urlencoding::encode(&cfg.spotify_client_id),
@@ -370,7 +371,7 @@ pub async fn spotify_login() -> Result<(), String> {
         state
     );
 
-    let (code, got_state) = wait_for_callback(bind_addr(&cfg.spotify_redirect_uri), url).await?;
+    let (code, got_state) = wait_for_callback(bind_addr(&cfg.spotify_redirect_uri), url).await.map_err(|e| if e.contains("invalid_scope") { "Spotify says your app isn't allowed what OmniPulse asks for. Make a new app in Spotify's dashboard, then put its Client ID here.".to_string() } else { e })?;
     if got_state != state {
         return Err("Spotify sign-in state did not match, please try again".to_string());
     }

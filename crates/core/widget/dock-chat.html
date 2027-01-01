@@ -91,6 +91,8 @@
   .msg.shared { border-left-color: #c9a8ff88; }
   .notice { color: var(--dim); font-style: italic; padding: 3px 10px; }
   .notice.bad { color: var(--warn); }
+  .pastend { display: flex; align-items: center; gap: 10px; padding: 6px 10px; color: var(--dim); font-size: 11px; font-weight: 600; }
+  .pastend::before, .pastend::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 
   /* the moderation buttons: on every message (not yours), clearer on the one under the mouse */
   .mod { display: inline-flex; gap: 2px; float: right; margin: 0 0 2px 8px; opacity: 0.6; }
@@ -708,7 +710,7 @@
   $("oSize").onchange = (e) => setOpt("size", e.target.value);
   $("oStyle").onchange = (e) => setOpt("style", e.target.value);
   $("to").onchange = (e) => setOpt("to", e.target.value);
-  $("clearView").onclick = () => { cleared = last; document.querySelectorAll("#logs .msg, #logs .notice, #logs .fold").forEach((r) => r.remove()); rows.clear(); folds.clear(); };
+  $("clearView").onclick = () => { cleared = last; document.querySelectorAll("#logs .msg, #logs .notice, #logs .fold, #logs .pastend").forEach((r) => r.remove()); rows.clear(); folds.clear(); };
 
   // ---------- a message: its emotes as pictures (Twitch's by place, Kick's by their [emote:id:name]) ----------
   function emoteImg(src, name) { const i = document.createElement("img"); i.src = src; i.alt = name; i.title = name; return i; }
@@ -859,7 +861,7 @@
     return "hsl(" + (h % 360) + " 70% 68%)";
   }
 
-  function stamp(ts) { const d = new Date(ts); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+  function stamp(ts) { const d = new Date(ts); return (Date.now() - ts > 43200000 && d.toDateString() !== new Date().toDateString() ? d.toLocaleDateString(undefined, { weekday: "short" }) + " " : "") + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
 
   function button(label, cls, title, go) {
     const b = document.createElement("button");
@@ -977,9 +979,10 @@
   const READ_ONLY = ["youtube", "tiktok"];
   function groupTake(m, pl, col) {
     if (!opt.group || m.hl || m.first || m.me) return false;
+    const now = m.past ? m.ts : Date.now();
     const r = col.lastElementChild;
     if (!r || !r.classList.contains("msg") || ["gone", "hl", "me", "piled"].some((c) => r.classList.contains(c))) return false;
-    if (r.dataset.who !== whoKey(m, pl) || Date.now() - Number(r.dataset.at) > GROUP_MS) return false;
+    if (r.dataset.who !== whoKey(m, pl) || now < Number(r.dataset.at) || now - Number(r.dataset.at) > GROUP_MS || (m.past && !r.classList.contains("past"))) return false;
     const stay = atBottom(col);
     const line = document.createElement("span"); line.className = "line";
     if (m.id && !m.self && !READ_ONLY.includes(m.platform)) line.append(iconButton("trash", "Delete this message", "", "del", () => askMod(m, "delete")));
@@ -989,13 +992,13 @@
     // (a narrow dock has the buttons under the words: the line goes above them)
     const tail = narrow ? r.querySelector(":scope > .mod") : null;
     if (tail) r.insertBefore(line, tail); else r.append(line);
-    r.dataset.at = String(Date.now());
+    r.dataset.at = String(now);
     rows.set(m.n, line);
     line._m = m;
     show(line);
-    onceNote(m, pl, col, line);
+    if (!m.past) onceNote(m, pl, col, line);
     if (stay) col.scrollTop = col.scrollHeight; else if (col === log) $("more").classList.add("show");
-    if (!m.self) pileUp(m, line);
+    if (!m.self && !m.past) pileUp(m, line);
     return true;
   }
 
@@ -1011,7 +1014,7 @@
     return out.join(" ").replace(/(.)\1{2,}/g, "$1$1").slice(0, 160);
   }
   function foldTake(m, r, col) {
-    if (!opt.fold || m.self || m.hl || m.first) return false;
+    if (!opt.fold || m.self || m.hl || m.first || m.past) return false;
     const k = foldKey(m);
     if (!k) return false;
     const key = (col.id || "g" + [...guestCols.values()].indexOf(col)) + "|" + k, now = Date.now(), who = r.dataset.who;
@@ -1149,12 +1152,12 @@
     heard(m);
     const pl = ["kick", "youtube", "tiktok"].includes(m.platform) ? m.platform : "twitch";
     const col = colOf(m);
-    if (onceTake(m, pl, col)) return;
+    if (!m.past && onceTake(m, pl, col)) return;
     if (groupTake(m, pl, col)) return;
     const r = document.createElement("div");
-    r.className = "msg " + pl + (m.first ? " first" : "") + (m.me ? " me" : "") + (m.gone ? " gone" : "") + (m.shared ? " shared" : "");
+    r.className = "msg " + pl + (m.first ? " first" : "") + (m.me ? " me" : "") + (m.gone ? " gone" : "") + (m.shared ? " shared" : "") + (m.past ? " past" : "");
     r.dataset.platform = pl;
-    r.dataset.who = whoKey(m, pl); r.dataset.at = String(Date.now());
+    r.dataset.who = whoKey(m, pl); r.dataset.at = String(m.past ? m.ts : Date.now());
     const time = document.createElement("span"); time.className = "time"; time.textContent = stamp(m.ts); r.append(time);
     // (from a Shared Chat partner's channel: whose)
     if (m.shared) { const f = document.createElement("span"); f.className = "from"; f.textContent = m.sharedFrom ? "@" + m.sharedFrom : "Shared chat"; f.title = "From " + (m.sharedFrom || "the channel you're sharing chat with"); r.append(f); }
@@ -1175,9 +1178,9 @@
     rows.set(m.n, r);
     r._m = m;
     show(r);
-    onceNote(m, pl, col, r);
+    if (!m.past) onceNote(m, pl, col, r);
     if (!foldTake(m, r, col)) place(r, m);
-    if (!m.self) pileUp(m, r);
+    if (!m.self && !m.past) pileUp(m, r);
   }
 
   function addNotice(text, bad) {
@@ -1248,7 +1251,10 @@
     const l = colOf(m);
     const stay = atBottom(l);
     $("empty").hidden = true;
-    l.append(r);
+    // (from before OmniPulse opened, or from while it was cut off: in where it was said, over a line that says so)
+    const later = m && m.past ? [...l.children].find((x) => x.classList.contains("pastend") || ((x.classList.contains("msg") || x.classList.contains("fold") || x.classList.contains("notice")) && Number(x.dataset.at || Infinity) > m.ts)) : null;
+    if (later) l.insertBefore(r, later); else l.append(r);
+    if (m && m.past && !l.querySelector(":scope > .pastend")) { const e = document.createElement("div"); e.className = "pastend"; e.textContent = "Earlier messages"; e.title = "These were sent before OmniPulse opened. Turn this off in the Chat Dock's settings in OmniPulse: Earlier Messages."; r.after(e); }
     while (l.children.length > 400) { const x = l.children[l === log ? 1 : 0]; if (!x) break; for (const [n, v] of rows) if (v === x || x.contains(v)) rows.delete(n); x.remove(); }
     if (stay) l.scrollTop = l.scrollHeight; else if (l === log) $("more").classList.add("show");
   }

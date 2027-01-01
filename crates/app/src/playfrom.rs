@@ -3,7 +3,7 @@
 // song in better quality, over a stream of it. The song stays as it is in your Library and the queue (its
 // title, art and likes); only what's heard comes from elsewhere. Found once per song while the app runs.
 //
-// The order (prefs.playFrom: ids) lists the app's own sources, "local", "soundcloud" and "youtube", and
+// The order (prefs.playFrom: ids) lists the app's own sources, "local", "soundcloud", "spotify" and "youtube", and
 // each plugin that plays ("plug:<id>"). Sources missing from it come after, built-ins first. One switched
 // off (prefs.playFromOff) keeps its place but is never played from: its own songs come from any source
 // that's on, in the order. By default nothing changes: a song plays from where it is.
@@ -14,7 +14,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-pub const BUILT_IN: [(&str, &str); 4] = [("local", "Your Files"), ("soundcloud", "SoundCloud"), ("youtube", "YouTube Music"), ("audius", "Audius")];
+pub const BUILT_IN: [(&str, &str); 5] = [("local", "Your Files"), ("soundcloud", "SoundCloud"), ("spotify", "Spotify"), ("youtube", "YouTube Music"), ("audius", "Audius")];
 /// a match good enough to play instead (versions::score: words, the artist, the length, version tags)
 const GOOD: f32 = 0.5;
 
@@ -23,7 +23,7 @@ static AS: Mutex<Option<HashMap<String, Option<Track>>>> = Mutex::new(None);
 
 /// Every source that can play, in your order: (id, name)
 pub fn sources(prefs: &Value) -> Vec<(String, String)> {
-    let mut all: Vec<(String, String)> = BUILT_IN.iter().filter(|(id, _)| *id != "youtube" || omnipulse_core::youtube::available()).map(|(id, n)| (id.to_string(), n.to_string())).collect();
+    let mut all: Vec<(String, String)> = BUILT_IN.iter().filter(|(id, _)| match *id { "youtube" => omnipulse_core::youtube::available(), "spotify" => omnipulse_core::spotify_engine::available(), _ => true }).map(|(id, n)| (id.to_string(), n.to_string())).collect();
     for p in crate::plugrun::players() {
         all.push((format!("plug:{}", p.id), p.name.clone()));
     }
@@ -72,12 +72,13 @@ pub fn moved_up(prefs: &Value, id: &str) -> Vec<String> {
 }
 
 /// Where a song plays from of itself: its own source, or YouTube Music for one that plays as its
-/// YouTube Music version (Spotify's, the catalogues')
+/// YouTube Music version (the catalogues', and Spotify's where Spotify can't play here)
 pub fn source_of(t: &Track) -> String {
     match &t.src {
         Src::Local(_) => "local".into(),
         Src::SoundCloud(_) if !t.go_plus => "soundcloud".into(),
         Src::Plugin(id, _) => format!("plug:{id}"),
+        Src::Spotify(_) if crate::sp_plays_here() => "spotify".into(),
         _ => "youtube".into(),
     }
 }
@@ -200,6 +201,8 @@ async fn search(id: &str, t: &Track, q: &str, locals: &[Track]) -> Vec<Track> {
         "local" => locals.to_vec(),
         "soundcloud" if omnipulse_core::soundcloud::signed_in() => crate::sources::sc_search(q, 8).await,
         "soundcloud" => Vec::new(),
+        "spotify" if crate::sp_plays_here() => crate::sources::sp_search(q).await,
+        "spotify" => Vec::new(),
         "youtube" => match versions::find(t).await { Some(v) if v.exact => vec![Track::youtube(&v.yt)], _ => Vec::new() },
         // (Audius: free, no account; artists' own uploads, remixes above all)
         "audius" => omnipulse_core::audius::search(q).await.map(|l| l.iter().map(Track::audius).collect()).unwrap_or_default(),

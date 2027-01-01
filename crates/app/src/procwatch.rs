@@ -134,6 +134,35 @@ pub fn title_of(program: &str) -> String {
 #[cfg(not(windows))]
 pub fn title_of(_: &str) -> String { String::new() }
 
+/// The windows open now that you could look at (the one in front last first): which it is, its program and its title
+#[cfg(windows)]
+pub fn windows() -> Vec<(isize, String, String)> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW};
+    extern "system" fn each(h: HWND, at: LPARAM) -> BOOL {
+        unsafe {
+            let at = &mut *(at.0 as *mut Vec<(isize, u32, String)>);
+            // (not the ones Windows keeps out of sight, a program's own pop-ups, or OmniPulse's)
+            if !IsWindowVisible(h).as_bool() || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid()) || GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW.0 as isize != 0 { return true.into(); }
+            let mut hid = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut hid as *mut u32 as _, 4);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            let t = title(h);
+            if hid == 0 && pid != std::process::id() && !t.is_empty() && t != "Program Manager" { at.push((h.0 as isize, pid, t)); }
+        }
+        true.into()
+    }
+    let mut at: Vec<(isize, u32, String)> = Vec::new();
+    unsafe { let _ = EnumWindows(Some(each), LPARAM(&mut at as *mut _ as isize)); }
+    let all = running();
+    at.into_iter().take(40).map(|(h, pid, t)| (h, all.iter().find(|x| x.0 == pid).map(|x| plain(&x.1)).unwrap_or_default(), t)).collect()
+}
+#[cfg(not(windows))]
+pub fn windows() -> Vec<(isize, String, String)> { Vec::new() }
+
 static LISTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// The programs open now, by name (A to Z, once each), for picking one: Windows' own left out (what's in

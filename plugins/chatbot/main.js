@@ -3471,6 +3471,7 @@ async function kickGuestConnect(slug) {
   const s = OmniPulse.socket(url);
   const me = { s, refresh: null };
   kickGuestConns.set(slug, me);
+  kickPast(channelId, slug, slug);
   s.onopen = () => {
     s.send(JSON.stringify({ connect: { token, name: "js" }, id: 1 }));
     s.send(JSON.stringify({ subscribe: { channel: "chatrooms." + room + ".v2" }, id: 2 }));
@@ -3521,6 +3522,7 @@ async function kickConnect() {
   const token = (await kickPost("auth/connection", { client_id: client })).token;
   const s = OmniPulse.socket(url);
   kick = s;
+  kickPast(kickChannelId, slug);
   s.onopen = () => {
     s.send(JSON.stringify({ connect: { token, name: "js" }, id: 1 }));
     s.send(JSON.stringify({ subscribe: { channel: "chatrooms." + kickRoom + ".v2" }, id: 2 }));
@@ -3618,6 +3620,20 @@ async function kickHook() {
 }
 // (who's spoken this stream: their first words; begun again as you go live)
 const spoken = new Set();
+// (a Kick message as the Chat Dock has it)
+function kickLine(d, guest) {
+  const sender = d.sender || {}, content = String(d.content || ""), gch = guest ? String(guest).toLowerCase() : "";
+  const slug = String(sender.slug || sender.username || "").toLowerCase();
+  const own = [S().kickLogin, S().kickBotLogin].some((x) => x && String(x).toLowerCase() === String(sender.username || "").toLowerCase());
+  const kinds = ((sender.identity && sender.identity.badges) || []).map((b) => String(b.type || "").toLowerCase());
+  // (a subscriber's badge as the channel's own picture, for how long they've subscribed)
+  const sub = ((sender.identity && sender.identity.badges) || []).find((b) => String(b.type || "").toLowerCase() === "subscriber");
+  const subImg = sub ? (guest ? kickGuestBadges[String(guest).toLowerCase()] || [] : kickSubBadges).filter((b) => b.months <= Math.max(1, num(sub.count))).sort((a, b) => b.months - a.months)[0] : null;
+  const badgeImgs = subImg ? [{ url: subImg.url, title: "Subscriber (" + Math.max(1, num(sub.count)) + " months)" }] : [];
+  // (each badge as Kick names it, new ones too (Pioneer...): Kick sends no pictures for them)
+  const badgeList = ((sender.identity && sender.identity.badges) || []).map((b) => ({ type: String(b.type || "").toLowerCase(), text: String(b.text || b.type || ""), count: num(b.count) }));
+  return { platform: "kick", id: String(d.id || ""), user: sender.username || slug, login: slug, userId: String(sender.id || ""), color: (sender.identity && sender.identity.color) || "", badges: kinds, badgeImgs, badgeList, text: content, self: own, channel: gch || String(S().kickChannel || "").toLowerCase(), shared: !!guest, sharedFrom: gch, replyTo: kickReplyTo(d) };
+}
 // What Kick sends: its chat as ours (a Twitch line's shape, its platform Kick), its events as ours
 // (Kick sends going live and offline on both its chat channel and the channel itself: said once per change)
 let kickLiveSaid = "";
@@ -3632,16 +3648,7 @@ function onKick(event, d, guest) {
     const sender = d.sender || {};
     const content = String(d.content || "");
     {
-      const slug = String(sender.slug || sender.username || "").toLowerCase();
-      const own = [S().kickLogin, S().kickBotLogin].some((x) => x && String(x).toLowerCase() === String(sender.username || "").toLowerCase());
-      const kinds = ((sender.identity && sender.identity.badges) || []).map((b) => String(b.type || "").toLowerCase());
-      // (a subscriber's badge as the channel's own picture, for how long they've subscribed)
-      const sub = ((sender.identity && sender.identity.badges) || []).find((b) => String(b.type || "").toLowerCase() === "subscriber");
-      const subImg = sub ? (guest ? kickGuestBadges[String(guest).toLowerCase()] || [] : kickSubBadges).filter((b) => b.months <= Math.max(1, num(sub.count))).sort((a, b) => b.months - a.months)[0] : null;
-      const badgeImgs = subImg ? [{ url: subImg.url, title: "Subscriber (" + Math.max(1, num(sub.count)) + " months)" }] : [];
-      // (each badge as Kick names it, new ones too (Pioneer...): Kick sends no pictures for them)
-      const badgeList = ((sender.identity && sender.identity.badges) || []).map((b) => ({ type: String(b.type || "").toLowerCase(), text: String(b.text || b.type || ""), count: num(b.count) }));
-      OmniPulse.app.dockChat({ platform: "kick", id: String(d.id || ""), user: sender.username || slug, login: slug, userId: String(sender.id || ""), color: (sender.identity && sender.identity.color) || "", badges: kinds, badgeImgs, badgeList, text: content, self: own, channel: gch || String(S().kickChannel || "").toLowerCase(), shared: !!guest, sharedFrom: gch, replyTo: kickReplyTo(d) }).catch(() => {});
+      OmniPulse.app.dockChat(kickLine(d, guest)).catch(() => {});
     }
     // (the bot account's messages never start anything; our own message coming back: not chat)
     if (S().kickBotLogin && String(sender.username || "").toLowerCase() === String(S().kickBotLogin).toLowerCase()) return;
@@ -3896,13 +3903,15 @@ async function start() {
   const token = await fresh("channel");
   if (!token) { OmniPulse.app.say("Your Twitch sign-in has run out: sign in again in its settings."); await twitchGuestsConnect(); return; }
   apiToken = token;
-  twitchBadgesRead();
+  const badges = twitchBadgesRead();
   emotesRead();
   // (your name as Twitch shows it, capitals and all: the sign-in keeps only the lower-case login)
   if (S().userId) helix("GET", "users?id=" + encodeURIComponent(S().userId)).then((r) => { myName = ((r.data || [])[0] || {}).display_name || ""; nameKeep("loginName", myName); }).catch(() => {});
   // (and the bot's, the same way)
   if (S().botLogin) helix("GET", "users?login=" + encodeURIComponent(S().botLogin)).then((r) => nameKeep("botName", ((r.data || [])[0] || {}).display_name || "")).catch(() => {});
   chat = connectChat(token, S().login, onChat);
+  // (once its badges are known, a few seconds at most)
+  Promise.race([badges, new Promise((d) => setTimeout(d, 5000))]).then(() => twitchPast(S().login));
   if (S().botToken && S().botLogin) {
     const bot = await fresh("bot");
     if (bot) botChat = connectChat(bot, S().botLogin, () => {});
@@ -3917,6 +3926,7 @@ async function twitchGuestsConnect() {
   for (const g of twitchGuests()) {
     const glogin = String(g.login).toLowerCase();
     if (guestConns.has(glogin)) continue;
+    twitchPast(glogin);
     if (!g.token) {
       guestConns.set(glogin, { chat: connectChat("", "justinfan" + (10000 + Math.floor(Math.random() * 80000)), (m) => onChat(Object.assign(m, { channel: glogin })), glogin), events: null });
       continue;
@@ -5618,12 +5628,14 @@ function guestPic(login) {
   }
   return sharedPics[k];
 }
-function dockTwitch(m) {
+function dockTwitch(m) { OmniPulse.app.dockChat(twitchLine(m)).catch(() => {}); }
+// (a Twitch message as the Chat Dock has it)
+function twitchLine(m) {
   const login = String(m.nick || "").toLowerCase();
   let text = String(m.text || "");
   const me = /^\u0001ACTION (.*)\u0001?$/.exec(text);
   if (me) text = me[1].replace(/\u0001$/, "");
-  OmniPulse.app.dockChat({
+  return {
     platform: "twitch", id: m.tags.id || "", user: m.tags["display-name"] || login, login, userId: m.tags["user-id"] || "", color: m.tags.color || "",
     // (a reply: the message it answers, so a moderator's "!flag" reply highlights that one in the Chat Dock)
     replyTo: m.tags["reply-parent-msg-id"] || "",
@@ -5636,7 +5648,37 @@ function dockTwitch(m) {
     sharedPic: isGuestChannel(m.channel) ? guestPic(guestByChannel(m.channel).login) : (sharedFrom(m) || {}).pic || "",
     channel: String(m.channel || S().login || "").replace(/^#/, "").toLowerCase(),
     self: [S().login, S().botLogin, isGuestChannel(m.channel) ? guestByChannel(m.channel).login : ""].some((x) => x && String(x).toLowerCase() === login),
-  }).catch(() => {});
+  };
+}
+
+// ---------- chat from before OmniPulse opened (or from while it was cut off), for the Chat Dock ----------
+// Kick gives its own channel page's. Twitch has no way to ask, so it's recent-messages.robotty.de's, which other
+// chat apps use: told the channel's name and nothing else. Only read: it starts no command, alert or action
+const pastAt = {};
+async function chatPast(platform, key, url, lines) {
+  const k = platform + "|" + key;
+  // (a connection that keeps dropping: asked for at most once a minute)
+  if (!key || Date.now() - (pastAt[k] || 0) < 60000) return;
+  try {
+    const on = await OmniPulse.app.dockPast();
+    if (!on || !on.want) return;
+    pastAt[k] = Date.now();
+    const r = await OmniPulse.fetch(url, { headers: { Accept: "application/json", "User-Agent": "OmniPulse" } });
+    if (!r.ok) throw new Error("the answer was " + r.status);
+    const list = lines(await r.json()).filter((m) => m && m.id && m.ts && (m.text || m.gifs)).slice(-80);
+    if (list.length) await OmniPulse.app.dockPast(list);
+  } catch (e) { OmniPulse.log("chat from before (" + platform + "): " + e.message); }
+}
+function twitchPast(channel) {
+  const login = String(channel || "").replace(/^#/, "").toLowerCase();
+  if (!/^[a-z0-9_]+$/.test(login)) return Promise.resolve();
+  return chatPast("twitch", login, "https://recent-messages.robotty.de/api/v2/recent-messages/" + login + "?limit=80&hide_moderation_messages=true&hide_moderated_messages=true", (j) =>
+    (j.messages || []).map((l) => parse(String(l))).filter((m) => m.command === "PRIVMSG").map((m) => Object.assign(twitchLine(Object.assign(m, { channel: login })), { ts: num(m.tags["tmi-sent-ts"] || m.tags["rm-received-ts"]), first: false })));
+}
+// (the channel by its number, as its page asks; `guest`: a Co-Stream guest's, by its name)
+function kickPast(id, slug, guest) {
+  return chatPast("kick", slug, "https://kick.com/api/v2/channels/" + encodeURIComponent(id) + "/messages", (j) =>
+    ((j.data && j.data.messages) || []).filter((d) => d && d.sender && ["message", "reply"].includes(String(d.type || "message"))).map((d) => Object.assign(kickLine(d, guest), { ts: Date.parse(d.created_at) || 0 })));
 }
 
 // A dock's button: a message taken down, a viewer timed out, banned or let back, something said, an event's actions run again

@@ -51,7 +51,28 @@ pub fn spe_premium() -> Option<bool> {
     STATE.lock().ok().and_then(|s| s.1)
 }
 
+/// How many songs in a row Spotify wouldn't unlock for this account (it turns some Premium accounts down)
+static REFUSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether Spotify has turned this account's songs down (two in a row, and none since): they play from elsewhere
+pub fn spe_refused() -> bool {
+    REFUSED.load(std::sync::atomic::Ordering::Relaxed) >= 2
+}
+
+/// A song's address, or why there isn't one, in words (and whether Spotify turned it down, noted)
+fn heard(r: Result<Value, String>) -> Result<Value, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    match r {
+        Ok(v) => { REFUSED.store(0, Relaxed); Ok(v) }
+        Err(e) => match e.strip_prefix("SPOTIFY_REFUSED: ") {
+            Some(w) => { REFUSED.fetch_add(1, Relaxed); Err(w.to_string()) }
+            None => Err(e),
+        },
+    }
+}
+
 pub async fn spe_login() -> Result<(), String> {
+    REFUSED.store(0, std::sync::atomic::Ordering::Relaxed);
     let r = ask("sp_login", json!([])).await.map(|_| ());
     refresh().await;
     r
@@ -74,7 +95,7 @@ pub async fn spe_account() -> Result<Value, String> {
 
 /// A song's audio, as an address on this PC (Premium only)
 pub async fn spe_stream_url(uri: &str) -> Result<String, String> {
-    let v = ask("sp_stream", json!([uri])).await?;
+    let v = heard(ask("sp_stream", json!([uri])).await)?;
     v.as_str().map(String::from).ok_or_else(|| "Spotify's plugin gave no address".into())
 }
 
@@ -127,6 +148,19 @@ pub fn adopt_sign_in(plugin_data: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_songs_turned_down_in_a_row_and_it_plays_from_elsewhere() {
+        let no = || Err("SPOTIFY_REFUSED: Spotify won't".to_string());
+        assert_eq!(super::heard(no()).unwrap_err(), "Spotify won't");
+        assert!(!super::spe_refused());
+        let _ = super::heard(Err("no connection".into()));
+        assert!(!super::spe_refused());
+        let _ = super::heard(no());
+        assert!(super::spe_refused());
+        assert!(super::heard(Ok(serde_json::json!("http://x"))).is_ok());
+        assert!(!super::spe_refused());
+    }
+
     #[test]
     fn the_old_sign_in_moves_to_the_plugin_once() {
         let _turn = crate::TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());

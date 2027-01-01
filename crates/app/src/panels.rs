@@ -1006,7 +1006,7 @@ fn playfrom_fields(prefs: &Value) -> Vec<Value> {
         tog("playFromOwn", "Where You Liked It", "On: a song plays from its own source when it can, a SoundCloud like from SoundCloud. The order below only steps in for one that can't play there in full: a Go+ song, or a Spotify song without Premium. Off: the order decides for every song."),
     ];
     for (i, (id, name)) in crate::playfrom::sources(prefs).into_iter().enumerate() {
-        f.push(json!({ "key": format!("on:{id}"), "label": format!("{}. {name}", i + 1), "note": if i == 0 { "First: nothing is looked for above it." } else { "" }, "type": "row", "actions": [format!("playFrom:{id}")], "labels": [if i == 0 { "Reset Order" } else { "Move Up" }] }));
+        f.push(json!({ "key": format!("on:{id}"), "label": format!("{}. {name}", i + 1), "note": if id == "spotify" && !crate::sp_plays_here() { "Spotify can't play songs here yet. In Settings > Integrations, click the play button on Spotify. It needs Premium." } else if i == 0 { "First: nothing is looked for above it." } else { "" }, "type": "row", "actions": [format!("playFrom:{id}")], "labels": [if i == 0 { "Reset Order" } else { "Move Up" }] }));
     }
     f
 }

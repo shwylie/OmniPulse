@@ -190,6 +190,32 @@ pub fn chat_push(mut v: Value) -> Option<&'static str> {
     (what == Heard::Priority).then_some("priority")
 }
 
+/// Whether the chat from before OmniPulse opened is wanted (the Chat Dock's switch; on until it's turned off)
+pub fn past_wanted() -> bool { chat_opt()["past"] != false }
+
+/// Chat from before OmniPulse opened (or from while it was cut off), as its platform still has it: each message as
+/// chat_push takes it, with its own time (ts). Put in where it belongs, once each, marked `past`: it's to be read, not
+/// news, so nothing's highlighted or sounded for it. How many were new
+pub fn chat_past(list: &[Value]) -> usize {
+    let mut q = CHAT.lock().unwrap();
+    let mut new: Vec<Value> = list.iter().filter(|m| m["id"].as_str().is_some_and(|i| !i.is_empty()) && m["ts"].as_u64().is_some_and(|t| t > 0)).cloned().collect();
+    new.sort_by_key(|m| m["ts"].as_u64());
+    let mut n = 0;
+    for mut v in new {
+        if q.iter().any(|m| m["platform"] == v["platform"] && m["id"] == v["id"]) { continue; }
+        let t: String = v["text"].as_str().unwrap_or("").chars().take(600).collect();
+        v["text"] = json!(t);
+        if let (Some(p), Some(id)) = (v["platform"].as_str(), v["userId"].as_str()) { crate::badges::seen(p, id); }
+        v["past"] = json!(true);
+        v["n"] = json!(CHAT_N.fetch_add(1, Ordering::SeqCst) + 1);
+        let at = q.iter().position(|m| m["ts"].as_u64() > v["ts"].as_u64()).unwrap_or(q.len());
+        q.insert(at, v);
+        n += 1;
+    }
+    while q.len() > CHAT_KEPT { q.pop_front(); }
+    n
+}
+
 /// Something the chat dock should say (what a moderation button did, or why it couldn't)
 pub fn notice(text: &str) {
     chat_push(json!({ "notice": text.chars().take(300).collect::<String>() }));
@@ -424,6 +450,18 @@ pub fn dock_do(cmd: Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Chat from before goes in by its time, once each, and isn't news
+    #[test]
+    fn chat_from_before_goes_in_by_its_time_once() {
+        let of = || chat_json(0, None)["items"].as_array().unwrap().iter().filter(|m| m["platform"] == "pasttest").map(|m| (m["id"].as_str().unwrap().to_string(), m["past"] == true)).collect::<Vec<_>>();
+        chat_push(json!({ "platform": "pasttest", "id": "live", "user": "a", "text": "now" }));
+        let old = [json!({ "platform": "pasttest", "id": "p2", "ts": 2000, "text": "b" }), json!({ "platform": "pasttest", "id": "p1", "ts": 1000, "text": "a" }), json!({ "platform": "pasttest", "id": "live", "ts": 3000, "text": "now" }), json!({ "platform": "pasttest", "id": "", "ts": 1, "text": "no id" })];
+        assert_eq!((chat_past(&old), chat_past(&old)), (2, 0));
+        assert_eq!(of(), vec![("p1".into(), true), ("p2".into(), true), ("live".into(), false)]);
+        chat_gone("pasttest", "p1", "");
+        assert!(chat_json(0, None)["items"].as_array().unwrap().iter().any(|m| m["id"] == "p1" && m["gone"] == true));
+    }
 
     #[test]
     fn chat_is_kept_and_taken_down() {

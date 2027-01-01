@@ -1233,7 +1233,7 @@
       const j = await (await fetch("/dock/chat.json?after=" + rainAfter, { cache: "no-store" })).json();
       for (const m of j.items || []) {
         rainAfter = Math.max(rainAfter, Number(m.n || 0));
-        if (m.notice || m.gone) continue;
+        if (m.notice || m.gone || m.past) continue;
         // (each one said rains, if it's set to; kept for the bursts either way; your own pictures only: none of chat's)
         const r = rainSet();
         emotesOf(m).slice(0, 6).forEach((u) => { if (r.chat && r.src !== "mine") drop(u); recent.push(u); });

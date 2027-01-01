@@ -398,11 +398,12 @@
     drawKinds();
   }
 
-  // (ad warnings and ad breaks next to each other: one row, opened with a click; the same event twice within two
-  // minutes (Kick saying you went live on two channels): shown once)
+  // (ad warnings and ad breaks next to each other: one row, opened with a click; going live or offline said twice
+  // within two minutes (Kick does, for two channels): shown once. A viewer's own, like the same redeem again, is
+  // always shown)
   const ADS = ["adbreak", "adsoon"];
   const openFolds = new Set();
-  const same = (a, b) => a.type === b.type && (a.platform || "") === (b.platform || "") && (a.user || "") === (b.user || "") && (a.message || "") === (b.message || "") && (a.channel || "") === (b.channel || "") && Math.abs(a.ts - b.ts) < 120000;
+  const same = (a, b) => ["online", "offline", "sharedstart", "sharedend"].includes(a.type) && a.type === b.type && (a.platform || "") === (b.platform || "") && (a.user || "") === (b.user || "") && (a.message || "") === (b.message || "") && (a.channel || "") === (b.channel || "") && Math.abs(a.ts - b.ts) < 120000;
   function folded(list) {
     const out = [];
     for (const e of list) {

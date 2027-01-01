@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Notepad</title>
+<!--
+  The Single Monitor overlay's notepad. Bold, italics, underline, strikethrough and highlight; headings, bullets,
+  numbers and tick boxes, from the buttons or as you type ("# ", "- ", "1. ", "[] "). Tab moves a line in. Each note
+  has a tab of its own. They all go back to the app as they change (window.ipc: "t:" and { at, tabs: [{ n: its name,
+  w: its words }] }), as plain text with marks: **bold**, *italics*,
+  __underline__, ~~struck~~, ==highlight==, "# ", "- ", "1. ", "- [ ] ", two spaces for each step in. Once the
+  overlay's closed a pinned one is only read: no buttons (np.pinned).
+-->
+<style>
+  :root { --bg: #14161d; --panel: #1c1f29; --line: #2c3040; --text: #e8e6f0; --muted: #a9a5ba; --accent: #8e9bff; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; }
+  #bar { display: flex; flex-wrap: wrap; gap: 1px; padding: 4px 5px; border-bottom: 1px solid var(--line); flex: none; }
+  #bar button { width: 27px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--text); cursor: pointer; font: 600 14px/1 "Segoe UI", sans-serif; display: grid; place-items: center; }
+  #bar button:hover { background: var(--panel); }
+  #bar button.on { background: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--accent); }
+  #bar svg { width: 18px; height: 18px; fill: currentColor; }
+  #bar .sep { width: 1px; background: var(--line); margin: 5px 3px; }
+  #tabs { display: flex; align-items: center; gap: 2px; padding: 4px 5px 0; flex: none; overflow-x: auto; scrollbar-width: none; }
+  #tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: none; display: flex; align-items: center; gap: 2px; height: 28px; max-width: 150px; padding: 0 9px; border-radius: 7px; color: var(--muted); font-size: 12.5px; font-weight: 600; cursor: pointer; user-select: none; }
+  .tab:hover { background: var(--panel); }
+  .tab.on { background: var(--panel); color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); padding-right: 3px; }
+  .tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tab input { width: 96px; background: transparent; border: 0; outline: none; color: var(--text); font: inherit; padding: 0; }
+  #tabs button { flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
+  #tabs button:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+  #tabs svg { width: 15px; height: 15px; fill: currentColor; }
+  #ask { display: none; flex: none; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+  #ask.up { display: flex; }
+  #ask b { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #ask button { height: 28px; padding: 0 12px; border: 0; border-radius: 14px; font: 600 12.5px/1 "Segoe UI", sans-serif; cursor: pointer; background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+  #ask button.go { background: #e5566b; color: #fff; }
+  #words { flex: 1; overflow-y: auto; padding: 8px 12px 12px; outline: none; overflow-wrap: break-word; white-space: pre-wrap; caret-color: var(--accent); }
+  #words.empty::before { content: attr(data-hint); color: var(--muted); position: absolute; pointer-events: none; }
+  .pinned #bar, .pinned #tabs { display: none; }
+  .pinned #words { padding: 10px 14px; overflow: hidden; }
+  #words > div { position: relative; min-height: 1.5em; padding-left: calc(var(--in, 0) * 20px); }
+  #words > div[data-k="h1"] { font-size: 19px; font-weight: 700; margin-top: 4px; }
+  #words > div[data-k="h2"] { font-size: 16px; font-weight: 700; margin-top: 2px; }
+  #words > div[data-k="b"], #words > div[data-k="n"], #words > div[data-k="t"] { padding-left: calc(var(--in, 0) * 20px + 24px); }
+  #words > div[data-k="b"]::before { content: ""; position: absolute; left: calc(var(--in, 0) * 20px + 8px); top: .62em; width: 6px; height: 6px; border-radius: 3px; background: var(--accent); }
+  #words > div[data-k="n"]::before { content: attr(data-n) "."; position: absolute; left: calc(var(--in, 0) * 20px - 4px); width: 23px; text-align: right; color: var(--accent); font-weight: 600; }
+  #words > div[data-k="t"]::before { content: ""; position: absolute; left: calc(var(--in, 0) * 20px + 2px); top: .25em; width: 12px; height: 12px; border: 2px solid var(--muted); border-radius: 4px; cursor: pointer; }
+  #words > div[data-k="t"][data-done="1"]::before { background: var(--accent); border-color: var(--accent); }
+  #words > div[data-k="t"][data-done="1"]::after { content: ""; position: absolute; left: calc(var(--in, 0) * 20px + 7px); top: .36em; width: 4px; height: 8px; border: solid var(--bg); border-width: 0 2px 2px 0; transform: rotate(45deg); pointer-events: none; }
+  #words > div[data-k="t"][data-done="1"] { color: var(--muted); text-decoration: line-through; }
+  #words [style*="background"] { background-color: color-mix(in srgb, #ffd24a 42%, transparent) !important; border-radius: 3px; }
+  #words::-webkit-scrollbar { width: 10px; } #words::-webkit-scrollbar-thumb { background: var(--line); border-radius: 5px; border: 2px solid var(--bg); }
+  ::selection { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+</style>
+</head>
+<body>
+<div id="tabs"></div>
+<div id="bar">
+  <button data-c="bold" title="Bold (Ctrl+B)">B</button>
+  <button data-c="italic" title="Italics (Ctrl+I)" style="font-style:italic;font-family:Georgia,serif">I</button>
+  <button data-c="underline" title="Underline (Ctrl+U)" style="text-decoration:underline">U</button>
+  <button data-c="strikeThrough" title="Strikethrough (Ctrl+Shift+X)" style="text-decoration:line-through">S</button>
+  <button data-c="mark" title="Highlight (Ctrl+Shift+H)"><svg viewBox="0 0 24 24"><path d="M17.750 7L14 3.250l-10 10V17h3.750l10-10zm2.960-2.960a1 1 0 0 0 0-1.410L18.370.290a1 1 0 0 0-1.410 0L15 2.250 18.750 6l1.960-1.960z" transform="translate(0 1)"/><path d="M2 20.500h20v3H2z" fill="#ffd24a"/></svg></button>
+  <span class="sep"></span>
+  <button data-k="h1" title="Heading. Or start a line with # and a space.">H</button>
+  <button data-k="b" title="Bullets. Or start a line with - and a space."><svg viewBox="0 0 24 24"><path d="M4 10.5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5 1.5-.67 1.5-1.5-.67-1.5-1.5-1.5zm0-6c-.83 0-1.5.67-1.5 1.500S3.170 7.500 4 7.500 5.500 6.830 5.500 6 4.830 4.500 4 4.500zm0 12c-.83 0-1.500.680-1.500 1.500s.680 1.500 1.500 1.500 1.500-.680 1.500-1.500-.670-1.500-1.500-1.500zM7 19h14v-2H7v2zm0-6h14v-2H7v2zm0-8v2h14V5H7z"/></svg></button>
+  <button data-k="n" title="Numbers. Or start a line with 1. and a space."><svg viewBox="0 0 24 24"><path d="M2 17h2v.5H3v1h1v.5H2v1h3v-4H2v1zm1-9h1V4H2v1h1v3zm-1 3h1.8L2 13.100v.9h3v-1H3.200L5 10.900V10H2v1zm5-6v2h14V5H7zm0 14h14v-2H7v2zm0-6h14v-2H7v2z"/></svg></button>
+  <button data-k="t" title="Tick boxes. Or start a line with [] and a space."><svg viewBox="0 0 24 24"><path d="M19 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 16H5V5h14v14zM17.990 9l-1.410-1.420-6.590 6.590-2.580-2.570-1.420 1.410 4 3.990z"/></svg></button>
+</div>
+<div id="words" contenteditable="true" spellcheck="true" data-hint="Type a note. Start a line with - for a bullet or [] for a tick box."></div>
+<div id="ask"><b></b><button class="go">Delete</button><button class="no">Keep</button></div>
+<script>
+const np = (() => {
+  const box = document.getElementById("words"), MARKS = [["**", "b"], ["__", "u"], ["~~", "s"], ["==", "h"], ["*", "i"]];
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const TAG = { b: ["<b>", "</b>"], i: ["<i>", "</i>"], u: ["<u>", "</u>"], s: ["<s>", "</s>"], h: ['<span style="background-color:#ffd24a">', "</span>"] };
+
+  // ---- kept words <-> lines ----
+  // (a mark only counts hugging a word, with its other half further on: "5 * 3" in an old note stays as it is)
+  function inline(s) {
+    let out = "", open = [];
+    const shut = (k) => { const i = open.indexOf(k), after = open.slice(i + 1); for (const x of open.slice(i).reverse()) out += TAG[x][1]; for (const x of after) out += TAG[x][0]; open = open.slice(0, i).concat(after); };
+    for (let k = 0; k < s.length;) {
+      if (s[k] === "\\" && /[\\*_~=#\[\]\-.\d]/.test(s[k + 1] || "")) { out += esc(s[k + 1]); k += 2; continue; }
+      const m = MARKS.find(([t]) => s.startsWith(t, k));
+      if (m) {
+        const [t, id] = m, next = s[k + t.length] || "";
+        if (open.includes(id)) { if (!/\s/.test(s[k - 1] || " ")) { shut(id); k += t.length; continue; } }
+        else if (next && !/\s/.test(next)) { let j = s.indexOf(t, k + t.length + 1); while (j > 0 && (s[j - 1] === "\\" || /\s/.test(s[j - 1]))) j = s.indexOf(t, j + 1); if (j > 0) { out += TAG[id][0]; open.push(id); k += t.length; continue; } }
+      }
+      out += esc(s[k]); k += 1;
+    }
+    for (const x of open.reverse()) out += TAG[x][1];
+    return out;
+  }
+  const START = [[/^\s*[-*•]?\s?\[( |x|X)?\]\s(.*)$/, "t"], [/^\s*[-*•]\s(.*)$/, "b"], [/^\s*\d{1,3}[.)]\s(.*)$/, "n"], [/^##+\s(.*)$/, "h2"], [/^#\s(.*)$/, "h1"]];
+  // (a line's kind from how it starts: [kind, how far in, its words, ticked])
+  function kindOf(raw) {
+    const deep = Math.min(6, Math.floor((raw.match(/^ */)[0].length) / 2));
+    for (const [re, k] of START) { const m = re.exec(raw); if (m) return k === "t" ? [k, deep, m[2], /x/i.test(m[1] || "")] : [k, k[0] === "h" ? 0 : deep, m[1], false]; }
+    return ["", deep, raw.replace(/^ +/, (x) => x.slice(deep * 2)), false];
+  }
+  function make(raw) {
+    const d = document.createElement("div"), [k, deep, text, done] = kindOf(raw);
+    dress(d, k, deep, done); d.innerHTML = inline(text) || "<br>";
+    return d;
+  }
+  function dress(d, k, deep, done) {
+    if (k) d.dataset.k = k; else delete d.dataset.k;
+    if (deep > 0) { d.dataset.in = deep; d.style.setProperty("--in", deep); } else { delete d.dataset.in; d.removeAttribute("style"); }
+    if (k === "t" && done) d.dataset.done = 1; else delete d.dataset.done;
+  }
+  const deepOf = (d) => Number(d.dataset.in) || 0;
+  function textOf(d) {
+    const chars = [];
+    const walk = (n, f) => {
+      if (n.nodeType === 3) { for (const c of n.nodeValue.replace(/\u00a0/g, " ").replace(/[\n\u200b]/g, "")) chars.push([c, new Set(f)]); return; }
+      if (n.nodeType !== 1) return;
+      const t = n.tagName, c = n.style || {}, g = new Set(f), line = String(c.textDecoration || "") + String(c.textDecorationLine || "");
+      if (t === "B" || t === "STRONG" || Number(c.fontWeight) >= 600 || c.fontWeight === "bold") g.add("b");
+      if (t === "I" || t === "EM" || c.fontStyle === "italic") g.add("i");
+      if (t === "U" || line.includes("underline")) g.add("u");
+      if (t === "S" || t === "STRIKE" || t === "DEL" || line.includes("line-through")) g.add("s");
+      if (c.backgroundColor && !/transparent|, 0\)/.test(c.backgroundColor)) g.add("h");
+      for (const x of n.childNodes) walk(x, g);
+    };
+    for (const n of d.childNodes) walk(n, new Set());
+    // (marks hug their words: spaces at either end are left out of them)
+    for (const [, id] of MARKS) for (let i = 0; i < chars.length; i++) {
+      if (!chars[i][1].has(id)) continue;
+      let j = i; while (j + 1 < chars.length && chars[j + 1][1].has(id)) j++;
+      for (let a = i; a <= j && /\s/.test(chars[a][0]); a++) chars[a][1].delete(id);
+      for (let b = j; b >= i && /\s/.test(chars[b][0]); b--) chars[b][1].delete(id);
+      i = j;
+    }
+    let out = "", open = [];
+    const mark = (id) => MARKS.find((m) => m[1] === id)[0], ORDER = ["h", "b", "u", "s", "i"];
+    const to = (want) => {
+      let keep = 0; while (keep < open.length && want.has(open[keep])) keep++;
+      for (const x of open.slice(keep).reverse()) out += mark(x);
+      open = open.slice(0, keep);
+      for (const x of ORDER) if (want.has(x) && !open.includes(x)) { out += mark(x); open.push(x); }
+    };
+    chars.forEach(([c, f], i) => { to(f); const pair = chars[i + 1] && chars[i + 1][0] === c || chars[i - 1] && chars[i - 1][0] === c; out += c === "\\" || c === "*" || ("_~=".includes(c) && pair) ? "\\" + c : c; });
+    to(new Set());
+    return out;
+  }
+  function words() {
+    const out = [], n = [];
+    for (const d of box.children) {
+      const k = d.dataset.k || "", deep = deepOf(d); let t = textOf(d);
+      // (words that only look like a bullet or a heading: kept as words)
+      if (!k && kindOf(t)[0]) t = t.replace(/^(\s*)(\S)/, (_, a, b) => /\d/.test(b) ? a + t.trim().match(/^\d+/)[0] + "\\" : a + "\\" + b).replace(/^(\s*\d+\\)\d*/, "$1");
+      out.push("  ".repeat(deep) + ({ h1: "# ", h2: "## ", b: "- ", n: (d.dataset.n || 1) + ". ", t: d.dataset.done ? "- [x] " : "- [ ] " }[k] || "") + t);
+    }
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    return out.map((l) => l.replace(/\s+$/, "")).join("\n");
+  }
+  function number() {
+    const n = [];
+    for (const d of box.children) {
+      const deep = deepOf(d);
+      n.length = deep + 1;
+      if (d.dataset.k === "n") { n[deep] = (n[deep] || 0) + 1; if (d.dataset.n !== String(n[deep])) d.dataset.n = n[deep]; } else { n[deep] = 0; delete d.dataset.n; }
+    }
+    box.classList.toggle("empty", box.children.length < 2 && !box.textContent && !(box.firstElementChild && box.firstElementChild.dataset.k));
+  }
+  function show(md) { box.replaceChildren(...String(md || "").replace(/\r/g, "").split("\n").map(make)); last = null; tidy(); last = words(); }
+
+  // ---- writing ----
+  let last = null;
+  const post = () => { if (window.ipc) window.ipc.postMessage("t:" + JSON.stringify({ at, tabs })); };
+  function send() { tidy(); const w = words(); if (w !== last) { last = w; tabs[at].w = w; post(); } lit(); }
+
+  // ---- tabs: a note each ----
+  let tabs = [{ n: "Notes", w: "" }], at = 0;
+  const MOST = 20, strip = document.getElementById("tabs"), ask = document.getElementById("ask");
+  const ICON = { add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z", x: "M19 6.410L17.590 5 12 10.590 6.410 5 5 6.410 10.590 12 5 17.590 6.410 19 12 13.410 17.590 19 19 17.590 13.410 12z" };
+  const button = (icon, title, go) => { const b = document.createElement("button"); b.title = title; b.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + ICON[icon] + '"/></svg>'; b.onmousedown = (e) => e.preventDefault(); b.onclick = (e) => { e.stopPropagation(); go(); }; return b; };
+  function drawTabs() {
+    strip.replaceChildren(...tabs.map((t, i) => {
+      const d = document.createElement("div"), s = document.createElement("span"); d.className = "tab" + (i === at ? " on" : ""); s.textContent = t.n; d.append(s);
+      d.title = i === at ? "Click to rename" : t.n;
+      d.onmousedown = (e) => { if (e.target.tagName !== "INPUT") e.preventDefault(); };
+      d.onclick = () => (i === at ? rename(i) : open(i));
+      if (i === at && tabs.length > 1) d.append(button("x", "Delete this note", () => drop(i)));
+      return d;
+    }), ...(tabs.length < MOST ? [button("add", "Add a note (Ctrl+T)", add)] : []));
+    const on = strip.children[at]; if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function open(i, quiet) { ask.classList.remove("up"); at = Math.max(0, Math.min(i, tabs.length - 1)); show(tabs[at].w); drawTabs(); box.scrollTop = 0; if (!quiet) { post(); box.focus(); put([box.lastElementChild, box.lastElementChild.childNodes.length]); } }
+  function add() { let n = tabs.length + 1; while (tabs.some((t) => t.n === "Note " + n)) n++; tabs.push({ n: "Note " + n, w: "" }); open(tabs.length - 1); rename(at); }
+  function rename(i) {
+    const d = strip.children[i], f = document.createElement("input"); if (!d || d.querySelector("input")) return;
+    f.value = tabs[i].n; f.maxLength = 40; d.querySelector("span").replaceWith(f); f.focus(); f.select();
+    let done = false;
+    const end = (keep) => { if (done) return; done = true; const n = f.value.trim(); if (keep && n && n !== tabs[i].n) { tabs[i].n = n; post(); } drawTabs(); };
+    f.onclick = (e) => e.stopPropagation();
+    f.onblur = () => end(true);
+    f.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); end(true); box.focus(); put([box.lastElementChild, 0]); } else if (e.key === "Escape") { end(false); box.focus(); } };
+  }
+  // (one with something in it: asked first, as it can't be brought back)
+  function drop(i) {
+    const go = () => { tabs.splice(i, 1); open(Math.min(i, tabs.length - 1)); };
+    if (!tabs[i].w.trim()) return go();
+    ask.querySelector("b").textContent = 'Delete "' + tabs[i].n + '"?'; ask.classList.add("up");
+    ask.querySelector(".go").onclick = go; ask.querySelector(".no").onclick = () => { ask.classList.remove("up"); box.focus(); };
+  }
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    if (e.key === "Tab" && tabs.length > 1) { e.preventDefault(); open((at + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length); }
+    else if (e.key.toLowerCase() === "t" && !e.shiftKey) { e.preventDefault(); if (tabs.length < MOST) add(); }
+  }, true);
+  // (everything in lines: the browser sometimes leaves bare words, or lines in lines)
+  function tidy() {
+    if (!box.children.length || [...box.childNodes].some((n) => n.nodeType === 3 || !["DIV", "P"].includes(n.tagName)) || box.querySelector(":scope > div > div")) {
+      const mark = place();
+      const out = []; let bare = null;
+      const take = (n) => { if (n.nodeType === 1 && ["DIV", "P"].includes(n.tagName)) { bare = null; const kids = [...n.children].filter((x) => x.tagName === "DIV"); if (kids.length) { for (const x of [...n.childNodes]) take(x); } else out.push(n); } else if (n.nodeName === "BR" && !bare) { const d = document.createElement("div"); d.append(n); out.push(d); } else { if (!bare) { bare = document.createElement("div"); out.push(bare); } bare.append(n); } };
+      for (const n of [...box.childNodes]) take(n);
+      if (!out.length) { const d = document.createElement("div"); d.innerHTML = "<br>"; out.push(d); }
+      box.replaceChildren(...out); put(mark);
+    }
+    number();
+  }
+  function place() { const s = getSelection(); return s.rangeCount && box.contains(s.anchorNode) ? [s.anchorNode, s.anchorOffset] : null; }
+  function put(m) { const s = getSelection(), r = document.createRange(); if (m && box.contains(m[0]) && m[0] !== box) r.setStart(m[0], Math.min(m[1], m[0].nodeType === 3 ? m[0].length : m[0].childNodes.length)); else r.setStart(box.lastElementChild, 0); r.collapse(true); s.removeAllRanges(); s.addRange(r); }
+  const lineAt = (n) => { while (n && n.parentNode !== box) n = n.parentNode; return n; };
+  function lines() {
+    const s = getSelection(); if (!s.rangeCount) return [];
+    const r = s.getRangeAt(0), a = lineAt(r.startContainer), b = lineAt(r.endContainer); if (!a || !b) return [];
+    const all = [...box.children]; return all.slice(all.indexOf(a), all.indexOf(b) + 1);
+  }
+  const atStart = (d) => { const s = getSelection(); if (!s.isCollapsed) return false; const r = document.createRange(); r.setStart(d, 0); r.setEnd(s.anchorNode, s.anchorOffset); return !r.toString(); };
+  function kind(k) { const l = lines(), off = l.every((d) => d.dataset.k === k); for (const d of l) dress(d, off ? "" : k, k[0] === "h" ? 0 : deepOf(d), false); send(); }
+  function style(c) {
+    if (c === "mark") { document.execCommand("styleWithCSS", false, true); const on = marked(); document.execCommand("hiliteColor", false, on ? "transparent" : "#ffd24a"); document.execCommand("styleWithCSS", false, false); }
+    else document.execCommand(c);
+    send();
+  }
+  const marked = () => { let n = getSelection().anchorNode; const s = getSelection(); if (s.rangeCount && !s.isCollapsed) { const r = s.getRangeAt(0); if (n && n.nodeType === 3 && s.anchorOffset === n.length && r.startContainer === n && r.endContainer !== n) n = r.endContainer; } while (n && n !== box) { if (n.nodeType === 1 && n.style && n.style.backgroundColor && !/transparent|, 0\)/.test(n.style.backgroundColor)) return true; n = n.parentNode; } return false; };
+  function lit() {
+    const l = lines();
+    for (const b of document.querySelectorAll("#bar button")) {
+      let on = false;
+      if (b.dataset.k) on = l.length > 0 && l.every((d) => (d.dataset.k || "").replace("h2", "h1") === b.dataset.k); else if (b.dataset.c === "mark") on = marked(); else try { on = document.queryCommandState(b.dataset.c); } catch (e) {}
+      b.classList.toggle("on", on);
+    }
+  }
+  for (const b of document.querySelectorAll("#bar button")) { b.addEventListener("mousedown", (e) => e.preventDefault()); b.addEventListener("click", () => { box.focus(); b.dataset.k ? kind(b.dataset.k) : style(b.dataset.c); }); }
+
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && window.ipc) { e.preventDefault(); return window.ipc.postMessage("esc"); }
+    const d = lines()[0]; if (!d) return;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && e.shiftKey && e.code === "KeyX") { e.preventDefault(); return style("strikeThrough"); }
+    if (ctrl && e.shiftKey && e.code === "KeyH") { e.preventDefault(); return style("mark"); }
+    if (ctrl && e.key === "Enter" && d.dataset.k === "t") { e.preventDefault(); dress(d, "t", deepOf(d), !d.dataset.done); return send(); }
+    if (e.key === "Tab" && !ctrl) { e.preventDefault(); for (const x of lines()) if ((x.dataset.k || "")[0] !== "h") dress(x, x.dataset.k || "", Math.max(0, Math.min(6, deepOf(x) + (e.shiftKey ? -1 : 1))), x.dataset.done); return send(); }
+    // (Enter on an empty bullet, or Backspace at a line's start: a step out, then a plain line again)
+    const out = (e.key === "Backspace" && atStart(d)) || (e.key === "Enter" && !e.shiftKey && !d.textContent);
+    if (out && (d.dataset.k || deepOf(d))) { e.preventDefault(); if (deepOf(d)) dress(d, d.dataset.k || "", deepOf(d) - 1, false); else dress(d, "", 0, false); return send(); }
+    // (Enter: the next line is the same kind, not ticked; after a heading, a plain one)
+    if (e.key === "Enter") setTimeout(() => { const n = lines()[0]; if (n && n !== d) { if ((n.dataset.k || "")[0] === "h" && !atStart(d)) dress(n, "", 0, false); else if (n.dataset.done) dress(n, "t", deepOf(n), false); } send(); });
+  });
+  // (a bullet, number, tick box or heading as it's typed: when the space after its mark is)
+  box.addEventListener("input", (e) => {
+    tidy();
+    const s = getSelection(), d = lines()[0];
+    if (e.inputType === "insertText" && e.data === " " && d && !d.dataset.k && s.isCollapsed) {
+      const r = document.createRange(); r.setStart(d, 0); r.setEnd(s.anchorNode, s.anchorOffset);
+      const typed = r.toString().replace(/\u00a0/g, " "), k = /^(\[ ?\]|[-*]|\d{1,3}[.)]|##?) $/.exec(typed);
+      if (k) { const to = k[1][0] === "[" ? "t" : k[1] === "#" ? "h1" : k[1] === "##" ? "h2" : /\d/.test(k[1]) ? "n" : "b"; r.deleteContents(); dress(d, to, to[0] === "h" ? 0 : deepOf(d), false); if (!d.textContent) d.innerHTML = "<br>"; put([d, 0]); }
+    }
+    // ("[] " typed after a bullet's "- ": a tick box)
+    else if (e.inputType === "insertText" && e.data === " " && d && d.dataset.k === "b" && s.isCollapsed) { const r = document.createRange(); r.setStart(d, 0); r.setEnd(s.anchorNode, s.anchorOffset); if (/^\[ ?\] $/.test(r.toString().replace(/\u00a0/g, " "))) { r.deleteContents(); dress(d, "t", deepOf(d), false); if (!d.textContent) d.innerHTML = "<br>"; put([d, 0]); } }
+    send();
+  });
+  document.addEventListener("selectionchange", lit);
+  box.addEventListener("click", (e) => { const d = lineAt(e.target); if (d && d.dataset.k === "t" && e.clientX < d.getBoundingClientRect().left + deepOf(d) * 20 + 20) { dress(d, "t", deepOf(d), !d.dataset.done); send(); } });
+  // (pasted as plain words: a list from elsewhere is a list here too)
+  box.addEventListener("paste", (e) => {
+    e.preventDefault();
+    const t = e.clipboardData.getData("text/plain").replace(/\r/g, "");
+    if (!t.includes("\n")) return document.execCommand("insertText", false, t);
+    const at = lines()[0], empty = at && !at.textContent, made = t.replace(/\n+$/, "").split("\n").map((l) => make(l.replace(/\t/g, "  ")));
+    getSelection().deleteFromDocument();
+    if (at) at.after(...made); else box.append(...made);
+    if (empty) at.remove();
+    const l = made[made.length - 1], r = document.createRange(); r.selectNodeContents(l); r.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(r);
+    send();
+  });
+  document.execCommand("defaultParagraphSeparator", false, "div");
+  const colours = (c) => { for (const [k, v] of Object.entries(c || {})) document.documentElement.style.setProperty("--" + k, v); };
+  const pinned = (on) => { document.body.classList.toggle("pinned", on); box.contentEditable = on ? "false" : "true"; if (on) { box.blur(); box.scrollTop = 0; } };
+  const init = window.__init || {};
+  colours(init.colours); if (Array.isArray(init.tabs) && init.tabs.length) tabs = init.tabs.map((t) => ({ n: String(t.n || "Notes"), w: String(t.w || "") })); open(Number(init.at) || 0, true); pinned(!!init.pinned); lit();
+  return { show, words, pinned, colours, open, add, drop, state: () => ({ at, tabs }) };
+})();
+</script>
+</body>
+</html>

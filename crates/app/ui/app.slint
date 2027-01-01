@@ -103,7 +103,7 @@ export struct DiscPlat { id: string, name: string, line: string, on: bool }
 export struct Line { text: string }
 /// A switch in Settings: under its section's heading (head, on the first of a section)
 /// An account in Settings: its name, what's known (who's signed in, or what it needs), and its button
-export struct Account { name: string, status: string, signed: bool, busy: bool, keys: string, switch: string, on: bool, manage: string, settings: string, short: string }
+export struct Account { name: string, status: string, signed: bool, busy: bool, keys: string, switch: string, on: bool, manage: string, settings: string, short: string, playback: bool }
 // Settings' search: a setting found (its path, what it is), where it lives (its category, a panel to
 // open), and its switch if it has one
 export struct SetHit { path: string, label: string, note: string, cat: string, panel: string, key: string, on: bool, toggle: bool }
@@ -4661,6 +4661,7 @@ component AccountTile inherits Rectangle {
     in property <Account> acc;
     callback act();
     callback keys();
+    callback playback();
     callback settings();
     callback manage();
     callback toggle();
@@ -4694,6 +4695,7 @@ component AccountTile inherits Rectangle {
             if root.acc.switch != "": CenterToggle { checked: root.acc.on; toggled => { root.toggle(); } }
             Rectangle { horizontal-stretch: 1; }
             if root.acc.manage != "": IconButton { d: Icons.open; size: 30px; tip: "Manage your subscription on the site"; clicked => { root.manage(); } }
+            if root.acc.playback: IconButton { d: Icons.play; size: 30px; tint: Theme.accent; tip: "Turn On Spotify Playback (Needs Premium)"; clicked => { root.playback(); } }
             if root.acc.keys != "": IconButton { d: Icons.key; size: 30px; tip: root.acc.keys + ": your own app keys, for requests of your own"; clicked => { root.keys(); } }
             if root.acc.settings != "": IconButton { d: Icons.gear; size: 30px; tip: root.acc.name + "'s settings"; clicked => { root.settings(); } }
             IconButton {
@@ -10947,6 +10949,8 @@ export component AppWindow inherits Window {
     in property <bool> closed-look;
     /// Settings > App & Look > Single Monitor
     in-out property <bool> overlay-on;
+    /// viewers see OmniPulse's own window when it, or the whole screen, is captured
+    in-out property <bool> app-seen: true;
     in property <bool> closed-integrations;
     in property <bool> closed-library;
     in property <bool> closed-sound;
@@ -11125,6 +11129,7 @@ export component AppWindow inherits Window {
     callback folder-remove(int);
     callback folders-rescan();
     callback account-act(int);
+    callback account-playback(int);
     /// an account's other button (Spotify's own keys, once signed in)
     callback account-keys(int);
     // an account's own settings page (YouTube Music's)
@@ -11136,6 +11141,7 @@ export component AppWindow inherits Window {
     callback density-changed(bool);
     // Settings > App: Close to Tray, Animations (the web app's settings too)
     in-out property <bool> close-to-tray;
+    in property <bool> as-admin;
     callback close-to-tray-changed(bool);
     // Settings > App: Taskbar Widget, Hardware Acceleration
     in-out property <bool> taskbar-widget;
@@ -13319,7 +13325,7 @@ export component AppWindow inherits Window {
                                         }
                                         }
                                         GroupLine { }
-                                        GroupSwitch { name: "Minimize to Tray"; note: "Minimizing hides the window in the tray, and the music keeps playing. Use the tray's menu to open it again or quit. The X button always quits."; checked <=> root.close-to-tray; toggled(v) => { root.close-to-tray-changed(v); } }
+                                        GroupSwitch { name: "Minimize to Tray"; note: root.as-admin ? "OmniPulse is running as administrator, so minimizing keeps it on your taskbar. From the tray, Windows would ask for permission each time you click its icon." : "Minimizing hides the window in the tray, and the music keeps playing. Use the tray's menu to open it again or quit. The X button always quits."; checked <=> root.close-to-tray; toggled(v) => { root.close-to-tray-changed(v); } }
                                         GroupLine { }
                                         GroupSwitch { name: "Taskbar Widget"; note: "What's playing, always on show in the taskbar by the clock, with its controls. Hidden while a game or video is full screen."; checked <=> root.taskbar-widget; toggled(v) => { root.app-pref("taskbarWidget", v); } }
                                         GroupLine { }
@@ -13329,6 +13335,8 @@ export component AppWindow inherits Window {
                                             GroupSwitch { horizontal-stretch: 1; name: "Single Monitor (WIP)"; note: "Opens OmniPulse over your game or whatever's on screen, with a shortcut or by holding your mouse at the edge. For when you have one screen."; checked <=> root.overlay-on; toggled(v) => { root.app-pref("singleMonitor", v); } }
                                             VerticalLayout { alignment: center; IconButton { d: Icons.gear; size: 32px; tip: "Its settings"; clicked => { root.app-pref("singleMonitorPage", true); } } }
                                         }
+                                        GroupLine { }
+                                        GroupSwitch { name: "Show OmniPulse to Viewers"; note: "When you capture OmniPulse or your whole screen with OBS, Meld Studio or anything else. Turn it off to keep the window private, or leave it on to show people around the app. The Single Monitor overlay has its own switch."; checked <=> root.app-seen; toggled(v) => { root.app-pref("appSeen", v); } }
                                         GroupLine { }
                                         GroupSwitch { name: "Hardware Acceleration"; note: "Uses your graphics card to draw the app. It's smoother on big screens but uses about 100 MB more memory. Turn it off if you see glitches. The change applies the next time OmniPulse starts."; checked <=> root.gpu-on; toggled(v) => { root.app-pref("nativeGpu", v); } }
                                     }
@@ -13396,6 +13404,7 @@ export component AppWindow inherits Window {
                                         acc: acc;
                                         act => { root.account-act(i); }
                                         keys => { root.account-keys(i); }
+                                        playback => { root.account-playback(i); }
                                         settings => { root.account-settings(acc.settings); }
                                         manage => { root.open-web(acc.manage); }
                                         toggle => { root.set-toggle(acc.switch); }
@@ -15844,6 +15853,7 @@ export component AppWindow inherits Window {
                                     acc: acc;
                                     act => { root.account-act(i); }
                                     keys => { root.account-keys(i); }
+                                        playback => { root.account-playback(i); }
                                     settings => { root.account-settings(acc.settings); }
                                     manage => { root.open-web(acc.manage); }
                                     }
@@ -15859,6 +15869,7 @@ export component AppWindow inherits Window {
                                         acc: acc;
                                         act => { root.account-act(i); }
                                         keys => { root.account-keys(i); }
+                                        playback => { root.account-playback(i); }
                                         settings => { root.account-settings(acc.settings); }
                                         manage => { root.open-web(acc.manage); }
                                     }
@@ -16126,9 +16137,10 @@ export component AppWindow inherits Window {
         background: #00000080;
         TouchArea { clicked => { root.ks-open = false; } }
         Rectangle {
-            width: 560px;
-            // (sized by what's in it: a size taken from its own layout would size the window by it too)
-            height: 150px + root.ks-steps.length * 74px + root.ks-fields.length * 58px;
+            width: min(560px, parent.width - 32px);
+            // (as tall as its words need; on a short window, they scroll and the buttons stay)
+            height: min(ks-col.preferred-height + 124px, parent.height - 24px);
+            clip: true;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Theme.elevated;
@@ -16136,26 +16148,30 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: Theme.line;
             TouchArea { }
-            VerticalLayout {
+            Text { x: 20px; y: 18px; text: root.ks-head; color: Theme.text; font-size: 18px; font-weight: 800; }
+            Flickable {
+                x: 0; y: 52px;
+                width: parent.width;
+                height: parent.height - 52px - 72px;
+                content-height: ks-col.preferred-height;
+            ks-col := VerticalLayout {
+                property <length> w: parent.width - 40px;
+                width: parent.width;
                 alignment: start;
-                padding: 20px;
-                spacing: 10px;
-                Text { text: root.ks-head; color: Theme.text; font-size: 18px; font-weight: 800; }
-                for st[i] in root.ks-steps: HorizontalLayout {
-                    spacing: 10px;
-                    height: 64px;
-                    Text { text: (i + 1) + "."; color: Theme.accent; font-weight: 800; width: 18px; }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 4px;
-                        Text { text: st.text; color: Theme.text; font-size: 13px; wrap: word-wrap; }
-                        HorizontalLayout {
-                            alignment: start;
-                            spacing: 6px;
-                            for c[k] in st.copies: Pill { label: "Copy " + c; clicked => { root.ks-copy(i, k); } }
-                        }
+                padding-left: 20px; padding-right: 20px;
+                spacing: 14px;
+                for st[i] in root.ks-steps: Rectangle {
+                    height: max(ks-words.preferred-height, st.has-url ? 38px : 0px) + (st.copies.length > 0 ? 46px : 0px);
+                    Text { x: 0; y: 0; text: (i + 1) + "."; color: Theme.accent; font-weight: 800; }
+                    ks-words := Text { x: 28px; y: 0; width: ks-col.w - 28px - (st.has-url ? 84px : 0px); text: st.text; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+                    HorizontalLayout {
+                        x: 28px; y: parent.height - 38px;
+                        height: 38px;
+                        alignment: start;
+                        spacing: 6px;
+                        for c[k] in st.copies: Pill { label: "Copy " + c; clicked => { root.ks-copy(i, k); } }
                     }
-                    if st.has-url: Pill { label: "Open"; y: 0; clicked => { root.ks-open-url(i); } }
+                    if st.has-url: HorizontalLayout { x: ks-col.w - self.width; y: 0; width: self.preferred-width; height: 38px; Pill { label: "Open"; clicked => { root.ks-open-url(i); } } }
                 }
                 for f[i] in root.ks-fields: VerticalLayout {
                     spacing: 4px;
@@ -16170,15 +16186,19 @@ export component AppWindow inherits Window {
                         TextInput { property <length> sx; cursor-position-changed(p) => { if (p.x + self.sx < 0px) { self.sx = -p.x; } else if (p.x + self.sx > parent.width - 20px - 2px) { self.sx = parent.width - 20px - 2px - p.x; } }  x: 10px + min(0px, max(parent.width - 20px - self.width, self.sx)); width: max(parent.width - 20px, self.preferred-width + 4px); height: parent.height; vertical-alignment: center; color: Theme.text; font-size: 13px; single-line: true; text: f.value; edited => { root.ks-set(i, self.text); } }
                     }
                 }
-                Text { text: root.ks-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                ks-foot := Text { width: ks-col.w; height: self.preferred-height; text: root.ks-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            }
+            }
                 HorizontalLayout {
+                    x: 0; y: parent.height - 56px;
+                    width: parent.width - 20px;
+                    height: 38px;
                     alignment: end;
                     spacing: 8px;
                     Pill { label: "From a File..."; tip: "A file with the keys in it, such as Google's credentials file. They're filled in for you."; clicked => { root.ks-file(); } }
                     Pill { label: "Cancel"; clicked => { root.ks-open = false; } }
                     Pill { label: "Save and Sign In"; on: true; clicked => { root.ks-save(); } }
                 }
-            }
         }
     }
     // a plugin's settings, as its manifest lists them
@@ -17171,6 +17191,8 @@ export component AppleSignIn inherits Window {
 export struct OvKey { id: string, label: string, icon: string, look: int }
 export struct OvSong { title: string, sub: string, art: image, by: string, at: int }
 /// a part in the picker: whether it's on the overlay, whether it stays once it's closed, whether it can be used now
+/// a line of your notes, once they're pinned: its kind, how far in, ticked, its number
+export struct OvNote { k: string, deep: int, done: bool, num: int, words: styled-text }
 export struct OvPart { id: string, name: string, note: string, on: bool, pinned: bool, can: bool }
 /// a word or an emote of a chat line (pic: the emote, once it's here; big: a GIF)
 export struct OvBit { text: string, pic: image, has: bool, big: bool }
@@ -17208,12 +17230,23 @@ export global Ov {
     in property <bool> pin-music; in property <bool> pin-next; in property <bool> pin-keys; in property <bool> pin-chat; in property <bool> pin-alerts;
     in property <string> live;
     in property <bool> pin-clock; in property <bool> pin-live; in property <bool> pin-lyrics; in property <bool> pin-notes; in property <bool> pin-web;
-    public pure function pinned(p: string) -> bool { return p == "music" ? self.pin-music : p == "next" ? self.pin-next : p == "keys" ? self.pin-keys : p == "chat" ? self.pin-chat : p == "clock" ? self.pin-clock : p == "live" ? self.pin-live : p == "lyrics" ? self.pin-lyrics : p == "notes" ? self.pin-notes : p == "web" ? self.pin-web : self.pin-alerts; }
+    in property <bool> pin-window; in property <bool> pin-window2; in property <bool> pin-window3;
+    public pure function pinned(p: string) -> bool { return p == "window" ? self.pin-window : p == "window2" ? self.pin-window2 : p == "window3" ? self.pin-window3 : p == "music" ? self.pin-music : p == "next" ? self.pin-next : p == "keys" ? self.pin-keys : p == "chat" ? self.pin-chat : p == "clock" ? self.pin-clock : p == "live" ? self.pin-live : p == "lyrics" ? self.pin-lyrics : p == "notes" ? self.pin-notes : p == "web" ? self.pin-web : self.pin-alerts; }
     /// what's on it, and what the added parts say
     in property <bool> has-music: true; in property <bool> has-next: true; in property <bool> has-keys: true; in property <bool> has-chat: true; in property <bool> has-alerts: true;
     in property <bool> has-clock; in property <bool> has-live; in property <bool> has-lyrics; in property <bool> has-notes; in property <bool> has-web;
-    in property <string> clock; in property <string> day; in property <string> up-for; in property <string> up-note; in property <string> lyric; in property <string> lyric-next;
-    in-out property <string> notes; in-out property <bool> noting;
+    in property <string> clock; in property <string> day; in property <string> up-for; in property <string> up-note; in property <string> lyric; in property <string> lyric-next; in property <string> lyric-last;
+    /// how the lyrics look (as it's set, their size and their colour), and whether that's being changed in this window
+    in property <string> lyr-size: "small"; in property <float> lyr-px: 15; in property <int> lyr-lines: 2; in property <string> lyr-ink: "text"; in property <color> lyr-colour; in property <bool> lyr-left: true; in property <bool> lyr-card: true; in property <bool> lyr-edit;
+    /// something's written in the notepad that isn't kept yet
+    in property <bool> note-saving;
+    in property <[OvNote]> notes; in property <bool> has-window;
+    /// another program's window: its title, how it is ("pick": none chosen, "here": it's on its card, "shown": drawn on it, "small": minimized, "gone": closed), and the ones open now
+    in property <string> win-title; in property <string> win-is: "pick"; in property <[OvKey]> win-open;
+    /// viewers see the overlay
+    in property <bool> seen;
+    out property <string> eye: "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
+    out property <string> eye-off: "M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78l3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z";
     /// the web page: its address (and whether it's being typed), and how see-through it is, in hundredths
     in property <string> web; in-out property <bool> web-typing; in property <int> web-see;
     /// the Suite's there; the picker's lists
@@ -17473,52 +17506,113 @@ component OvSay inherits Rectangle {
     if inp.text == "": Text { x: 12px; height: parent.height; text: "Send a message"; color: Theme.muted; font-size: 13px; vertical-alignment: center; }
 }
 
-// (a part that's added, small: its icon, a line and one under it; your notes, to type in)
+// (a line of the lyrics. With nothing behind it, it's edged in the dark, to be read over anything)
+component OvLyrLine inherits Rectangle {
+    in property <string> text;
+    in property <length> size;
+    in property <int> weight: 700;
+    in property <float> faint: 1;
+    in property <int> rows: 1;
+    in property <bool> bare;
+    height: min(tx.preferred-height, root.size * 1.36 * root.rows);
+    if root.bare: Rectangle {
+        for o in [{ x: -1, y: -1 }, { x: 1, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 }, { x: 0, y: 2 }, { x: -2, y: 0 }, { x: 2, y: 0 }]: Text {
+            x: o.x * 1px; y: o.y * 1px; width: 100%; height: 100%;
+            text: root.text; color: #0b0b0e; font-size: root.size; font-weight: root.weight; wrap: root.rows > 1 ? word-wrap : no-wrap; overflow: elide; horizontal-alignment: Ov.lyr-left ? left : center;
+        }
+    }
+    tx := Text { width: 100%; text: root.text; color: root.bare ? Ov.lyr-colour.mix(#0b0b0e, root.faint) : Ov.lyr-colour.with-alpha(root.faint); font-size: root.size; font-weight: root.weight; wrap: root.rows > 1 ? word-wrap : no-wrap; overflow: elide; horizontal-alignment: Ov.lyr-left ? left : center; }
+}
+
+// (one thing to pick about how they look: its name, then what there is to pick)
+component OvLook inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> key;
+    in property <string> now;
+    in property <[{ k: string, n: string }]> all;
+    height: 28px;
+    spacing: 6px;
+    Text { width: 78px; text: root.label; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+    for c in root.all: Rectangle {
+        width: lkt.preferred-width + 20px;
+        border-radius: 14px;
+        background: c.k == root.now ? Theme.accent : Theme.text.with-alpha(lka.has-hover ? 0.16 : 0.07);
+        lkt := Text { text: c.n; color: c.k == root.now ? Theme.on-accent : Theme.text; font-size: 12px; font-weight: 600; }
+        lka := TouchArea { mouse-cursor: pointer; clicked => { Ov.act("lyr:" + root.key + ":" + c.k); } }
+    }
+    Rectangle { horizontal-stretch: 1; }
+}
+
+// (the line being sung, and the ones around it; how they look is changed under them)
+component OvLyrics inherits VerticalLayout {
+    in property <bool> pinned;
+    property <bool> bare: root.pinned && !Ov.lyr-card;
+    property <length> px: Ov.lyr-px * 1px;
+    alignment: start;
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            if Ov.lyr-lines == 3 && Ov.lyric-last != "": OvLyrLine { text: Ov.lyric-last; size: root.px * 0.78; weight: 600; faint: 0.55; bare: root.bare; }
+            OvLyrLine { text: Ov.lyric != "" ? Ov.lyric : "No Synced Lyrics"; size: root.px; rows: 2; bare: root.bare; }
+            if Ov.lyr-lines >= 2 && Ov.lyric-next != "": OvLyrLine { text: Ov.lyric-next; size: root.px * 0.78; weight: 600; faint: 0.7; bare: root.bare; }
+        }
+        if !root.pinned: VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            Text { text: Ov.lyr-edit ? "Done" : "Style"; color: lst.has-hover ? Theme.text : Theme.accent; font-size: 12px; font-weight: 600; lst := TouchArea { mouse-cursor: pointer; clicked => { Ov.act("lyrstyle"); } } }
+            OvPin { part: "lyrics"; }
+        }
+    }
+    if Ov.lyr-edit && !root.pinned: VerticalLayout {
+        spacing: 6px;
+        OvLineRule { }
+        OvLook { label: "Size"; key: "size"; now: Ov.lyr-size; all: [{ k: "small", n: "S" }, { k: "medium", n: "M" }, { k: "large", n: "L" }, { k: "huge", n: "XL" }]; }
+        OvLook { label: "Lines"; key: "lines"; now: Ov.lyr-lines; all: [{ k: "1", n: "1" }, { k: "2", n: "2" }, { k: "3", n: "3" }]; }
+        HorizontalLayout {
+            height: 28px;
+            spacing: 6px;
+            Text { width: 78px; text: "Colour"; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+            for c in [{ k: "text", c: Theme.text }, { k: "accent", c: Theme.accent }, { k: "white", c: #ffffff }, { k: "yellow", c: #ffe14d }, { k: "green", c: #6ff2a0 }, { k: "blue", c: #7cc4ff }, { k: "pink", c: #ff8fd0 }, { k: "orange", c: #ffa45c }]: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 20px; height: 20px; border-radius: 10px;
+                    border-width: 2px; border-color: Ov.lyr-ink == c.k ? Theme.text : ink-t.has-hover ? Theme.text.with-alpha(0.4) : transparent;
+                    Rectangle { x: 4px; y: 4px; width: 12px; height: 12px; border-radius: 6px; background: c.c; }
+                    ink-t := TouchArea { mouse-cursor: pointer; clicked => { Ov.act("lyr:ink:" + c.k); } }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        OvLook { label: "Alignment"; key: "align"; now: Ov.lyr-left ? "left" : "center"; all: [{ k: "left", n: "Left" }, { k: "center", n: "Centre" }]; }
+        OvLook { label: "Background"; key: "back"; now: Ov.lyr-card ? "card" : "none"; all: [{ k: "card", n: "Card" }, { k: "none", n: "Words Only" }]; }
+    }
+}
+
+// (a part that's added, small: its icon, a line and one under it)
 component OvSmall inherits Rectangle {
     in property <string> part;
     /// up while the overlay's closed: only to be read
     in property <bool> pinned;
-    /// a card of its own: moved by its name
-    in property <bool> grip;
     height: self.preferred-height;
-    preferred-height: root.part == "notes" ? 96px : 52px;
-    if root.part != "notes": HorizontalLayout {
+    preferred-height: 52px;
+    HorizontalLayout {
         spacing: 12px;
-        VerticalLayout { alignment: center; Glyph { d: root.part == "clock" ? "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z" : root.part == "live" ? "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z" : Icons.lyrics; width: 22px; height: 22px; fill: Theme.accent; } }
+        VerticalLayout { alignment: center; Glyph { d: root.part == "clock" ? "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z" : "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"; width: 22px; height: 22px; fill: Theme.accent; } }
         sml := VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            property <string> one: root.part == "clock" ? Ov.clock : root.part == "live" ? (Ov.up-for != "" ? Ov.up-for : "Not Live") : Ov.lyric != "" ? Ov.lyric : "No Synced Lyrics";
-            property <string> two: root.part == "clock" ? Ov.day : root.part == "live" ? Ov.up-note : Ov.lyric-next;
-            Text { text: sml.one; color: Theme.text; font-size: root.part == "lyrics" ? 14px : 17px; font-weight: 700; overflow: elide; }
+            property <string> one: root.part == "clock" ? Ov.clock : Ov.up-for != "" ? Ov.up-for : "Not Live";
+            property <string> two: root.part == "clock" ? Ov.day : Ov.up-note;
+            Text { text: sml.one; color: Theme.text; font-size: 17px; font-weight: 700; overflow: elide; }
             if sml.two != "": Text { text: sml.two; color: Theme.muted; font-size: 12px; overflow: elide; }
         }
         if !root.pinned: OvPin { part: root.part; }
     }
-    if root.part == "notes": VerticalLayout {
-        spacing: 6px;
-        if !root.pinned: OvHead { text: "Notes"; part: "notes"; grip: root.grip; }
-        Flickable {
-            vertical-stretch: 1;
-            content-height: max(self.height, nin.preferred-height);
-            interactive: false;
-            nin := TextInput {
-                width: parent.width;
-                height: max(parent.height, self.preferred-height);
-                text <=> Ov.notes;
-                read-only: root.pinned;
-                enabled: !root.pinned;
-                color: Theme.text;
-                font-size: 13px;
-                wrap: word-wrap;
-                single-line: false;
-                changed has-focus => { Ov.noting = self.has-focus; if (self.has-focus) { Ov.act("focus"); } else { Ov.act("notes:" + self.text); } }
-                edited => { Ov.act("notes:" + self.text); }
-            }
-        }
-    }
-    if root.part == "notes" && Ov.notes == "" && !root.pinned: Text { y: 26px; x: 0; text: "Type a reminder here."; color: Theme.muted; font-size: 13px; }
 }
 
 // (the web page's card: its name, its address, how see-through it is; the page itself goes under them, from overlay.rs)
@@ -17572,6 +17666,78 @@ component OvWeb inherits VerticalLayout {
         }
     }
     if Ov.web == "": Text { text: "Type an address above, then press Enter. Your page shows here."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+}
+
+// (your notes once they're pinned: read only, as the notepad has them)
+component OvNotes inherits Rectangle {
+    clip: true;
+    VerticalLayout {
+        x: 0; y: 0;
+        width: parent.width;
+        height: self.preferred-height;
+        padding: 14px; padding-top: 10px;
+        for n in Ov.notes: HorizontalLayout {
+            opacity: n.done ? 0.55 : 1;
+            padding-left: n.deep * 20px;
+            padding-top: n.k == "h1" ? 4px : 1px;
+            spacing: 8px;
+            if n.k == "b" || n.k == "n" || n.k == "t": VerticalLayout {
+                width: 16px;
+                alignment: start;
+                Rectangle {
+                    height: 19px;
+                    if n.k == "b": Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; }
+                    if n.k == "n": Text { text: n.num + "."; color: Theme.accent; font-size: 14px; font-weight: 600; horizontal-alignment: right; }
+                    if n.k == "t": Rectangle { width: 14px; height: 14px; border-radius: 4px; border-width: n.done ? 0px : 2px; border-color: Theme.muted; background: n.done ? Theme.accent : transparent; if n.done: Glyph { d: Icons.check; width: 12px; height: 12px; fill: Theme.on-accent; } }
+                }
+            }
+            StyledText { horizontal-stretch: 1; min-height: 19px; text: n.words; default-color: Theme.text; default-font-size: n.k == "h1" ? 19px : n.k == "h2" ? 16px : 14px; }
+        }
+    }
+}
+
+// (another program's window: its card. The window itself is drawn over its middle by Windows, from overlay.rs)
+component OvWindow inherits VerticalLayout {
+    in property <string> part;
+    padding: 14px; padding-top: 12px; padding-bottom: 18px;
+    spacing: 10px;
+    OvHead { text: Ov.win-is == "pick" ? "Pick a Window" : Ov.win-title; part: root.part; grip: true; link: Ov.win-is == "pick" ? "" : "Change"; clicked => { Ov.act("winclear"); } }
+    if Ov.win-is == "pick": Flickable {
+        vertical-stretch: 1;
+        content-height: wl.preferred-height;
+        wl := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 4px;
+            if Ov.win-open.length == 0: Text { text: "No other windows are open. Open a program, and it shows here."; color: Theme.muted; font-size: 13px; wrap: word-wrap; }
+            for w in Ov.win-open: Rectangle {
+                height: 44px;
+                border-radius: 9px;
+                background: Theme.text.with-alpha(wot.has-hover ? 0.12 : 0.05);
+                VerticalLayout {
+                    padding-left: 12px; padding-right: 12px;
+                    alignment: center;
+                    Text { text: w.label; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+                    Text { text: w.icon; color: Theme.muted; font-size: 11px; overflow: elide; }
+                }
+                wot := TouchArea { mouse-cursor: pointer; clicked => { Ov.act("winpick:" + w.id); } }
+            }
+        }
+    }
+    if Ov.win-is != "pick": Rectangle {
+        vertical-stretch: 1;
+        border-radius: 6px;
+        background: Theme.text.with-alpha(0.05);
+        Text { width: parent.width - 24px; text: Ov.win-is == "small" ? "This window is minimized. Click here to open it." : Ov.win-is == "gone" ? "This window is closed. Open it again and it shows here." : Ov.win-is == "here" ? "" : "Click to switch to this window."; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+        if Ov.win-is != "here": TouchArea { mouse-cursor: pointer; clicked => { Ov.act("wingo"); } }
+    }
+}
+
+// (a card's corner: dragged to make it bigger or smaller)
+component OvCorner inherits Rectangle {
+    width: 20px; height: 20px;
+    Path { x: 5px; y: 5px; width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; commands: "M9.5 1L1 9.5M9.5 5.5L5.500 9.5"; stroke: cot.has-hover || cot.pressed ? Theme.text : Theme.muted; stroke-width: 1.5px; }
+    cot := TouchArea { mouse-cursor: nwse-resize; pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Ov.act("size"); } } }
 }
 
 // (the picker: what's on the overlay, added or taken off with a click, and what stays once it's closed)
@@ -17672,33 +17838,45 @@ export component OverlayWindow inherits Window {
     always-on-top: true;
     title: "OmniPulse Overlay";
     default-font-family: "Segoe UI Variable Text";
-    background: root.part == "dim" ? #05030b : Theme.bg;
+    // (only the words: this colour isn't drawn, from overlay.rs)
+    property <bool> bare: root.part == "lyrics" && root.pinned && !Ov.lyr-card;
+    background: root.part == "dim" ? #05030b : root.bare ? #010203 : Theme.bg;
     preferred-width: 372px;
     preferred-height: 800px;
     forward-focus: keys;
     keys := FocusScope { width: 0; height: 0; key-pressed(e) => { if (e.text == Key.Escape) { Ov.act("close"); return accept; } return reject; } }
     if root.part == "dim" && root.cards: TouchArea { clicked => { Ov.act("close"); } }
+    // (a card's moved by any part of it that isn't for clicking)
+    if !root.pinned && root.part != "all" && root.part != "strip" && root.part != "dim" && root.part != "add" && root.part != "bar": TouchArea { mouse-cursor: move; pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Ov.act("drag"); } } }
     if root.part == "add": OvAdd { }
     if root.part == "web" && !root.pinned: OvWeb { width: 100%; height: 100%; }
+    // (the notepad: its page goes under its name; pinned, it's drawn here)
+    if root.part == "notes" && !root.pinned: VerticalLayout { padding: 14px; padding-top: 12px; alignment: start; OvHead { text: Ov.note-saving ? "Notepad  ·  Saving..." : "Notepad  ·  Saved on This PC"; part: "notes"; grip: true; } }
+    if root.part == "notes" && root.pinned: OvNotes { width: 100%; height: 100%; }
+    if (root.part == "window" || root.part == "window2" || root.part == "window3") && !root.pinned: OvWindow { part: root.part; width: 100%; height: 100%; }
     // (the cards' own bar: what it is, adding to it, its settings, closing it)
     if root.part == "bar": HorizontalLayout {
         padding-left: 18px; padding-right: 8px;
         spacing: 8px;
-        Text { horizontal-stretch: 1; text: "Drag a card by its name to move it."; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        Text { horizontal-stretch: 1; text: Ov.seen ? "Your viewers can see the overlay. Click the eye to hide it." : "Drag a card by its name to move it."; color: Ov.seen ? Theme.accent : Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; }
         VerticalLayout { alignment: center; Pill { label: "Add to Overlay"; on: true; clicked => { Ov.act("add"); } } }
+        VerticalLayout { alignment: center; IconButton { d: Ov.seen ? Ov.eye : Ov.eye-off; size: 32px; tint: Ov.seen ? Theme.accent : Theme.muted; clicked => { Ov.act("seen"); } } }
         VerticalLayout { alignment: center; IconButton { d: Icons.gear; size: 32px; clicked => { Ov.act("edit"); } } }
         VerticalLayout { alignment: center; IconButton { d: Icons.fit; size: 32px; clicked => { Ov.act("wide"); } } }
         VerticalLayout { alignment: center; IconButton { d: Icons.close; size: 32px; clicked => { Ov.act("close"); } } }
     }
     // (a part that's been added: its own card, or pinned)
-    if root.part == "clock" || root.part == "live" || root.part == "lyrics" || root.part == "notes": VerticalLayout {
+    if root.part == "clock" || root.part == "live": VerticalLayout {
         padding-left: 16px; padding-right: 16px;
-        padding-top: root.part == "notes" ? 12px : 0px;
-        padding-bottom: root.part == "notes" ? 10px : 0px;
-        alignment: root.part == "notes" ? stretch : center;
-        OvSmall { part: root.part; pinned: root.pinned; grip: true; vertical-stretch: 1; height: root.part == "notes" ? root.height - 22px : self.preferred-height; }
+        alignment: center;
+        OvSmall { part: root.part; pinned: root.pinned; height: self.preferred-height; }
     }
-    if root.part != "dim": Rectangle { background: @linear-gradient(160deg, Theme.accent-2.with-alpha(0.10) 0%, transparent 45%, Theme.accent.with-alpha(0.08) 100%); }
+    if root.part == "lyrics": VerticalLayout {
+        padding-left: 16px; padding-right: 16px;
+        alignment: center;
+        OvLyrics { pinned: root.pinned; }
+    }
+    if root.part != "dim" && !root.bare: Rectangle { background: @linear-gradient(160deg, Theme.accent-2.with-alpha(0.10) 0%, transparent 45%, Theme.accent.with-alpha(0.08) 100%); }
     if root.part == "all": VerticalLayout {
         // (its head: kept open, the whole app, closed)
         HorizontalLayout {
@@ -17707,7 +17885,8 @@ export component OverlayWindow inherits Window {
             padding-top: 8px;
             height: 38px;
             spacing: 2px;
-            Text { horizontal-stretch: 1; text: "OmniPulse"; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; text: Ov.seen ? "Viewers can see this" : "OmniPulse"; color: Ov.seen ? Theme.accent : Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+            IconButton { d: Ov.seen ? Ov.eye : Ov.eye-off; size: 30px; tint: Ov.seen ? Theme.accent : Theme.muted; clicked => { Ov.act("seen"); } }
             IconButton { d: Icons.add; size: 30px; clicked => { Ov.act("add"); } }
             IconButton { d: Icons.pin; size: 30px; tint: Ov.held ? Theme.accent : Theme.muted; clicked => { Ov.act("hold"); } }
             IconButton { d: Icons.fit; size: 30px; clicked => { Ov.act("wide"); } }
@@ -17726,12 +17905,14 @@ export component OverlayWindow inherits Window {
                 if Ov.has-next: OvLineRule { }
                 if Ov.has-keys: VerticalLayout { padding: 16px; padding-top: 12px; padding-bottom: 14px; OvKeys { cols: 4; tall: 56px; wide: root.width - 32px; } }
                 if Ov.has-keys: OvLineRule { }
-                for x in [{ p: "lyrics", on: Ov.has-lyrics }, { p: "live", on: Ov.has-live }, { p: "clock", on: Ov.has-clock }, { p: "notes", on: Ov.has-notes }]: VerticalLayout {
+                if Ov.has-lyrics: VerticalLayout { padding: 16px; padding-top: 12px; padding-bottom: 12px; OvLyrics { } }
+                if Ov.has-lyrics: OvLineRule { }
+                for x in [{ p: "live", on: Ov.has-live }, { p: "clock", on: Ov.has-clock }]: VerticalLayout {
                     if x.on: VerticalLayout { padding: 16px; padding-top: 8px; padding-bottom: 8px; OvSmall { part: x.p; } }
                     if x.on: OvLineRule { }
                 }
                 // (all of it taken off: how to put some back)
-                if !Ov.has-music && !Ov.has-next && !Ov.has-keys && !Ov.has-chat && !Ov.has-alerts && !Ov.has-lyrics && !Ov.has-live && !Ov.has-clock && !Ov.has-notes && !Ov.has-web: VerticalLayout { padding: 16px; Text { text: "There's nothing on the overlay. Click + above to add something."; color: Theme.muted; font-size: 13px; wrap: word-wrap; } }
+                if !Ov.has-music && !Ov.has-next && !Ov.has-keys && !Ov.has-chat && !Ov.has-alerts && !Ov.has-lyrics && !Ov.has-live && !Ov.has-clock && !Ov.has-notes && !Ov.has-web && !Ov.has-window: VerticalLayout { padding: 16px; Text { text: "There's nothing on the overlay. Click + above to add something."; color: Theme.muted; font-size: 13px; wrap: word-wrap; } }
             }
         }
         if Ov.has-alerts: VerticalLayout {
@@ -17846,6 +18027,9 @@ export component OverlayWindow inherits Window {
         if !root.pinned: OvPin { part: "alerts"; }
     }
     if !root.pinned && (root.part == "alerts" || (!root.cards && (root.part == "music" || root.part == "keys"))): TouchArea { x: 0; width: parent.width - 70px; mouse-cursor: move; pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { Ov.act("drag"); } } }
+    // (another program's window can't be kept out of a recording of the whole screen: said where it is)
+    if !root.pinned && Ov.win-is == "here" && !Ov.seen && (root.part == "window" || root.part == "window2" || root.part == "window3"): Text { x: 12px; y: root.height - 18px; width: root.width - 40px; height: 18px; text: "Viewers can see this window if you capture your whole screen."; color: Theme.muted; font-size: 11px; vertical-alignment: center; overflow: elide; }
+    if !root.pinned && (root.part == "web" || root.part == "notes" || root.part == "window" || root.part == "window2" || root.part == "window3" || root.part == "chat" || (root.part == "lyrics" && !Ov.lyr-edit)): OvCorner { x: root.width - 20px; y: root.height - 20px; }
     // (its edge, over everything: seen against a dark game)
-    if root.part != "dim": Rectangle { border-width: 1px; border-color: Theme.text.with-alpha(0.12); border-radius: 8px; }
+    if root.part != "dim" && !root.bare: Rectangle { border-width: 1px; border-color: Theme.text.with-alpha(0.12); border-radius: 8px; }
 }

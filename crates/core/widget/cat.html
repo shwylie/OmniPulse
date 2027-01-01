@@ -64,7 +64,7 @@
     bunny: { base: "#f3e9e2", two: "#ffffff", ears: "long", inner: "#f5b3bd", mark: "muzzle", nose: "#e88997", tail: "puff", cry: "SQUEAK!" },
     fox: { base: "#ee8b43", two: "#fff6ea", ears: "tall", tips: "#463a3a", mark: "cheeks", socks: "#463a3a", nose: "#2a2226", tail: "brush", ends: ["#fff6ea", "0 158 400"], cry: "YIP!" },
     bear: { base: "#ad7a52", two: "#ecd2ab", ears: "round", inner: "#ecd2ab", mark: "snout", nose: "#2a2226", cry: "ROAR!" },
-    panda: { base: "#ffffff", two: "#35323e", ears: "round", ear: "#35323e", mark: "patch2", socks: "#35323e", nose: "#2a2226", eyes: true, cry: "ROAR!" },
+    panda: { base: "#ffffff", two: "#35323e", ears: "round", ear: "#35323e", mark: "patch2", socks: "#35323e", arm: "#35323e", nose: "#2a2226", eyes: true, cry: "ROAR!" },
     redpanda: { base: "#cf6236", two: "#fff3e2", ears: "round", ear: "#cf6236", inner: "#fff3e2", mark: "redp", socks: "#4a2f2b", nose: "#2a2226", tail: "brush", ends: ["#8f3f22", "0 62 14 34 14 34 14 34 14 400"] },
     raccoon: { base: "#a3a7b3", two: "#3f3d4a", ears: "round2", inner: "#e6e8ee", mark: "racc", socks: "#3f3d4a", nose: "#2a2226", eyes: true, tail: "brush", ends: ["#3f3d4a", "0 62 14 34 14 34 14 34 14 400"] },
     hamster: { base: "#f0bd7c", two: "#fffaf0", ears: "tiny", inner: "#f3a7a0", mark: "ham", nose: "#e88997", cry: "SQUEAK!" },
@@ -248,7 +248,7 @@
     P.beam = { dim, runs, drawn: el(bm, "path", { fill: "#ffffff" }) };
     const shape = (g, ids) => ids.forEach((id) => el(g, "use", { href: "#" + id }));
     const glowBack = el(el(all, "g", { "clip-path": "url(#above)", class: "off" }), "g", { filter: "url(#neon)" });
-    shape(glowBack, ["pet", "arm0", "arm1", "worn"]);
+    shape(glowBack, ["pet", "arm0", "arm1", "held", "worn"]);
     const seen = el(all, "g", { "clip-path": "url(#above)", id: "pet" });
     if (F.tail) {
       const t = { fill: "none", "stroke-linecap": "round" };
@@ -322,31 +322,32 @@
     if (F.gills) for (const [x, y, k] of [[300, 236, 0], [556, 306, 1]]) for (const a of k ? [-62, -28, 6] : [-176, -142, -108]) { const g = el(P.head, "g", { transform: `translate(${x} ${y}) rotate(${a})` }); P.head.insertBefore(g, back); const d = "M 0 -15 C 40 -20 66 -14 92 -4 Q 100 4 90 10 C 62 18 36 18 0 15 Z"; el(g, "path", Object.assign({ d }, fat)); el(g, "path", { d, fill: F.gills }); el(g, "path", { d: "M 34 -30 L 40 -14 M 58 -28 L 60 -12 M 34 30 L 38 14 M 58 28 L 58 12", stroke: L, "stroke-width": 9, "stroke-linecap": "round" }); }
     el(body, "path", { d: LOAF });
     // (its markings, flat)
-    const marks = P.marks = el(el(el(back, "g", { "clip-path": "url(#body)" }), "g"), "g"), two = F.two, add = (d, fill) => el(marks, "path", { d, fill: fill || two });
+    // (its coat's stay put as it spins in its chair; its face's go around with its face)
+    const skin = el(el(back, "g", { "clip-path": "url(#body)" }), "g"), coat = P.coat = el(skin, "g"), marks = P.marks = el(skin, "g"), two = F.two, add = (d, fill) => el(marks, "path", { d, fill: fill || two }), fur = (d, fill) => el(coat, "path", { d, fill: fill || two });
     // (a crab's shell, under its belly)
     if (F.shell) {
       const on = F.line, deep = F.deep, PRISM = ["#ff6b6b", "#ffa34d", "#ffe15c", "#5fd98a", "#4fc3f2", "#8a6bff", "#e86fd0"];
-      if (F.shell === "sheen") add("M 300 110 L 352 110 L 262 330 L 210 330 Z M 372 110 L 390 110 L 300 330 L 282 330 Z M 560 150 L 606 150 L 520 380 L 474 380 Z", on);
-      if (F.shell === "gem") { add("M 372 110 L 300 206 L 180 190 L 180 110 Z M 300 206 L 446 206 L 420 300 L 326 300 Z M 446 206 L 580 170 L 700 260 L 540 306 Z", on); add("M 180 190 L 300 206 L 326 300 L 190 330 Z M 446 206 L 540 306 L 420 300 Z M 540 306 L 700 260 L 720 420 L 600 430 Z", deep); add("M 300 206 L 372 110 L 446 206 Z", two); }
-      if (F.shell === "dots") for (const [x, y, q] of [[326, 190, 7], [372, 168, 5], [362, 214, 9], [470, 196, 6], [542, 268, 7], [482, 276, 9], [286, 246, 6], [556, 348, 8], [520, 200, 5], [590, 420, 6]]) el(marks, "circle", { cx: x, cy: y, r: q, fill: on });
-      if (F.shell === "chrome") { add("M 180 214 Q 380 176 720 268 L 720 292 Q 380 206 180 240 Z", deep); add("M 180 240 Q 380 206 720 292 L 720 330 Q 380 236 180 268 Z", on); add("M 180 110 L 720 110 L 720 200 Q 420 130 180 176 Z", two); }
-      if (F.shell === "peak") { add("M 180 100 L 720 100 L 720 330 C 600 290 540 220 462 196 C 420 190 398 214 372 246 C 346 214 324 190 290 196 C 262 206 240 240 200 300 Z", on); }
-      if (F.shell === "fire") { add("M 180 480 L 190 300 C 214 322 222 300 218 262 C 252 282 254 304 262 318 C 282 296 282 262 270 226 C 316 250 320 292 326 312 C 346 296 350 268 346 240 C 384 262 392 292 398 314 C 420 292 422 250 412 218 C 458 246 466 288 468 318 C 488 302 494 280 490 254 C 526 276 532 312 536 336 C 566 322 572 300 570 270 C 612 310 620 380 640 480 Z", on); add("M 180 480 L 200 340 C 224 350 232 340 234 316 C 260 334 266 350 284 352 C 302 340 306 322 304 304 C 334 322 342 344 360 350 C 384 338 390 322 388 306 C 420 322 430 346 444 352 C 468 342 476 326 476 312 C 508 332 520 362 540 372 C 560 366 566 350 568 334 C 596 370 604 420 620 480 Z", deep); }
-      if (F.shell === "drip") add("M 180 100 L 720 100 L 720 330 C 690 346 664 340 654 312 C 646 290 628 292 622 312 C 614 352 586 352 578 312 C 570 262 548 240 528 246 C 508 252 512 292 494 292 C 476 292 482 244 466 222 C 450 204 432 206 426 222 C 420 240 400 240 396 222 C 388 196 352 192 340 212 C 332 230 336 262 320 262 C 302 262 308 224 290 220 C 268 218 268 284 250 284 C 232 284 236 246 210 250 L 180 260 Z", on);
-      if (F.shell === "nebula") { add("M 180 250 C 230 180 320 232 380 190 C 440 150 520 176 560 236 C 610 300 680 290 720 340 L 720 430 C 640 400 560 400 520 330 C 484 276 420 262 360 276 C 290 292 240 330 180 330 Z", on); add("M 420 190 C 470 176 520 206 536 256 C 560 310 620 320 660 360 C 590 372 530 340 506 286 C 490 246 450 232 420 190 Z M 220 268 C 250 236 300 246 330 236 C 310 272 260 290 220 300 Z", deep); }
-      if (F.shell === "kaleido") [[372, 236], [560, 330]].forEach(([x, y], n) => { for (let k = 0; k < 12; k++) { const at = (a, q) => `${(x + Math.cos(a) * q).toFixed(1)} ${(y + Math.sin(a) * q).toFixed(1)}`, a = k * Math.PI / 6, far = n ? 104 : 300; add(`M ${at(a, 0)} L ${at(a, far)} L ${at(a + Math.PI / 6, far)} Z`, ["#ff5f8f", "#ffb33d", "#7a5cff", "#33c5e8"][k % 4]); add(`M ${at(a, far * 0.3)} L ${at(a + Math.PI / 12, far * 0.5)} L ${at(a + Math.PI / 6, far * 0.3)} L ${at(a + Math.PI / 12, far * 0.2)} Z`, ["#ffe27a", "#7ff0c0"][k % 2]); } });
+      if (F.shell === "sheen") fur("M 300 110 L 352 110 L 262 330 L 210 330 Z M 372 110 L 390 110 L 300 330 L 282 330 Z M 560 150 L 606 150 L 520 380 L 474 380 Z", on);
+      if (F.shell === "gem") { fur("M 372 110 L 300 206 L 180 190 L 180 110 Z M 300 206 L 446 206 L 420 300 L 326 300 Z M 446 206 L 580 170 L 700 260 L 540 306 Z", on); fur("M 180 190 L 300 206 L 326 300 L 190 330 Z M 446 206 L 540 306 L 420 300 Z M 540 306 L 700 260 L 720 420 L 600 430 Z", deep); fur("M 300 206 L 372 110 L 446 206 Z", two); }
+      if (F.shell === "dots") for (const [x, y, q] of [[326, 190, 7], [372, 168, 5], [362, 214, 9], [470, 196, 6], [542, 268, 7], [482, 276, 9], [286, 246, 6], [556, 348, 8], [520, 200, 5], [590, 420, 6]]) el(coat, "circle", { cx: x, cy: y, r: q, fill: on });
+      if (F.shell === "chrome") { fur("M 180 214 Q 380 176 720 268 L 720 292 Q 380 206 180 240 Z", deep); fur("M 180 240 Q 380 206 720 292 L 720 330 Q 380 236 180 268 Z", on); fur("M 180 110 L 720 110 L 720 200 Q 420 130 180 176 Z", two); }
+      if (F.shell === "peak") { fur("M 180 100 L 720 100 L 720 330 C 600 290 540 220 462 196 C 420 190 398 214 372 246 C 346 214 324 190 290 196 C 262 206 240 240 200 300 Z", on); }
+      if (F.shell === "fire") { fur("M 180 480 L 190 300 C 214 322 222 300 218 262 C 252 282 254 304 262 318 C 282 296 282 262 270 226 C 316 250 320 292 326 312 C 346 296 350 268 346 240 C 384 262 392 292 398 314 C 420 292 422 250 412 218 C 458 246 466 288 468 318 C 488 302 494 280 490 254 C 526 276 532 312 536 336 C 566 322 572 300 570 270 C 612 310 620 380 640 480 Z", on); fur("M 180 480 L 200 340 C 224 350 232 340 234 316 C 260 334 266 350 284 352 C 302 340 306 322 304 304 C 334 322 342 344 360 350 C 384 338 390 322 388 306 C 420 322 430 346 444 352 C 468 342 476 326 476 312 C 508 332 520 362 540 372 C 560 366 566 350 568 334 C 596 370 604 420 620 480 Z", deep); }
+      if (F.shell === "drip") fur("M 180 100 L 720 100 L 720 330 C 690 346 664 340 654 312 C 646 290 628 292 622 312 C 614 352 586 352 578 312 C 570 262 548 240 528 246 C 508 252 512 292 494 292 C 476 292 482 244 466 222 C 450 204 432 206 426 222 C 420 240 400 240 396 222 C 388 196 352 192 340 212 C 332 230 336 262 320 262 C 302 262 308 224 290 220 C 268 218 268 284 250 284 C 232 284 236 246 210 250 L 180 260 Z", on);
+      if (F.shell === "nebula") { fur("M 180 250 C 230 180 320 232 380 190 C 440 150 520 176 560 236 C 610 300 680 290 720 340 L 720 430 C 640 400 560 400 520 330 C 484 276 420 262 360 276 C 290 292 240 330 180 330 Z", on); fur("M 420 190 C 470 176 520 206 536 256 C 560 310 620 320 660 360 C 590 372 530 340 506 286 C 490 246 450 232 420 190 Z M 220 268 C 250 236 300 246 330 236 C 310 272 260 290 220 300 Z", deep); }
+      if (F.shell === "kaleido") [[372, 236], [560, 330]].forEach(([x, y], n) => { for (let k = 0; k < 12; k++) { const at = (a, q) => `${(x + Math.cos(a) * q).toFixed(1)} ${(y + Math.sin(a) * q).toFixed(1)}`, a = k * Math.PI / 6, far = n ? 104 : 300; fur(`M ${at(a, 0)} L ${at(a, far)} L ${at(a + Math.PI / 6, far)} Z`, ["#ff5f8f", "#ffb33d", "#7a5cff", "#33c5e8"][k % 4]); fur(`M ${at(a, far * 0.3)} L ${at(a + Math.PI / 12, far * 0.5)} L ${at(a + Math.PI / 6, far * 0.3)} L ${at(a + Math.PI / 12, far * 0.2)} Z`, ["#ffe27a", "#7ff0c0"][k % 2]); } });
       if (F.shell === "kaleido") el(marks, "ellipse", { cx: 364, cy: 262 + gap, rx: 50, ry: 27, fill: two });
-      if (F.shell === "prism") PRISM.concat(PRISM).forEach((c, k) => add(`M ${176 + k * 46} 100 L ${223 + k * 46} 100 L ${103 + k * 46} 500 L ${56 + k * 46} 500 Z`, c));
-      if (F.stars) for (const [x, y, q] of [[290, 206, 15], [416, 176, 11], [508, 232, 17], [574, 312, 12], [446, 238, 8], [252, 262, 8], [610, 384, 10]]) add(`M ${x} ${y - q} Q ${x + q * 0.16} ${y - q * 0.16} ${x + q} ${y} Q ${x + q * 0.16} ${y + q * 0.16} ${x} ${y + q} Q ${x - q * 0.16} ${y + q * 0.16} ${x - q} ${y} Q ${x - q * 0.16} ${y - q * 0.16} ${x} ${y - q} Z`, F.stars);
+      if (F.shell === "prism") PRISM.concat(PRISM).forEach((c, k) => fur(`M ${176 + k * 46} 100 L ${223 + k * 46} 100 L ${103 + k * 46} 500 L ${56 + k * 46} 500 Z`, c));
+      if (F.stars) for (const [x, y, q] of [[290, 206, 15], [416, 176, 11], [508, 232, 17], [574, 312, 12], [446, 238, 8], [252, 262, 8], [610, 384, 10]]) fur(`M ${x} ${y - q} Q ${x + q * 0.16} ${y - q * 0.16} ${x + q} ${y} Q ${x + q * 0.16} ${y + q * 0.16} ${x} ${y + q} Q ${x - q * 0.16} ${y + q * 0.16} ${x - q} ${y} Q ${x - q * 0.16} ${y - q * 0.16} ${x} ${y - q} Z`, F.stars);
     }
-    if (F.mark === "stripes") el(marks, "path", { d: "M 398 130 L 396 176 M 432 130 L 426 184 M 466 130 L 456 176 M 640 262 L 566 262 M 650 296 L 574 292 M 650 330 L 584 322", stroke: two, "stroke-width": 11, "stroke-linecap": "round", fill: "none" });
-    else if (F.mark === "patches") { add("M 200 330 C 200 160 300 120 372 130 C 372 200 350 226 304 230 C 274 236 262 270 250 330 Z"); add("M 720 460 C 560 420 536 350 556 300 C 506 260 476 190 500 120 L 700 170 Z", F.three); }
+    if (F.mark === "stripes") el(coat, "path", { d: "M 398 130 L 396 176 M 432 130 L 426 184 M 466 130 L 456 176 M 640 262 L 566 262 M 650 296 L 574 292 M 650 330 L 584 322", stroke: two, "stroke-width": 11, "stroke-linecap": "round", fill: "none" });
+    else if (F.mark === "patches") { fur("M 200 330 C 200 160 300 120 372 130 C 372 200 350 226 304 230 C 274 236 262 270 250 330 Z"); fur("M 720 460 C 560 420 536 350 556 300 C 506 260 476 190 500 120 L 700 170 Z", F.three); }
     else if (F.mark === "mask") el(marks, "ellipse", { cx: 368, cy: 266, rx: 78, ry: 44, fill: two });
     else if (F.mark === "blaze") add("M 392 120 C 384 180 364 210 336 236 C 304 266 312 318 372 318 C 440 318 440 262 412 236 C 398 212 408 180 420 120 Z");
     else if (F.mark === "collie") { add("M 398 120 C 392 180 380 210 350 240 C 318 268 326 318 372 318 C 424 318 428 268 404 240 C 394 212 402 180 410 120 Z"); add("M 200 700 C 220 420 236 330 262 330 C 300 336 330 352 372 350 C 430 352 470 340 520 352 C 560 366 590 420 600 700 Z"); }
-    else if (F.mark === "saddle") { add("M 470 100 C 500 190 540 250 610 300 L 640 420 C 660 460 690 520 720 520 L 740 200 Z"); el(marks, "ellipse", { cx: 366, cy: 278 + gap, rx: 60, ry: 38, fill: two }); }
+    else if (F.mark === "saddle") { fur("M 470 100 C 500 190 540 250 610 300 L 640 420 C 660 460 690 520 720 520 L 740 200 Z"); el(marks, "ellipse", { cx: 366, cy: 278 + gap, rx: 60, ry: 38, fill: two }); }
     else if (F.mark === "cheeks") add("M 262 640 C 236 380 240 226 294 218 C 330 214 352 232 372 206 C 392 232 420 214 462 220 C 520 230 540 280 720 300 L 720 700 L 120 700 Z");
-    else if (F.mark === "spots") for (const [x, y, a, b] of [[330, 186, 14, 11], [410, 172, 11, 9], [500, 196, 15, 12], [536, 256, 11, 14], [270, 252, 10, 12], [560, 312, 15, 12]]) el(marks, "ellipse", { cx: x, cy: y, rx: a, ry: b, fill: two });
+    else if (F.mark === "spots") for (const [x, y, a, b] of [[330, 186, 14, 11], [410, 172, 11, 9], [500, 196, 15, 12], [536, 256, 11, 14], [270, 252, 10, 12], [560, 312, 15, 12]]) el(coat, "ellipse", { cx: x, cy: y, rx: a, ry: b, fill: two });
     else if (F.mark === "snout") el(marks, "ellipse", { cx: 362, cy: 258 + gap, rx: 54, ry: 37, fill: two });
     else if (F.mark === "patch2") { el(marks, "ellipse", { cx: 306, cy: 256, rx: 34, ry: 42, fill: two, transform: "rotate(24 306 256)" }); el(marks, "ellipse", { cx: 442, cy: 256, rx: 34, ry: 42, fill: two, transform: "rotate(-24 442 256)" }); }
     else if (F.mark === "redp") { add("M 262 190 C 284 178 316 184 322 208 C 306 214 282 222 262 226 Z M 486 190 C 464 178 432 184 426 208 C 442 214 466 222 486 226 Z"); el(marks, "ellipse", { cx: 362, cy: 258 + gap, rx: 52, ry: 34, fill: two }); add("M 262 262 C 288 262 302 290 300 330 L 230 330 Z M 486 262 C 460 262 446 290 448 330 L 520 330 Z"); }
@@ -357,8 +358,8 @@
       for (const x of [306, 442]) el(marks, "ellipse", { cx: x, cy: 222, rx: 20, ry: 11, fill: two });
       const S = "#33293a";
       add("M 364 120 L 384 120 L 375 214 Z M 322 130 L 344 124 L 352 190 Z M 404 124 L 426 130 L 397 190 Z", S);
-      add("M 200 236 L 276 250 L 200 258 Z M 200 276 L 284 282 L 200 300 Z M 560 226 L 474 250 L 560 252 Z M 570 270 L 466 282 L 566 296 Z", S);
-      add("M 660 306 L 560 322 L 660 334 Z M 670 354 L 550 362 L 670 382 Z M 680 402 L 562 404 L 680 430 Z", S);
+      fur("M 200 236 L 276 250 L 200 258 Z M 200 276 L 284 282 L 200 300 Z M 560 226 L 474 250 L 560 252 Z M 570 270 L 466 282 L 566 296 Z", S);
+      fur("M 660 306 L 560 322 L 660 334 Z M 670 354 L 550 362 L 670 382 Z M 680 402 L 562 404 L 680 430 Z", S);
     }
     else if (F.mark === "belly") { add("M 200 700 C 220 420 232 316 288 300 C 330 292 420 292 462 300 C 520 316 540 400 560 700 Z"); for (const x of [262, 486]) el(marks, "ellipse", { cx: x, cy: 282, rx: 22, ry: 13, fill: "#f59fb0" }); }
     else if (F.mark === "peng") add("M 372 226 C 344 188 262 194 254 262 C 250 420 230 560 220 700 L 540 700 C 520 560 500 420 490 262 C 482 194 400 188 372 226 Z");
@@ -367,6 +368,9 @@
     else if (F.mark === "dolphin") add("M 180 700 C 214 420 236 316 292 292 C 340 276 402 276 452 292 C 514 316 548 420 580 700 Z");
     else if (F.mark === "capy") el(marks, "ellipse", { cx: 362, cy: 258 + gap, rx: 62, ry: 42, fill: two });
     else if (F.mark === "muzzle") el(marks, "ellipse", { cx: 366, cy: (F.dog ? 276 : 266) + gap * 0.8, rx: F.dog ? 66 : 48, ry: (F.dog ? 36 : 25) + gap * 0.25, fill: two });
+    // (its shoulders, in its arms' colour: an arm comes out of its side, whatever colour its chest is)
+    const ARM = F.arm || F.base;
+    if (F.arm || ["cheeks", "collie", "ham", "belly", "peng", "dolphin"].includes(F.mark)) for (const d of ["M 740 280 L 660 322 C 590 318 508 330 489 384 L 482 700 L 740 700 Z", "M 150 300 L 232 318 C 262 326 298 352 302 400 L 304 700 L 150 700 Z"]) el(skin, "path", { d, fill: ARM });
     if (over) for (const i of [0, 1]) { ear(front, i, kind === "curls" ? fat : Object.assign({}, st, { fill: F.ear || F.base })); if (kind === "curls") ear(front, i, { fill: F.ear }); }
 
     // its face: two dots and a little w
@@ -426,7 +430,7 @@
     const UP = (BED ? "M 501 560" : "M 501 480") + (F.claws ? " L 503 424 C 504 396 520 384 546 384 C 574 384 588 396 594 412" : " L 501 424 C 490 370 500 304 540 299 C 572 296 590 340 598 380");
     P.up = [0, 1].map((s) => {
       const g = el(el(seen, "g", { transform: s ? null : "translate(-324 -58)" }), "g");
-      el(g, "path", { d: UP + (BED ? " L 604 560 L 501 560 Z" : " L 604 500 L 501 500 Z"), fill: F.base });
+      el(g, "path", { d: UP + (BED ? " L 604 560 L 501 560 Z" : " L 604 500 L 501 500 Z"), fill: ARM });
       if (!F.claws) el(g, "path", { d: "M 499 392 C 494 356 506 304 540 299 C 570 296 587 332 596 372 Q 548 404 499 392 Z", fill: sock });
       el(g, "path", { d: UP, fill: "none", stroke: L, "stroke-width": W, "stroke-linecap": "round" });
       el(g, "ellipse", { cx: 544, cy: 385, rx: 14, ry: 18, fill: pads, transform: "rotate(-12 544 385)" });
@@ -485,7 +489,7 @@
     P.back = el(seen, "g", { class: "off" }); seen.insertBefore(P.back, P.cat);
     el(P.back, "path", { d: "M 286 262 L 206 230 L 200 246 L 280 282 Z", fill: "#fffaf0", stroke: L, "stroke-width": 6, "stroke-linejoin": "round" });
     P.tip = el(P.back, "path", { d: "M 212 230 L 194 222 Q 184 230 187 241 L 205 250 Z", fill: "#ff7a2f", stroke: L, "stroke-width": 6, "stroke-linejoin": "round" });
-    P.faceMarks = ["mask", "muzzle", "blaze", "cheeks", "collie"].includes(F.mark) || !!WILD[o.animal];
+    P.faceMarks = ["mask", "muzzle", "blaze", "cheeks", "collie", "saddle"].includes(F.mark) || !!WILD[o.animal];
     if (o.drool !== false) P.drool = [el(mouth, "path", { fill: "#9fdcff", stroke: L, "stroke-width": 4, "stroke-linejoin": "round", class: "off" })];
 
     // (its blanket, up to its chin while it sleeps; and the front of its bed, over it)
@@ -528,13 +532,17 @@
     P.glow = [glowBack, glowOn];
     // its arms, down on the table: over what they're on
     P.arms = [0, 1].map((s) => {
-      const g = el(all, "g", { id: "arm" + s }), a = { g, fill: el(g, "path", { fill: F.base }) };
-      a.sock = sock !== F.base ? el(g, "path", { fill: sock }) : null;
+      const g = el(all, "g", { id: "arm" + s }), a = { g, fill: el(g, "path", { fill: ARM }), fold: ARM !== "#ffffff" };
+      // (its sock: as much of the arm as the clip lets through)
+      a.sock = sock !== ARM ? el(g, "path", { fill: sock, "clip-path": `url(#sleeve${s})` }) : null;
+      if (a.sock) a.cut = el(el(defs, "clipPath", { id: "sleeve" + s }), "path");
       a.line = el(g, "path", { fill: "none", stroke: L, "stroke-width": W, "stroke-linecap": "round", "stroke-linejoin": "round" });
       a.claw = claw(g, 0, 0, 1.08);
       return a;
     });
     // (what it's wearing goes with its head; glasses with its face)
+    // (what's in its mouth hangs over the desk's edge, not down behind it: its place out here, moved as its mouth is)
+    P.held = el(all, "g", { id: "held" }); P.heldFace = el(P.held, "g"); P.heldMouth = el(P.heldFace, "g", { "clip-path": "url(#lips)" }); P.jawHome = P.jaw.parentNode;
     P.on = el(all, "g", { id: "worn" });
     P.earOf = { kind, over, d: EARS[kind], fill: (i) => over ? F.ear || F.base : earIn(i) };
     wear(o, c1, c2, L, eyeAt, eyeY);
@@ -762,7 +770,7 @@
   function hat(w, c1, c2, L, st, pale) {
     if (!w || w === "none") return;
     // (how big each is, across and up: they sit on top of its head, between its ears. Only the beanie's pulled down over it)
-    const [ax, ay, up] = { beanie: [0.84, 0.76, 6], santa: [1, 1, 0], nightcap: [1, 1, 0], crown: [0.46, 0.56, -20], cowboy: [0.52, 0.6, -30], wizard: [0.5, 0.6, -30], tophat: [0.5, 0.56, -28], chef: [0.52, 0.6, -24], propeller: [0.5, 0.62, -24] }[w] || [0.84, 0.84, -4], at = F.frog ? { beanie: 0.33, santa: 0.4, nightcap: 0.4 }[w] || 0.5 : 1;
+    const [ax, ay, up] = { beanie: [0.82, 0.74, -4], santa: [0.96, 0.96, -8], nightcap: [0.96, 0.96, -8], crown: [0.46, 0.56, -26], cowboy: [0.5, 0.58, -40], wizard: [0.48, 0.58, -40], tophat: [0.48, 0.54, -38], chef: [0.5, 0.58, -32], propeller: [0.5, 0.62, -34] }[w] || [0.84, 0.84, -4], at = F.frog ? { beanie: 0.33, santa: 0.4, nightcap: 0.4 }[w] || 0.5 : 1;
     // (a frog's is a small one, between its eyes)
     const sx = ax * at, sy = ay * at;
     st = Object.assign({}, st, { "stroke-width": +(W / Math.sqrt(sx * sy)).toFixed(1) });
@@ -1089,11 +1097,15 @@
     const n1 = (v) => v.toFixed(2), a0 = c - 52, b0 = c + 50, ay = edge(a0) - 7, by = edge(b0) - 10, h = y - ay;
     const d = full ? `M ${n1(a0)} ${n1(ay)} C ${n1(lerp(a0, x - 34, 0.35))} ${n1(ay + h * 0.4)} ${n1(x - 39)} ${n1(y - h * 0.42)} ${n1(x - 37)} ${n1(y - 26)} C ${n1(x - 34)} ${n1(y + 9)} ${n1(x + 31)} ${n1(y + 9)} ${n1(x + 36)} ${n1(y - 24)} C ${n1(x + 42)} ${n1(y - h * 0.4)} ${n1(lerp(b0, x + 40, 0.25))} ${n1(by + h * 0.3)} ${n1(b0)} ${n1(by)}`
       : `M ${n1(a0)} ${n1(ay)} C ${n1(a0 + 4)} ${n1(ay + h * 0.55)} ${n1(x - 34)} ${n1(y)} ${n1(x)} ${n1(y)} C ${n1(x + 32)} ${n1(y)} ${n1(b0 - 1)} ${n1(by + h * 0.5)} ${n1(b0)} ${n1(by)}`;
-    set(a.fill, { d: d + " Z" }); set(a.line, { d });
+    // (in front of its chest: a fold up from the desk's edge on its inner side, and a little one on its outer)
+    const way = c > 440 ? 1 : -1, [i0, i1, o0, o1] = way > 0 ? [a0, ay, b0, by] : [b0, by, a0, ay], fold = a.fold && !full;
+    const up1 = `M ${n1(c + way * 12)} ${n1(i1 - 46)} C ${n1(c - way * 22)} ${n1(i1 - 42)} ${n1(i0 - way)} ${n1(i1 - 24)} ${n1(i0)} ${n1(i1)}`;
+    const whole = d + " Z" + (fold ? ` ${up1} L ${n1(o0)} ${n1(o1)} L ${n1(o0 - way * 2)} ${n1(o1 - 30)} Z` : "");
+    set(a.fill, { d: whole }); set(a.line, { d: d + (fold ? ` ${up1} M ${n1(o0)} ${n1(o1)} L ${n1(o0 - way * 2)} ${n1(o1 - 20)}` : "") });
     clawTo(a, x, y - 30, x < c ? 190 : 170);
     if (!a.sock) return;
-    const k = 0.42, ly = y - h * k;
-    set(a.sock, { d: full ? `M ${n1(x - 37)} ${n1(y - 30)} L ${n1(x - 37)} ${n1(y - 26)} C ${n1(x - 34)} ${n1(y + 9)} ${n1(x + 31)} ${n1(y + 9)} ${n1(x + 36)} ${n1(y - 24)} L ${n1(x + 37)} ${n1(y - 30)} Q ${n1(x)} ${n1(y - 44)} ${n1(x - 37)} ${n1(y - 30)} Z` : `M ${n1(lerp(x - 38, a0 + 3, k))} ${n1(ly)} C ${n1(x - 34)} ${n1(y - h * 0.14)} ${n1(x - 20)} ${n1(y)} ${n1(x)} ${n1(y)} C ${n1(x + 18)} ${n1(y)} ${n1(x + 32)} ${n1(y - h * 0.14)} ${n1(lerp(x + 36, b0 - 2, k))} ${n1(ly)} Z` });
+    const ly = y - Math.min(64, h * 0.66);
+    set(a.cut, { d: whole }); set(a.sock, { d: `M ${n1(x - 90)} ${n1(ly)} Q ${n1(x)} ${n1(ly - 14)} ${n1(x + 90)} ${n1(ly)} L ${n1(x + 90)} ${n1(y + 30)} L ${n1(x - 90)} ${n1(y + 30)} Z` });
   }
   // the arm that grows out of its left side (the one on the mouse, and the one that knocks things off): its line, what
   // closes it against the body, and its sock
@@ -1102,7 +1114,7 @@
     const by = edge(282) - 1;
     const back = ` L 284 ${n1(edge(284) - 7)} L 238 ${n1(edge(238) - 7)} C 236 340 ${n1(sx - 15)} ${n1(sy + 54)} ${n1(sx + 9)} ${n1(sy + 6)}`;
     const d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx - 26)} ${n1(sy + 31)} ${n1(x - 36)} ${n1(y - 92)} ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} C ${n1(x + 56)} ${n1(y - 50)} 244 ${n1(by + 22)} 282 ${n1(by)}`;
-    const cuff = `M ${n1(x - 32)} ${n1(y - 26)} L ${n1(x - 32)} ${n1(y - 16)} C ${n1(x - 28)} ${n1(y + 26)} ${n1(x + 20)} ${n1(y + 26)} ${n1(x + 36)} ${n1(y - 10)} L ${n1(x + 42)} ${n1(y - 20)} Q ${n1(x + 6)} ${n1(y - 42)} ${n1(x - 32)} ${n1(y - 26)} Z`;
+    const cuff = `M ${n1(x - 90)} ${n1(y - 52)} Q ${n1(x)} ${n1(y - 70)} ${n1(x + 110)} ${n1(y - 44)} L ${n1(x + 110)} ${n1(y + 50)} L ${n1(x - 90)} ${n1(y + 50)} Z`;
     return [d, back, cuff];
   }
   // the zoomies, planned, a bit different each time. As a real one does them: it freezes, low to the floor, and then it's
@@ -1447,14 +1459,20 @@
     else if (look2 !== P.eyeKind) { if (blinkAt < now - 130 || blinkAt > now) blinkAt = now - 1; if (now > blinkAt + 60) P.eyesTo(look2); }
     const joy = (cheering || (yes < 1500 && !felt)) && !(event && felt && now - event.at < 6000);
     const blink = now > blinkAt && now < blinkAt + 130, shut = wake < 0.5 || blink || joy;
+    const night0 = asleep && wake < 0.5;
+    const eyeUp = !F.frog && (night0 ? O.nightwear === "cap" || O.nightwear === "both" : O.hat && O.hat !== "none") ? Math.max(lookY, -0.3) : lookY;
     for (const e of P.eyes) {
       e.open.setAttribute("class", shut ? "off" : "");
       e.shut.setAttribute("class", shut ? "" : "off");
       if (shut) set(e.shut, { d: joy ? `M ${e.cx - 16} ${e.cy + 6} Q ${e.cx} ${e.cy - 16} ${e.cx + 16} ${e.cy + 6}` : `M ${e.cx - 15} ${e.cy} Q ${e.cx} ${e.cy + 11} ${e.cx + 15} ${e.cy}` });
-      e.pupil.setAttribute("transform", `translate(${(lookX * 5 * (e.far || 1)).toFixed(2)} ${(lookY * 4 * (e.far || 1)).toFixed(2)})`);
+      e.pupil.setAttribute("transform", `translate(${(lookX * 5 * (e.far || 1)).toFixed(2)} ${(Math.max(lookY, eyeUp - 0.5) * 4 * (e.far || 1)).toFixed(2)})`);
     }
-    P.face.setAttribute("transform", `translate(${(lookX * 7 + (doing === "chair" ? across * 112 + woozy * Math.sin(now / 330 + 1) * 9 : 0)).toFixed(2)} ${(lookY * 5 + late * 5 + woozy * Math.cos(now / 330) * 5).toFixed(2)}) ${doing === "chair" ? `translate(397 0) scale(${Math.max(0.2, Math.abs(facing)).toFixed(3)} 1) translate(-397 0) ` : ""}${FACE}`);
-    P.marks.setAttribute("transform", `translate(${(lookX * 5).toFixed(2)} ${(lookY * 3 + late * 5).toFixed(2)}) ${FACE}`);
+    // (no further up than its hat lets it look: its eyes never go behind the brim)
+    // (in its chair: its face, and all that's on it, goes around with it, and out of sight as it's side on)
+    const spun = doing === "chair" && !BED ? ` translate(${(across * (across > 0 ? 132 : 96)).toFixed(2)} 0) translate(397 0) scale(${Math.max(0.05, Math.abs(facing)).toFixed(3)} 1) translate(-397 0) ` : " ";
+    P.face.setAttribute("transform", `translate(${(lookX * 7 + (doing === "chair" ? woozy * Math.sin(now / 330 + 1) * 9 : 0)).toFixed(2)} ${(eyeUp * 5 + late * 5 + woozy * Math.cos(now / 330) * 5).toFixed(2)})${spun}${FACE}`);
+    const nudge = `translate(${(lookX * 5).toFixed(2)} ${(eyeUp * 3 + late * 5).toFixed(2)})`;
+    P.marks.setAttribute("transform", nudge + spun + FACE); P.coat.setAttribute("transform", nudge + " " + FACE);
     // the mouth, as a cartoon's: a shape for each sound (how wide, how far open, how round), held for as long as you hold
     // it. "ooo" is a small round one, "aah" a big one, "eee" a wide one
     let say = "shut";
@@ -1588,7 +1606,7 @@
         const c = SW && !BED ? 566 : BED ? 540 : 420, p = s ? [c - 12, edge(c) + 44] : KN.paw;
         if (s) { reachTo(a, p[0], p[1], c, true); continue; }
         const lx = 181 * fat, ly = 207 * tall, [d, back, cuff] = sideArm(p[0], p[1], 440 - lx * Math.cos(rad) + ly * Math.sin(rad), 440 - ly * Math.cos(rad) - lx * Math.sin(rad) + down * 0.7 + jump + 2);
-        set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) set(a.sock, { d: cuff }); clawTo(a, p[0], p[1] - 22, 192); continue;
+        set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) { set(a.cut, { d: d + back + " Z" }); set(a.sock, { d: cuff }); } clawTo(a, p[0], p[1] - 22, 192); continue;
       }
       // (hands up as it goes around)
       if (!BED && doing === "chair" && rest && busy > 0.3 && facing > 0.12) {
@@ -1615,24 +1633,26 @@
       if (!mine) { q.x += (to[0] - q.x) * ease(45); q.y += (to[1] - q.y) * ease(45); } else { q.x = to[0]; q.y = to[1]; }
       const x = mine ? q.x : to[0], y = mine ? q.y : to[1];
       let d, cuff;
-      let back = "";
+      let back = "", pit = "";
       if (mine && SW) {
         const by = edge(560) - 1;
         back = ` L 558 ${n1(edge(558) - 7)} L 640 ${n1(edge(640) - 7)} C 640 425 ${n1(sx + 4)} ${n1(sy + 34)} ${n1(sx - 9)} ${n1(sy + 6)}`;
         d = `M ${n1(sx)} ${n1(sy)} C ${n1(sx + 24)} ${n1(sy + 22)} ${n1(x + 36)} ${n1(y - 78)} ${n1(x + 32)} ${n1(y - 16)} C ${n1(x + 28)} ${n1(y + 26)} ${n1(x - 20)} ${n1(y + 26)} ${n1(x - 36)} ${n1(y - 10)} C ${n1(x - 50)} ${n1(y - 40)} 592 ${n1(by + 26)} 560 ${n1(by)}`;
-        cuff = `M ${n1(x + 32)} ${n1(y - 26)} L ${n1(x + 32)} ${n1(y - 16)} C ${n1(x + 28)} ${n1(y + 26)} ${n1(x - 20)} ${n1(y + 26)} ${n1(x - 36)} ${n1(y - 10)} L ${n1(x - 42)} ${n1(y - 20)} Q ${n1(x - 6)} ${n1(y - 42)} ${n1(x + 32)} ${n1(y - 26)} Z`;
+        cuff = `M ${n1(x + 90)} ${n1(y - 52)} Q ${n1(x)} ${n1(y - 70)} ${n1(x - 110)} ${n1(y - 44)} L ${n1(x - 110)} ${n1(y + 50)} L ${n1(x + 90)} ${n1(y + 50)} Z`;
+        if (a.fold) pit = ` C 554 ${n1(by - 12)} 548 ${n1(by - 24)} 548 ${n1(by - 38)}`;
       } else if (mine) {
         [d, back, cuff] = sideArm(x, y, sx, sy);
+        if (a.fold) pit = ` C 288 ${n1(edge(282) - 13)} 294 ${n1(edge(282) - 25)} 294 ${n1(edge(282) - 39)}`;
       } else {
         // (on a controller, around its grips, from inside its own sides)
         reachTo(a, x, y, m === "pad" && !drum ? (s ? 599 : 287) : s ? Math.min(599, 114 + x * 0.8) : Math.max(279, 56 + x * 0.8)); continue;
       }
-      set(a.fill, { d: d + back + " Z" }); set(a.line, { d }); if (a.sock) set(a.sock, { d: cuff }); clawTo(a, x, y - 20, SW ? 168 : 192);
+      set(a.fill, { d: d + back + " Z" }); set(a.line, { d: d + pit }); if (a.sock) { set(a.cut, { d: d + back + " Z" }); set(a.sock, { d: cuff }); } clawTo(a, x, y - 20, SW ? 168 : 192);
     }
 
     // what it does while you're away
     P.phone.setAttribute("class", doing === "phone" ? "" : "off"); P.cookie.setAttribute("class", doing === "snack" ? "" : "off"); P.back.setAttribute("class", doing === "smoke" && busy > 0.5 ? "" : "off");
-    const turned = (doing === "smoke" && busy > 0.5) || (doing === "chair" && facing < 0);
+    const turned = (doing === "smoke" && busy > 0.5) || (doing === "chair" && !BED && facing < 0.14);
     const night = asleep && wake < 0.5;
     if (P.nightHat) { P.nightHat.setAttribute("class", night ? "" : "off"); P.dayHat.setAttribute("class", night ? "off" : ""); }
     if (P.mask) { P.mask.setAttribute("class", night ? "" : "off"); if (P.specs) P.specs.setAttribute("class", night ? "off" : ""); set(P.mouth, { transform: `translate(${F.dog ? -34 : -38} ${(F.dog ? -46 : -66) + (night ? Math.max(gap, F.dog ? 16 : 26) : gap)})` }); }
@@ -1679,7 +1699,13 @@
       set(P.cloud, { transform: `translate(${n1(192 + tilt * 2)} ${n1(108 + Math.sin(now / 640) * 4)}) scale(${n1(cl(up3 * 1.6 - 0.6, 0.01, 1.4))})` });
       P.puffs.forEach((p, i) => { const k = cl(up3 * 2 - i * 0.4, 0, 1); set(p, { r: ((i ? 11 : 7) * k).toFixed(1), "stroke-width": (6 * k).toFixed(1) }); });
     }
-    P.face.setAttribute("class", turned ? "off" : ""); P.marks.setAttribute("class", turned && P.faceMarks ? "off" : "");
+    P.face.setAttribute("class", turned ? "off" : ""); P.marks.setAttribute("class", turned ? "off" : "");
+    // (its mouthful: out over the desk, unless it's ducked down, or has something else up at its face)
+    if (O.bite && O.bite !== "none") {
+      const front = !turned && ducked < 6 && !B && !(Z && (Z.run || Z.hop)) && (!doing || doing === "chair" || doing === "knock"), to = front ? P.heldMouth : P.jawHome;
+      if (P.jaw.parentNode !== to) to.appendChild(P.jaw);
+      if (front) { set(P.held, { transform: P.cat.getAttribute("transform") }); set(P.heldFace, { transform: P.face.getAttribute("transform") }); set(P.heldMouth, { transform: P.mouth.getAttribute("transform") }); }
+    }
     if (doing === "phone") {
       const tapping = since % 3400 > 1500 ? Math.abs(Math.sin(now / 90)) * 2.5 : 0;
       set(P.phone, { transform: `translate(${(404 + sway).toFixed(1)} ${(352 + down * 0.7 + (1 - busy) * 150 + tapping).toFixed(1)}) rotate(9)` });

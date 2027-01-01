@@ -1166,6 +1166,94 @@ mod tests {
         stop("chatbot");
     }
 
+    /// The chatbot with nobody signed in, only a Co-Stream guest's Twitch and a Kick channel, and `dockPast`'s answer
+    fn past_chat(code: String, twitch: &str, kick: &str, want: bool, secs: u64, enough: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        set_app_handler(Arc::new(move |_p: &str, ask: Value, answer: Box<dyn FnOnce(Value) + Send>| {
+            let past = ask["op"] == "dockPast";
+            a2.lock().unwrap().push(ask);
+            answer(if past { json!({ "ok": true, "want": want }) } else { json!({ "ok": true }) });
+        }));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        let mut m: core::plugins::Manifest = serde_json::from_str(&std::fs::read_to_string(root.join("manifest.json")).unwrap()).unwrap();
+        m.hosts.push("127.0.0.1".into());
+        let pkg = core::plugins::Package { manifest: m, code, digest: String::new(), bundled: true, program: None };
+        let p = start(&pkg, &json!({ "kickOn": !kick.is_empty(), "kickChannel": kick }), rt.handle().clone()).unwrap();
+        let _ = rt.block_on(p.call("pastTest", vec![json!(twitch)]));
+        let until = Instant::now() + Duration::from_secs(secs);
+        while !enough(&asked.lock().unwrap()) && Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        stop(&p.id);
+        drop(p);
+        let a = asked.lock().unwrap().clone();
+        a
+    }
+    /// (its code, with a way in to ask for a Twitch channel's without signing in)
+    fn past_code() -> String {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/chatbot");
+        std::fs::read_to_string(root.join("main.js")).unwrap().replace("OmniPulse.register({", "OmniPulse.register({ pastTest: (c) => { twitchPast(c); return true; },")
+    }
+
+    /// Chat from before OmniPulse opened: Twitch's and Kick's given to the Chat Dock with their own times, starting
+    /// nothing; and nobody asked for it when it's switched off
+    #[test]
+    fn chat_from_before_goes_to_the_dock_and_starts_nothing() {
+        let _one = one_at_a_time();
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let h2 = hits.clone();
+        std::thread::spawn(move || for s in l.incoming().flatten() {
+            let (mut s, h) = (s, h2.clone());
+            std::thread::spawn(move || {
+                let mut b = [0u8; 4096];
+                let n = s.read(&mut b).unwrap_or(0);
+                let line = String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string();
+                let body = if line.contains("/past/me") {
+                    json!({ "messages": [
+                        "@id=t2;display-name=Bea;tmi-sent-ts=2000;badges=vip/1;emotes;color=#fff :bea!bea@x PRIVMSG #me :!sr dancing queen",
+                        "@id=t1;display-name=Ann;tmi-sent-ts=1000;badges :ann!ann@x PRIVMSG #me :\u{1}ACTION waves\u{1}",
+                        "@msg-id=sub;tmi-sent-ts=1500 :tmi.twitch.tv USERNOTICE #me :hi", "@id=;tmi-sent-ts=1 :z!z@x PRIVMSG #me :no id"] })
+                } else if line.contains("/channels/7/messages") {
+                    json!({ "data": { "messages": [
+                        { "id": "k1", "type": "message", "content": "gg [emote:1:KEKW]", "created_at": "2027-01-01T19:54:03Z", "sender": { "id": 5, "slug": "cy", "username": "Cy", "identity": { "color": "#0f0", "badges": [{ "type": "moderator", "text": "Moderator" }] } } },
+                        { "id": "k2", "type": "celebration", "content": "subbed", "created_at": "2027-01-01T19:55:03Z", "sender": { "id": 6, "slug": "di", "username": "Di" } }] } })
+                } else if line.contains("/channels/mine") { json!({ "id": 7, "user_id": 8, "chatroom": { "id": 9 } }) }
+                else if line.contains("/realtime/connection") { json!({ "data": { "connections": [{ "credentials": { "url": format!("ws://127.0.0.1:{port}/none") } }] } }) } else { json!({ "data": { "token": "t" } }) }.to_string();
+                h.lock().unwrap().push(line);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        });
+        let code = || past_code().replace("https://recent-messages.robotty.de/api/v2/recent-messages/", &format!("http://127.0.0.1:{port}/past/"))
+            .replace("https://kick.com/", &format!("http://127.0.0.1:{port}/")).replace("https://web.kick.com/", &format!("http://127.0.0.1:{port}/"));
+        let given = |a: &[Value]| a.iter().filter(|x| x["op"] == "dockPast").filter_map(|x| x["args"][0].as_array().cloned()).collect::<Vec<_>>();
+        let a = past_chat(code(), "#Me", "mine", true, 10, |a| given(a).len() >= 2);
+        let of = |p: &str| given(&a).into_iter().find(|l| l[0]["platform"] == p).unwrap_or_else(|| panic!("{p}: {a:#?} {:#?}", hits.lock().unwrap()));
+        let (t, k) = (of("twitch"), of("kick"));
+        assert_eq!(t.iter().map(|m| (m["id"].as_str().unwrap(), m["user"].as_str().unwrap(), m["text"].as_str().unwrap(), m["ts"].as_u64().unwrap(), m["me"] == true)).collect::<Vec<_>>(), [("t2", "Bea", "!sr dancing queen", 2000, false), ("t1", "Ann", "waves", 1000, true)]);
+        assert_eq!((k.len(), k[0]["id"].as_str(), k[0]["text"].as_str(), k[0]["badges"][0].as_str(), k[0]["ts"].as_u64()), (1, Some("k1"), Some("gg [emote:1:KEKW]"), Some("moderator"), Some(1_798_833_243_000)));
+        // (an old "!sr" is only read: nothing's requested, and nothing's said as new chat)
+        assert!(!a.iter().any(|x| ["request", "dockChat", "alert"].contains(&x["op"].as_str().unwrap_or(""))), "{a:#?}");
+        // (switched off: nobody's asked)
+        hits.lock().unwrap().clear();
+        let a = past_chat(code(), "#me", "mine", false, 1, |_| false);
+        assert!(given(&a).is_empty() && !hits.lock().unwrap().iter().any(|h| h.contains("/past/") || h.contains("/messages")), "{:#?}", hits.lock().unwrap());
+    }
+
+    /// The same from the real Twitch and Kick (OMNIPULSE_PAST_LIVE=<a busy public channel on both>, no sign-in)
+    #[test]
+    #[ignore]
+    fn chat_from_before_comes_from_the_real_ones() {
+        let Ok(c) = std::env::var("OMNIPULSE_PAST_LIVE") else { return };
+        let _one = one_at_a_time();
+        let given = |a: &[Value]| a.iter().filter(|x| x["op"] == "dockPast").filter_map(|x| x["args"][0].as_array().cloned()).collect::<Vec<_>>();
+        let a = past_chat(past_code(), &c, &c, true, 20, |a| given(a).len() >= 2);
+        for l in given(&a) { println!("{}: {} messages, {} without words, from {} to {}", l[0]["platform"], l.len(), l.iter().filter(|m| m["text"] == "").count(), l[0]["ts"], l[l.len() - 1]["ts"]); }
+        assert_eq!(given(&a).len(), 2);
+    }
+
     /// Channel points as the currency: Request a Song redeemed with a song is requested and kept; one without a
     /// song is given back; every redemption's cost counts towards the viewer's rank
     #[test]

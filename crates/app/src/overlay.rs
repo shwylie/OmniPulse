@@ -27,18 +27,60 @@ pub struct Opt { pub on: bool, pub edge: bool, pub left: bool, pub hold: u64, pu
     /// whether the Suite's there for its own parts (chat, alerts, the stream's buttons)
     pub off: Vec<String>, pub extra: Vec<String>, pub dim: u8, pub cat_key: String, pub notes: String, pub suite: bool,
     /// the web page's address, how see-through it is, and its size
-    pub web: String, pub web_see: u8, pub web_size: (i32, i32), pub smart: Vec<crate::smartscene::Smart> }
+    pub web: String, pub web_see: u8, pub web_size: (i32, i32), pub smart: Vec<crate::smartscene::Smart>,
+    /// the other programs' windows on it ("program|title"), the sizes of the cards you've resized, and whether viewers see
+    /// OmniPulse's own window (the app, not the overlay)
+    pub windows: [String; 3], pub sizes: Value, pub app_seen: bool,
+    /// the notepad's notes, each with its name, and which is open (`notes` is that one's words); and how the lyrics look
+    pub tabs: Vec<(String, String)>, pub tab: usize, pub lyr: Lyr }
+
+/// How the lyrics look: how big, how many lines (1: the one being sung, 2: and the next, 3: and the last), their colour,
+/// whether they start at the left, and whether they have a card behind them once they're pinned
+#[derive(Clone, PartialEq, Debug)]
+pub struct Lyr { pub size: &'static str, pub lines: u8, pub ink: String, pub left: bool, pub card: bool }
+impl Default for Lyr { fn default() -> Self { Lyr { size: "small", lines: 2, ink: "text".into(), left: true, card: true } } }
+/// The sizes there are, in pixels; and the colours, beside your theme's text and accent
+pub const LYR_SIZES: [(&str, &str, f32); 4] = [("small", "Small", 15.0), ("medium", "Medium", 20.0), ("large", "Large", 27.0), ("huge", "Huge", 36.0)];
+pub const LYR_INKS: [(&str, &str, u32); 8] = [("text", "Theme", 0), ("accent", "Accent", 0), ("white", "White", 0xffffff), ("yellow", "Yellow", 0xffe14d), ("green", "Green", 0x6ff2a0), ("blue", "Blue", 0x7cc4ff), ("pink", "Pink", 0xff8fd0), ("orange", "Orange", 0xffa45c)];
+impl Lyr {
+    pub fn px(&self) -> f32 { LYR_SIZES.iter().find(|s| s.0 == self.size).map_or(15.0, |s| s.2) }
+    /// The room they need: the line being sung may take two rows
+    fn high(&self) -> f32 { (26.0 + self.px() * 2.7 + (self.lines - 1) as f32 * (self.px() * 1.05 + 4.0)).ceil() }
+}
+/// Under the lyrics while their look is being changed
+const LYR_EDIT: f32 = 186.0;
+
+/// The notepad's notes as they're kept ({ at, tabs: [{ n, w }] }); none yet: the one note there was before there were tabs
+pub fn note_tabs(kept: &str, old: &str) -> (Vec<(String, String)>, usize) {
+    let v: Value = serde_json::from_str(kept).unwrap_or(Value::Null);
+    let cut = |x: &Value, n: usize| x.as_str().unwrap_or("").chars().take(n).collect::<String>();
+    let t: Vec<(String, String)> = v["tabs"].as_array().into_iter().flatten().take(NOTE_TABS).map(|t| (cut(&t["n"], 40), cut(&t["w"], NOTES_MOST))).collect();
+    if t.is_empty() { return (vec![("Notes".into(), old.to_string())], 0); }
+    let at = (v["at"].as_u64().unwrap_or(0) as usize).min(t.len() - 1);
+    (t, at)
+}
+const NOTE_TABS: usize = 20;
 
 /// What's on it: all of it while it's open, and what's pinned while it's closed too
-pub const PINS: &[(&str, &str)] = &[("chat", "Chat"), ("alerts", "Alerts"), ("music", "Music"), ("next", "Queue"), ("keys", "Stream Buttons"), ("lyrics", "Lyrics"), ("notes", "Notes"), ("web", "Web Page"), ("clock", "Clock"), ("live", "Stream Time")];
+pub const PINS: &[(&str, &str)] = &[("chat", "Chat"), ("alerts", "Alerts"), ("music", "Music"), ("next", "Queue"), ("keys", "Stream Buttons"), ("lyrics", "Lyrics"), ("notes", "Notepad"), ("web", "Web Page"), ("window", "Window"), ("window2", "Second Window"), ("window3", "Third Window"), ("clock", "Clock"), ("live", "Stream Time")];
 /// The ones that are added, not there from the start; and the ones that are the Suite's
-const EXTRAS: [&str; 5] = ["clock", "live", "lyrics", "notes", "web"];
+const EXTRAS: [&str; 8] = ["clock", "live", "lyrics", "notes", "web", "window", "window2", "window3"];
+/// The big ones, which stand beside the side panel or under the cards' buttons; and the ones showing another program's window
+const BIG: [&str; 5] = ["web", "notes", "window", "window2", "window3"];
+const WINDOWS: [(&str, &str); 3] = [("window", "ovWindow"), ("window2", "ovWindow2"), ("window3", "ovWindow3")];
+fn nth_window(part: &str) -> Option<usize> { WINDOWS.iter().position(|w| w.0 == part) }
+/// The ones with a corner to drag, to make them bigger or smaller
+pub fn sizable(part: &str) -> bool { BIG.contains(&part) || part == "chat" || part == "lyrics" }
+/// The smallest it goes
+fn least(part: &str) -> (f32, f32) { if part == "lyrics" { (240.0, 60.0) } else { (240.0, 160.0) } }
+/// Whether a part's offered yet: a second window once there's a first
+pub fn offered(o: &Opt, part: &str) -> bool { match nth_window(part) { Some(i) if i > 0 => o.has(part) || o.has(WINDOWS[i - 1].0), _ => true } }
 const SUITE_PARTS: [&str; 4] = ["chat", "alerts", "keys", "live"];
 /// What each is, for the picker and its page
 pub fn about(part: &str) -> &'static str {
     match part {
         "chat" => "Your chat, and a box to reply in.", "alerts" => "Follows, subs, bits and raids as they happen.", "music" => "What's playing, with its controls.", "next" => "The next songs, and who asked for them.",
-        "keys" => "Your scenes, mic, clips and more.", "lyrics" => "The line being sung now, and the next one.", "notes" => "Reminders you type yourself.", "web" => "Any page you like, as see-through as you like.",
+        "keys" => "Your scenes, mic, clips and more.", "lyrics" => "The line being sung now, and the next one.", "notes" => "Notes with bullets, tick boxes and bold text.", "window" => "Another program's window, to use over your game.", "window2" | "window3" => "One more window.", "web" => "Any web page you like.",
         "clock" => "The time.", _ => "How long you've been live, and viewers.",
     }
 }
@@ -87,6 +129,7 @@ pub fn opt(m: &Map<String, Value>) -> Opt {
     let s = |k: &str| m.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let b = |k: &str, d: bool| m.get(k).map_or(d, |v| v.as_bool().unwrap_or_else(|| v.as_str() == Some("true")));
     let list = |k: &str, by: char| s(k).split(by).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    let (tabs, tab) = note_tabs(&s("ovNoteTabs"), m.get("ovNotes").and_then(|v| v.as_str()).unwrap_or(""));
     let num = |k: &str, d: f64| m.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())).unwrap_or(d);
     Opt {
         on: b("ovOn", false), edge: b("ovEdge", true), left: s("ovSide") == "left",
@@ -103,8 +146,11 @@ pub fn opt(m: &Map<String, Value>) -> Opt {
         voice: b("ovVoice", false), say_up: or(s("ovSayUp"), "Overlay up"), say_down: or(s("ovSayDown"), "Overlay down"),
         // (how see-through what's pinned is, in hundredths)
         off: list("ovOff", ','), extra: list("ovExtra", ','), cat_key: match s("catKey").as_str() { "none" => String::new(), k => k.into() },
-        notes: m.get("ovNotes").and_then(|v| v.as_str()).unwrap_or("").to_string(), suite: true, smart: crate::smartscene::short(m),
+        notes: tabs[tab].1.clone(), tabs, tab, suite: true,
+        lyr: Lyr { size: LYR_SIZES.iter().find(|x| x.0 == s("ovLyrSize")).map_or("small", |x| x.0), lines: match s("ovLyrLines").as_str() { "1" => 1, "3" => 3, _ => 2 },
+            ink: LYR_INKS.iter().find(|x| x.0 == s("ovLyrInk")).map_or("text", |x| x.0).into(), left: s("ovLyrAlign") != "center", card: s("ovLyrBack") != "none" }, smart: crate::smartscene::short(m),
         web: web_url(&s("ovWeb")).unwrap_or_default(), web_see: num("ovWebSee", 20.0).clamp(0.0, 90.0) as u8,
+        windows: WINDOWS.map(|w| s(w.1)), sizes: serde_json::from_str(&s("ovSizes")).unwrap_or(Value::Null), app_seen: b("ovAppSeen", true),
         web_size: match s("ovWebSize").as_str() { "small" => (380, 300), "large" => (780, 560), _ => (540, 400) },
         // (what's behind it, darker: one flat window, so the game's picture isn't touched and costs nothing to redraw)
         dim: match s("ovDim").as_str() { "none" => 0, "light" => 70, "dark" => 165, _ => 115 },
@@ -335,6 +381,96 @@ mod win {
     pub fn hide_from_capture(h: isize, hide: bool) -> bool {
         unsafe { SetWindowDisplayAffinity(HWND(h as _), if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() }
     }
+    /// Another program's window, live in one of ours (Windows draws it: nothing's copied, and it can't be clicked)
+    pub fn thumb(ours: isize, theirs: isize) -> Option<isize> { unsafe { windows::Win32::Graphics::Dwm::DwmRegisterThumbnail(HWND(ours as _), HWND(theirs as _)).ok() } }
+    pub fn thumb_off(id: isize) { unsafe { let _ = windows::Win32::Graphics::Dwm::DwmUnregisterThumbnail(id); } }
+    /// Put in its room, as big as fits without stretching it. Whether Windows agreed
+    pub fn thumb_put(id: isize, theirs: isize, at: (i32, i32, i32, i32)) -> bool {
+        use windows::Win32::Graphics::Dwm::*;
+        let mut r = windows::Win32::Foundation::RECT::default();
+        unsafe {
+            let _ = GetClientRect(HWND(theirs as _), &mut r);
+            if r.right < 1 || r.bottom < 1 { if let Ok(s) = DwmQueryThumbnailSourceSize(id) { r.right = s.cx; r.bottom = s.cy; } }
+            let (x, y, w, h) = super::fit((r.right, r.bottom), at);
+            let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: windows::Win32::Foundation::RECT { left: x, top: y, right: x + w, bottom: y + h }, rcSource: Default::default(), opacity: 255, fVisible: true.into(), fSourceClientAreaOnly: true.into() };
+            DwmUpdateThumbnailProperties(id, &p).is_ok()
+        }
+    }
+    // ---- another program's window, put on the overlay itself ----
+    /// Its edges as they're seen: Windows keeps a few pixels around most windows for dragging, out of sight
+    pub fn bounds(h: isize) -> Option<(i32, i32, i32, i32)> {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        unsafe { DwmGetWindowAttribute(HWND(h as _), windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, std::mem::size_of_val(&r) as u32).ok()? };
+        Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    }
+    pub fn zoomed(h: isize) -> bool { unsafe { IsZoomed(HWND(h as _)).as_bool() } }
+    pub fn on_top(h: isize) -> bool { unsafe { GetWindowLongPtrW(HWND(h as _), GWL_EXSTYLE) & WS_EX_TOPMOST.0 as isize != 0 } }
+    /// Out of the taskbar, or no longer filling the screen, without being given the focus
+    pub fn unfold(h: isize) { unsafe { let _ = ShowWindowAsync(HWND(h as _), SW_SHOWNOACTIVATE); } }
+    /// Put so that what's seen of it fills `at`, over everything. Whether Windows let us (it won't for one that's
+    /// running as administrator, unless OmniPulse is too). Never waited for: a program that's stuck mustn't hold the overlay up
+    pub fn host(h: isize, at: (i32, i32, i32, i32)) -> bool {
+        let (Some(r), Some(b)) = (rect(h), bounds(h)) else { return false };
+        unsafe { SetWindowPos(HWND(h as _), Some(HWND_TOPMOST), at.0 + r.0 - b.0, at.1 + r.1 - b.1, at.2 + r.2 - b.2, at.3 + r.3 - b.3, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS).is_ok() }
+    }
+    /// One of ours put just under it
+    pub fn under(ours: isize, theirs: isize) { unsafe { let _ = SetWindowPos(HWND(ours as _), Some(HWND(theirs as _)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER); } }
+    /// Whether the first is over the second
+    pub fn over(a: isize, b: isize) -> bool {
+        let (mut n, mut at) = (0, unsafe { GetWindow(HWND(b as _), GW_HWNDPREV) });
+        while let Ok(w) = at { if w.0 as isize == a { return true; } n += 1; if n > 300 { break; } at = unsafe { GetWindow(w, GW_HWNDPREV) }; }
+        false
+    }
+    /// Given back: as it was before (`was`; where, if it was neither minimized nor filling the screen), behind `before`
+    pub fn give_back(h: isize, was: &Placed, at: (i32, i32, i32, i32), top: bool, small: bool, before: isize) {
+        unsafe {
+            let w = HWND(h as _);
+            let mut p = was.0;
+            p.flags |= WPF_ASYNCWINDOWPLACEMENT;
+            let big = p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+            p.showCmd = if big { SW_SHOWMAXIMIZED } else if small { SW_SHOWMINNOACTIVE } else { SW_SHOWNOACTIVATE }.0 as u32;
+            let _ = SetWindowPlacement(w, &p);
+            let (stay, after) = (SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS, if top { HWND_TOPMOST } else if before != 0 && before != h && alive(before) && !on_top(before) { HWND(before as _) } else { HWND_NOTOPMOST });
+            if big || small || minimized_was(was) { let _ = SetWindowPos(w, Some(after), 0, 0, 0, 0, stay | SWP_NOMOVE | SWP_NOSIZE); } else { let _ = SetWindowPos(w, Some(after), at.0, at.1, at.2, at.3, stay); }
+            // (one that fills the screen takes the focus as it does: what was in front has it again)
+            if big && before != h && alive(before) { focus(before); }
+        }
+    }
+    fn minimized_was(p: &Placed) -> bool { p.0.showCmd == SW_SHOWMINIMIZED.0 as u32 }
+    pub fn was_small(p: &Placed) -> bool { minimized_was(p) }
+    /// What's in front is this window, one of its own (a menu, a question), or another of its program's
+    pub fn front_is(h: isize) -> bool {
+        unsafe {
+            let f = GetForegroundWindow();
+            if f.is_invalid() { return false; }
+            if f.0 as isize == h || GetAncestor(f, GA_ROOTOWNER).0 as isize == h { return true; }
+            let (mut a, mut b) = (0u32, 0u32);
+            GetWindowThreadProcessId(f, Some(&mut a));
+            GetWindowThreadProcessId(HWND(h as _), Some(&mut b));
+            let mut name = [0u16; 32];
+            let n = GetClassNameW(f, &mut name) as usize;
+            a == b && !is_desktop(f) && !String::from_utf16_lossy(&name[..n.min(32)]).starts_with("Shell_")
+        }
+    }
+    /// It fills its screen without being maximized: a game, or a film
+    pub fn fills(h: isize) -> bool {
+        let Some(b) = bounds(h) else { return false };
+        !zoomed(h) && screen(b.0 + b.2 / 2, b.1 + b.3 / 2).is_some_and(|(s, _)| b.0 <= s[0] && b.1 <= s[1] && b.0 + b.2 >= s[2] && b.1 + b.3 >= s[3])
+    }
+    /// Just its words, nothing behind them: every pixel of one colour (#010203) isn't there
+    pub fn bare(h: isize, on: bool, a: u8) {
+        unsafe {
+            let w = HWND(h as _);
+            let pref = if on { windows::Win32::Graphics::Dwm::DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+            let _ = DwmSetWindowAttribute(w, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const DWM_WINDOW_CORNER_PREFERENCE as _, std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32);
+            let _ = SetLayeredWindowAttributes(w, COLORREF(0x030201), a, if on { LWA_ALPHA | LWA_COLORKEY } else { LWA_ALPHA });
+        }
+    }
+    pub fn alive(h: isize) -> bool { h != 0 && unsafe { IsWindow(Some(HWND(h as _))).as_bool() && IsWindowVisible(HWND(h as _)).as_bool() } }
+    pub fn minimized(h: isize) -> bool { unsafe { IsIconic(HWND(h as _)).as_bool() } }
+    /// Brought to the front, out of the taskbar if it's there
+    pub fn go(h: isize) { if minimized(h) { unsafe { let _ = ShowWindow(HWND(h as _), SW_RESTORE); } } focus(h); }
     pub fn hidden_from_capture(h: isize) -> bool { let mut v = 0u32; unsafe { GetWindowDisplayAffinity(HWND(h as _), &mut v).is_ok() && v == WDA_EXCLUDEFROMCAPTURE.0 } }
 }
 #[cfg(not(windows))]
@@ -363,6 +499,24 @@ mod win {
     pub fn style(_: isize) {}
     pub fn fade(_: isize, _: u8) {}
     pub fn hide_from_capture(_: isize, _: bool) -> bool { false }
+    pub fn thumb(_: isize, _: isize) -> Option<isize> { None }
+    pub fn thumb_off(_: isize) {}
+    pub fn thumb_put(_: isize, _: isize, _: (i32, i32, i32, i32)) -> bool { false }
+    pub fn alive(_: isize) -> bool { false }
+    pub fn bounds(_: isize) -> Option<(i32, i32, i32, i32)> { None }
+    pub fn zoomed(_: isize) -> bool { false }
+    pub fn on_top(_: isize) -> bool { false }
+    pub fn unfold(_: isize) {}
+    pub fn host(_: isize, _: (i32, i32, i32, i32)) -> bool { false }
+    pub fn under(_: isize, _: isize) {}
+    pub fn over(_: isize, _: isize) -> bool { true }
+    pub fn give_back(_: isize, _: &Placed, _: (i32, i32, i32, i32), _: bool, _: bool, _: isize) {}
+    pub fn was_small(_: &Placed) -> bool { false }
+    pub fn front_is(_: isize) -> bool { false }
+    pub fn fills(_: isize) -> bool { false }
+    pub fn bare(_: isize, _: bool, _: u8) {}
+    pub fn minimized(_: isize) -> bool { false }
+    pub fn go(_: isize) {}
     pub fn hidden_from_capture(_: isize) -> bool { false }
 }
 
@@ -378,7 +532,17 @@ struct Win {
     part: &'static str, w: OverlayWindow, hwnd: isize, shown: bool, rect: Rect, born: Instant,
     /// how solid it is and is going to be, whether it's kept out of recordings, whether clicks go through it
     fade: u8, to: u8, seen: Option<bool>, through: Option<bool>, fresh: bool,
+    /// only its words, nothing behind them (pinned lyrics, if that's how they're set)
+    bare: bool,
 }
+impl Win {
+    fn fade_to(&mut self, a: u8) { self.fade = a; self.fade_now(); }
+    fn fade_now(&self) { if self.hwnd != 0 { if self.bare { win::bare(self.hwnd, true, self.fade); } else { win::fade(self.hwnd, self.fade); } } }
+}
+
+/// Another program's window while it's on the overlay: the window itself, over its card, yours to click and type in. How
+/// it was (to be given back just so), where it was last put and when, and whether you're moving it by its own title bar
+struct Host { h: isize, was: win::Placed, at: Rect, top: bool, put: Rect, when: Instant, tries: u8, hand: bool }
 
 #[derive(Default)]
 struct State {
@@ -389,17 +553,28 @@ struct State {
     /// the app's own window as it was, while it's the whole app beside the keys
     main: Option<win::Placed>, dragging: Option<&'static str>,
     soft: Value, asked: Option<Instant>, asking: bool, said: Option<(String, bool, Instant)>, lit: Option<(String, Instant)>,
-    chat: std::collections::VecDeque<(u64, OvLine, Vec<Piece>, usize)>, chat_n: u64, feed: std::collections::VecDeque<(OvLine, Instant)>, feed_n: Option<u64>,
+    chat: std::collections::VecDeque<(u64, OvLine, Vec<Piece>, usize, u64)>, chat_n: u64, feed: std::collections::VecDeque<(OvLine, Instant)>, feed_n: Option<u64>,
     filled: Option<Instant>, looked: Option<Instant>, pins_up: bool, data: Data,
     /// the picker's open: parts and buttons added or taken off
     adding: bool,
     /// how see-through the web page is while its slider's held
     web_try: Option<u8>,
+    /// a card being made bigger or smaller by its corner: which, where the mouse was, and its size then
+    sizing: Option<(&'static str, (i32, i32), (i32, i32))>,
+    /// the other programs' windows on it: what was picked and the window that is (0: it's not open), the ones there
+    /// are to pick from, and when they were last looked for
+    others: [(String, isize); 3], open: Vec<(isize, String, String)>, open_at: Option<Instant>,
+    /// the ones that are on it now, the smallest each has turned out to go, and the one Windows wouldn't let us move
+    /// Where OmniPulse's own window is, while it's on the overlay
+    app: Option<Rect>,
+    hosts: [Option<Host>; 3], need: [(i32, i32); 3], cant: [isize; 3],
+    /// the lyrics' look being changed, and in which window ("all": the side panel)
+    styling: Option<&'static str>,
 }
 
 /// What its windows show, as it was last given to them
 #[derive(Default, Clone, PartialEq)]
-struct Data { clock: (String, String), up: (String, String), lyric: (String, String), all_parts: Vec<OvPart>, all_keys: Vec<OvKey>, all_acts: Vec<OvKey>, live: String, next: Vec<OvSong>, scenes: Vec<OvKey>, keys: Vec<OvKey>, chat: Vec<OvLine>, feed: Vec<OvLine> }
+struct Data { clock: (String, String), up: (String, String), lyric: [String; 3], all_parts: Vec<OvPart>, all_keys: Vec<OvKey>, all_acts: Vec<OvKey>, live: String, next: Vec<OvSong>, scenes: Vec<OvKey>, keys: Vec<OvKey>, chat: Vec<OvLine>, feed: Vec<OvLine>, notes: Vec<OvNote>, windows: [(String, &'static str); 3], open: Vec<OvKey> }
 
 thread_local! {
     /// the action picked on its page, for the Add button there
@@ -546,6 +721,8 @@ pub fn places(v: View, o: &Opt, screen: ([i32; 4], [i32; 4]), full: bool, scale:
     let (gap, sw, sh) = (px(10.0), r[2] - r[0], r[3] - r[1]);
     let tall = sh - gap * 2;
     let mut out: Vec<(&'static str, Rect)> = Vec::new();
+    // (a card's size, once you've dragged its corner)
+    let size = |p: &str| -> Option<(i32, i32)> { let a = o.sizes.get(p)?; let m = least(p); Some((px(a.get(0)?.as_f64()? as f32).clamp(px(m.0), sw.max(px(m.0))), px(a.get(1)?.as_f64()? as f32).clamp(px(m.1), sh.max(px(m.1))))) };
     // (what's behind it, darker: the cards are always over a dark screen, as they cover the game)
     if v == View::Cards || (v != View::Closed && o.dim > 0) { out.push(("dim", (screen.0[0], screen.0[1], screen.0[2] - screen.0[0], screen.0[3] - screen.0[1]))); }
     match v {
@@ -562,8 +739,9 @@ pub fn places(v: View, o: &Opt, screen: ([i32; 4], [i32; 4]), full: bool, scale:
             let g = px(20.0);
             let k = ((sw - g * 4) as f32 / px(1400.0) as f32).min(1.0);
             let (side, mid) = ((px(390.0) as f32 * k) as i32, (px(620.0) as f32 * k) as i32);
-            // (taller with a web page on it, which goes under the buttons)
-            let web = o.has("web");
+            // (taller with a web page, the notepad or a window on it, which go under the buttons; not the ones you've sized)
+            let big: Vec<&'static str> = BIG.into_iter().filter(|p| o.has(p) && size(p).is_none()).collect();
+            let web = !big.is_empty();
             let (x, high) = (r[0] + (sw - side * 2 - mid - g * 2) / 2, px(if web { 860.0 } else { 590.0 }).min(sh - g * 2 - px(98.0)));
             let y = r[1] + (sh - high) / 2 + px(30.0);
             let m = px(232.0).min(high / 2);
@@ -573,12 +751,21 @@ pub fn places(v: View, o: &Opt, screen: ([i32; 4], [i32; 4]), full: bool, scale:
             if mu { out.push(("music", (x, y, side, m))); }
             if ne { out.push(("next", if mu { (x, y + m + g, side, high - m - g) } else { (x, y, side, high) })); }
             // (what's been added: two to a row under the buttons, which scroll if there's no room for all of them)
-            let small: Vec<&'static str> = EXTRAS.into_iter().filter(|p| *p != "web" && o.has(p)).collect();
-            let (sg, each) = (px(12.0), px(84.0));
+            let small: Vec<&'static str> = EXTRAS.into_iter().filter(|p| !BIG.contains(p) && o.has(p)).collect();
+            // (as tall as the lyrics need, at the size they're set)
+            let (sg, each) = (px(12.0), px(if o.has("lyrics") { o.lyr.high().max(84.0) } else { 84.0 }));
             let under = small.len().div_ceil(2) as i32 * (each + sg);
-            let room = if web { high * 2 / 5 } else { 0 };
+            let room = match big.len() { 0 => 0, 1 | 2 => high * 2 / 5, _ => high / 2 };
             let k = if o.has("keys") { px(rows).min(high - under - room) } else { -sg };
-            if web { let top = if o.has("keys") { k + sg } else { 0 } + under; out.push(("web", (x + side + g, y + top, mid, high - top))); }
+            if web {
+                let top = if o.has("keys") { k + sg } else { 0 } + under;
+                let (rows, half) = (big.len().div_ceil(2) as i32, (mid - sg) / 2);
+                let each = (high - top - sg * (rows - 1)) / rows;
+                for (i, p) in big.iter().enumerate() {
+                    let last = i + 1 == big.len() && i % 2 == 0;
+                    out.push((p, (x + side + g + (i as i32 % 2) * (half + sg), y + top + (i as i32 / 2) * (each + sg), if last { mid } else { half }, each)));
+                }
+            }
             if o.has("keys") { out.push(("keys", (x + side + g, y, mid, k))); }
             for (i, p) in small.iter().enumerate() {
                 let half = (mid - sg) / 2;
@@ -598,9 +785,8 @@ pub fn places(v: View, o: &Opt, screen: ([i32; 4], [i32; 4]), full: bool, scale:
         let w = px(350.0).min(sw / 3);
         let mut x = if o.left { r[2] - gap * 2 - w } else { r[0] + gap * 2 };
         let mut y = r[1] + sh * 24 / 100;
-        let high = |p: &str| match p { "alerts" => px(78.0), "chat" => px(300.0).min(sh * 30 / 100), "music" => px(96.0), "keys" | "clock" | "live" => px(60.0), "lyrics" => px(76.0), "notes" => px(110.0), _ => px(140.0) };
-        // (the web page: beside them, at the foot, clear of the side panel; there while the overlay's open, or pinned)
-        let up: Vec<&'static str> = ["alerts", "chat", "music", "keys", "next", "lyrics", "live", "clock", "notes"].into_iter().filter(|p| o.pinned(p)).collect();
+        let high = |p: &str| match p { "alerts" => px(78.0), "chat" => px(300.0).min(sh * 30 / 100), "music" => px(96.0), "keys" | "clock" | "live" => px(60.0), "lyrics" => px(o.lyr.high()), _ => px(140.0) };
+        let up: Vec<&'static str> = ["alerts", "chat", "music", "keys", "next", "lyrics", "live", "clock"].into_iter().filter(|p| o.pinned(p)).collect();
         // (higher up, if they wouldn't all fit under there)
         y = y.min(r[3] - gap - up.iter().map(|p| high(p) + gap).sum::<i32>()).max(r[1] + gap);
         let top = y;
@@ -613,23 +799,55 @@ pub fn places(v: View, o: &Opt, screen: ([i32; 4], [i32; 4]), full: bool, scale:
             y += h + gap;
             if p == "chat" && at > 0 && out[at - 1].0 == "alerts" { out.swap(at - 1, at); }
         }
-        if o.pinned("web") || (v != View::Closed && o.has("web")) {
+        // (the web page, the notepad and the windows: beside them, along the foot, clear of the side panel; there while the
+        // overlay's open, or pinned)
+        let big: Vec<&'static str> = BIG.into_iter().filter(|p| (o.pinned(p) || (v != View::Closed && o.has(p))) && size(p).is_none()).collect();
+        if !big.is_empty() {
             let any = out.iter().any(|x| !matches!(x.0, "all" | "strip" | "app" | "dim"));
             // (from the edge of what's pinned to the edge of the panel, or of the screen)
             let panel = if v == View::Panel { px(372.0) + gap } else { 0 };
             let (from, to) = if o.left { (r[0] + panel + gap, if any { x - gap } else { r[2] - gap * 2 }) } else { (if any { x + w + gap } else { r[0] + gap * 2 }, r[2] - gap - panel) };
-            let (ww, wh) = (px(o.web_size.0 as f32), px(o.web_size.1 as f32).min(sh - gap * 2));
-            let ww = ww.min((to - from).max(px(300.0)));
-            out.push(("web", (if o.left { to - ww } else { from }, r[3] - gap - wh, ww, wh)));
+            let want: Vec<(i32, i32)> = big.iter().map(|p| { let (w, h) = match *p { "web" => o.web_size, "notes" => (340, 320), _ => (640, 440) }; (px(w as f32), px(h as f32)) }).collect();
+            for (p, a) in big.iter().zip(along(&want, (from, to), (r[1] + gap, r[3] - gap), gap, o.left)) { out.push((p, a)); }
         }
     }
+    // (the ones you've sized: that big, where you left them)
+    for p in BIG { if size(p).is_some() && (o.pinned(p) || (v != View::Closed && o.has(p))) { out.push((p, (r[0] + gap * 2, r[1] + gap * 2, 0, 0))); } }
     for (p, a) in out.iter_mut().filter(|x| !matches!(x.0, "all" | "strip" | "app" | "dim" | "bar")) {
+        if sizable(p) { if let Some((w, h)) = size(p) { (a.2, a.3) = (w, h); } }
+        if *p == "lyrics" { a.3 = a.3.max(px(o.lyr.high())).min(sh); }
         // (one place for each, as a card and as a pin: it stays where you put it when the overlay's closed)
         if let Some((fx, fy)) = spot(p) { a.0 = r[0] + (fx * sw as f64) as i32; a.1 = r[1] + (fy * sh as f64) as i32; }
         a.0 = a.0.clamp(r[0], (r[2] - a.2).max(r[0]));
         a.1 = a.1.clamp(r[1], (r[3] - a.3).max(r[1]));
     }
     out
+}
+
+/// Cards along the foot of their room, from one side, in rows going up; all made smaller together if they wouldn't fit
+fn along(want: &[(i32, i32)], (from, to): (i32, i32), (top, foot): (i32, i32), gap: i32, from_right: bool) -> Vec<Rect> {
+    let wide = (to - from).max(1);
+    let mut out = Vec::new();
+    for k in (30..=100).rev().step_by(5) {
+        out.clear();
+        let (mut x, mut base, mut high) = (0, foot, 0);
+        for (w, h) in want {
+            let (w, h) = ((w * k / 100).min(wide), h * k / 100);
+            if x > 0 && x + w > wide { base -= high + gap; x = 0; high = 0; }
+            out.push((if from_right { to - x - w } else { from + x }, base - h, w, h));
+            x += w + gap;
+            high = high.max(h);
+        }
+        if base - high >= top { break; }
+    }
+    out
+}
+
+/// As big as fits in `at` without being stretched, in its middle
+pub fn fit((w, h): (i32, i32), at: Rect) -> Rect {
+    let k = (at.2 as f64 / w.max(1) as f64).min(at.3 as f64 / h.max(1) as f64);
+    let (a, b) = (((w as f64 * k).round() as i32).max(1), ((h as f64 * k).round() as i32).max(1));
+    (at.0 + (at.2 - a) / 2, at.1 + (at.3 - b) / 2, a, b)
 }
 
 /// The picker's place: beside the side panel, over the app beside the buttons, or in the middle of the cards
@@ -677,7 +895,6 @@ pub fn open_as(shared: &Shared, v: View, by_key: bool) {
         if let Some(ui) = shared.borrow().ui.upgrade() { let _ = ui.window().show(); }
         win::unplaced(h);
         ST.with(|s| s.borrow_mut().main = kept);
-        win::hide_from_capture(h, !now_opt(shared).seen);
     }
     tick(shared);
 }
@@ -687,16 +904,27 @@ fn app_back(shared: &Shared) {
     let Some(p) = ST.with(|s| s.borrow_mut().main.take()) else { return };
     let h = main_hwnd(shared);
     if let Some(r) = win::rect(h) { win::put(h, r, false); }
-    win::hide_from_capture(h, false);
     if !win::put_back(h, &p) { if let Some(ui) = shared.borrow().ui.upgrade() { let _ = ui.window().hide(); } }
+}
+
+/// The app's own window kept out of recordings, or let in them, as it's set (over your game, it's part of the overlay: as
+/// that's set)
+fn app_seen(shared: &Shared, o: &Opt) {
+    thread_local! { static LAST: std::cell::Cell<(isize, bool)> = const { std::cell::Cell::new((0, false)) }; }
+    let hide = if view() == View::Wide { !o.seen } else { !o.app_seen };
+    if !hide && !LAST.with(|l| l.get().1) { return; }
+    let h = main_hwnd(shared);
+    if h == 0 || LAST.with(|l| l.get()) == (h, hide) { return; }
+    if !win::hide_from_capture(h, hide) && hide { if let Some(ui) = shared.borrow().ui.upgrade() { ui.set_status("Windows couldn't hide OmniPulse from recordings, so your viewers may see it.".into()); } }
+    LAST.with(|l| l.set((h, hide)));
 }
 
 /// Closed (what's pinned stays). `back`: whatever was in front before has the focus again
 pub fn close(shared: &Shared, back: bool) {
     if view() == View::Closed { return; }
-    let (ours, before) = ST.with(|s| { let s = s.borrow(); (s.had_focus && win::front_is_ours(), s.before) });
+    let (ours, before) = ST.with(|s| { let s = s.borrow(); (s.had_focus && (win::front_is_ours() || hosted_front(&s)), s.before) });
     app_back(shared);
-    ST.with(|s| { let mut s = s.borrow_mut(); s.view = View::Closed; s.adding = false; s.filled = None; s.looked = None; });
+    ST.with(|s| { let mut s = s.borrow_mut(); s.view = View::Closed; s.adding = false; s.styling = None; s.filled = None; s.looked = None; });
     if back && ours && before != main_hwnd(shared) { win::focus(before); }
     tick(shared);
 }
@@ -719,6 +947,7 @@ pub fn tick(shared: &Shared) {
     });
     if new_keys { hotkeys_update(shared); }
     page_tick(shared, &o);
+    app_seen(shared, &o);
     if !testing() {
         // (a side button of the mouse, if that's one of its keys)
         for (i, vk) in [0x05, 0x06].iter().enumerate() {
@@ -732,7 +961,9 @@ pub fn tick(shared: &Shared) {
     let v = view();
     if !o.on {
         if v != View::Closed { return close(shared, false); }
-        WEB.with(|w| w.borrow_mut().take());
+        WEB.with(|w| w.borrow_mut().clear());
+        thumbs(None);
+        ST.with(|s| hosts(&mut s.borrow_mut(), None));
         ST.with(|s| for w in s.borrow_mut().wins.iter_mut().filter(|w| w.shown) { let _ = w.w.hide(); w.shown = false; });
         return;
     }
@@ -777,11 +1008,16 @@ pub fn tick(shared: &Shared) {
         if ask { ask_state(shared, &o); }
     }
     web_tick(shared, &o);
+    let put = ST.with(|s| { let mut s = s.borrow_mut(); let put = hosts(&mut s, Some(&o)); thumbs(Some((&*s, &o))); put });
+    if let Some((part, size, at)) = put { placed(shared, &o, part, Some(size), at); }
+    sizing(shared, &o);
     moved(shared, &o);
 }
 
 /// Whether it's to be closed by itself: something else is in front, or the mouse has left the panel
 fn leave(s: &mut State, now: u64) -> bool {
+    // (a window that's on it has been clicked: it's in use, as the overlay's own)
+    if hosted_front(s) { s.by_key = true; s.had_focus = true; return false; }
     if s.by_key {
         // (something clicked on another screen: this one's left as it is)
         if !win::front_is_ours() { return s.had_focus && now - s.since > 400 && win::front_on_main(); }
@@ -801,13 +1037,27 @@ fn set_out(shared: &Shared, s: &mut State, o: &Opt, up: bool, due: bool) {
     let scale = if testing() { 1.0 } else { s.wins.iter().find(|w| w.shown && w.hwnd != 0).map_or_else(|| ui.window().scale_factor(), |w| w.w.window().scale_factor()) };
     let v = s.view;
     let mut want = if up { places(v, o, s.screen, s.full, scale, s.data.keys.len(), s.data.scenes.len()) } else { Vec::new() };
+    // (a window that won't go as small as its card: the card's made big enough for it)
+    let panel = want.iter().find(|w| w.0 == "all").map(|w| w.1);
+    for (p, r) in want.iter_mut() {
+        let Some(i) = nth_window(p).filter(|i| v != View::Closed && s.hosts[*i].is_some()) else { continue };
+        let (e, top, foot) = ((WEB_EDGE * scale) as i32, (NOTE_HEAD * scale) as i32, (FOOT * scale) as i32);
+        (r.2, r.3) = (r.2.max(s.need[i].0 + e * 2), r.3.max(s.need[i].1 + top + foot));
+        let m = if s.full { s.screen.0 } else { s.screen.1 };
+        // (clear of the side panel, if it's not been put over it and there's room)
+        let (mut a, mut b) = (m[0], m[2]);
+        if let Some(p) = panel.filter(|p| o.spots.get(WINDOWS[i].0).is_none() && r.2 <= (m[2] - m[0]) - p.2 - 20) { if o.left { a = p.0 + p.2 + 10; } else { b = p.0 - 10; } }
+        (r.0, r.1) = (r.0.min(b - r.2).max(a), r.1.min(m[3] - r.3).max(m[1]));
+    }
+    if s.styling == Some("lyrics") { if let Some((_, r)) = want.iter_mut().find(|w| w.0 == "lyrics") { let m = if s.full { s.screen.0 } else { s.screen.1 }; r.2 = r.2.max((330.0 * scale) as i32); r.3 += (LYR_EDIT * scale) as i32; (r.0, r.1) = (r.0.min(m[2] - r.2).max(m[0]), r.1.min(m[3] - r.3).max(m[1])); } }
     if s.adding && v != View::Closed { let at = add_place(&want, o, s.screen, s.full, scale); want.push(("add", at)); }
     let motion = ui.global::<Theme>().get_motion() && !testing();
     let recent = s.feed.iter().any(|f| f.1.elapsed() < Duration::from_secs(12));
     // (closed: chat once there's some, and an alert for as long as it's news)
-    let on = |p: &str| match p { "app" => false, "chat" if v == View::Closed => !s.data.chat.is_empty(), "alerts" if v == View::Closed => recent, "keys" if v == View::Closed => !s.data.live.is_empty(), "live" if v == View::Closed => !s.data.up.0.is_empty(), "web" if v == View::Closed => !o.web.is_empty(), "lyrics" if v == View::Closed => !s.data.lyric.0.is_empty(), "notes" if v == View::Closed => !o.notes.trim().is_empty(), _ => true };
+    let on = |p: &str| match p { "app" => false, "chat" if v == View::Closed => !s.data.chat.is_empty(), "alerts" if v == View::Closed => recent, "keys" if v == View::Closed => !s.data.live.is_empty(), "live" if v == View::Closed => !s.data.up.0.is_empty(), "web" if v == View::Closed => !o.web.is_empty(), "lyrics" if v == View::Closed => !s.data.lyric[1].is_empty(), "notes" if v == View::Closed => !o.notes.trim().is_empty(), p if v == View::Closed && nth_window(p).is_some() => s.data.windows[nth_window(p).unwrap_or(0)].1 == "shown", _ => true };
     let want_now: Vec<(&'static str, Rect)> = want.iter().filter(|w| on(w.0)).cloned().collect();
     for w in s.wins.iter_mut().filter(|w| w.shown && !want_now.iter().any(|x| x.0 == w.part)) { let _ = w.w.hide(); w.shown = false; }
+    s.app = want.iter().find(|w| w.0 == "app").map(|w| w.1);
     if let Some((_, r)) = want.iter().find(|w| w.0 == "app") { let h = main_hwnd(shared); if h != 0 && win::rect(h) != Some(*r) { win::put(h, *r, true); } }
     let mut restack = false;
     for (part, r) in &want_now {
@@ -817,19 +1067,19 @@ fn set_out(shared: &Shared, s: &mut State, o: &Opt, up: bool, due: bool) {
             let (s2, p2) = (shared.clone(), *part);
             // (after the click's done with: what it does may close or redraw the window)
             w.global::<Ov>().on_act(move |a| { let s = s2.clone(); slint::Timer::single_shot(Duration::ZERO, move || act(&s, p2, &a)); });
-            s.wins.push(Win { part, w, hwnd: 0, shown: false, rect: *r, born: Instant::now(), fade: 0, to: 255, seen: None, through: None, fresh: true });
+            s.wins.push(Win { part, w, hwnd: 0, shown: false, rect: *r, born: Instant::now(), fade: 0, to: 255, seen: None, through: None, fresh: true, bare: false });
         }
         let Some(w) = s.wins.iter_mut().find(|w| w.part == *part) else { continue };
         // (the dim behind the panel lets clicks through too: a click on the game goes back to it)
         let pinned = v == View::Closed || (*part == "dim" && v != View::Cards);
-        let moved = w.rect != *r && s.dragging != Some(*part);
+        let moved = w.rect != *r && s.dragging != Some(*part) && s.sizing.is_none_or(|z| z.0 != *part);
         if !w.shown {
             w.w.window().set_size(slint::PhysicalSize::new(r.2 as u32, r.3 as u32));
             w.w.window().set_position(slint::PhysicalPosition::new(r.0, r.1));
             w.fade = 0; w.fresh = true; w.born = Instant::now();
             // (the picker opens over what was up already)
             restack |= *part == "add" && s.adding;
-            if w.hwnd != 0 { win::fade(w.hwnd, 0); }
+            w.fade_now();
             let _ = w.w.show();
             w.shown = true;
         }
@@ -840,7 +1090,7 @@ fn set_out(shared: &Shared, s: &mut State, o: &Opt, up: bool, due: bool) {
         }
         restack |= w.fresh && *part == "dim";
         if w.fresh || moved { w.rect = *r; if w.hwnd != 0 { win::put(w.hwnd, *r, true); } }
-        if due || w.fresh { show(&ui, w, s.view, &s.data, o, pinned); }
+        if due || w.fresh { show(&ui, w, s.view, &s.data, o, pinned, s.styling); }
         if w.hwnd == 0 { continue; }
         w.fresh = false;
         if w.seen != Some(o.seen) {
@@ -850,13 +1100,17 @@ fn set_out(shared: &Shared, s: &mut State, o: &Opt, up: bool, due: bool) {
         }
         // (pinned: see-through, and clicks go to the game; open: solid, and it can be clicked)
         w.through = Some(pinned);
-        if win::keep(w.hwnd, pinned) { win::fade(w.hwnd, w.fade); }
+        let bare = pinned && *part == "lyrics" && !o.lyr.card;
+        if bare != w.bare { w.bare = bare; win::bare(w.hwnd, bare, w.fade); }
+        if win::keep(w.hwnd, pinned) { w.fade_now(); }
         w.to = if *part == "dim" { if v == View::Cards { 165.max(o.dim) } else { o.dim } } else if *part == "web" { (255 * (100 - s.web_try.unwrap_or(o.web_see) as u32) / 100) as u8 } else if pinned { (255 * (100 - o.see as u32) / 100) as u8 } else { 255 };
         // (in over a seventh of a second; at once with Animations off)
         let k = if motion { (w.born.elapsed().as_millis() as f32 / 140.0).min(1.0) } else { 1.0 };
         let a = (k * w.to as f32) as u8;
-        if a != w.fade { w.fade = a; win::fade(w.hwnd, a); }
+        if a != w.fade { w.fade_to(a); }
     }
+    // (and looked at now and then: Windows may show the two in another order the first time they're made)
+    if due && !restack { if let Some(d) = s.wins.iter().find(|w| w.part == "dim" && w.shown && w.hwnd != 0) { restack = s.wins.iter().any(|w| w.shown && w.hwnd != 0 && w.part != "dim" && win::over(d.hwnd, w.hwnd)); } }
     // (the dark behind the cards came up after what was pinned: those put over it again)
     if restack {
         if let Some((_, r)) = want.iter().find(|w| w.0 == "app") { let h = main_hwnd(shared); if h != 0 { win::put(h, *r, true); } }
@@ -870,10 +1124,10 @@ fn set_out(shared: &Shared, s: &mut State, o: &Opt, up: bool, due: bool) {
     }
 }
 
-/// The web page on it: the page itself, its address, where it is in its window, and when it was last up
-struct Web { view: wry::WebView, url: String, at: Rect, up: bool, seen: Instant }
+/// The web page on it, and the notepad: the page itself, its address, where it is in its window, and when it was last up
+struct Web { part: &'static str, view: wry::WebView, url: String, at: Rect, up: bool, seen: Instant }
 thread_local! {
-    static WEB: RefCell<Option<Web>> = const { RefCell::new(None) };
+    static WEB: RefCell<Vec<Web>> = const { RefCell::new(Vec::new()) };
     /// one's being made (the window's messages are gone through meanwhile), and when the last try was
     static WEB_BUSY: std::cell::Cell<(bool, Option<Instant>)> = const { std::cell::Cell::new((false, None)) };
 }
@@ -882,36 +1136,75 @@ static WEB_GO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// The room over the page for its name, its address and its slider; and around it
 const WEB_HEAD: f32 = 80.0;
 const WEB_EDGE: f32 = 8.0;
+/// Over the notepad and a window, and under all three (where the corner to drag is)
+const NOTE_HEAD: f32 = 42.0;
+const FOOT: f32 = 18.0;
 /// Out of sight this long, it's let go of: a page is a browser of its own, and your game may want the memory
 const WEB_KEEP: Duration = Duration::from_secs(300);
 
-/// The web page made, put in its card, kept there, and let go of once it's not wanted
-fn web_tick(_shared: &Shared, o: &Opt) {
-    if WEB_BUSY.with(|b| b.get().0) { return; }
+/// What the notepad's page has said since it was last asked: "t:" and all of its notes (as note_tabs reads them), or "esc"
+static NOTE_SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What's written in the notepad, kept: a moment after you stop typing, or when the overlay's closed
+fn notes_tick(shared: &Shared) {
+    let said = NOTE_SAID.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+    let esc = said.iter().any(|x| x == "esc");
+    if let Some(w) = said.iter().rev().find_map(|x| x.strip_prefix("t:")) { NOTE_NEW.with(|n| { let mut n = n.borrow_mut(); let first = n.as_ref().map_or_else(Instant::now, |x| x.1); *n = Some((w.to_string(), first, Instant::now())); }); }
+    if esc { close(shared, true); }
+    let shut = view() == View::Closed;
+    let due = NOTE_NEW.with(|n| { let mut n = n.borrow_mut(); if n.as_ref().is_some_and(|x| shut || x.2.elapsed() > Duration::from_millis(700) || x.1.elapsed() > Duration::from_secs(4)) { n.take() } else { None } });
+    if let Some((w, _, _)) = due {
+        // (read and written again, so what's kept is only ever notes, and no longer than they may be)
+        let (tabs, at) = note_tabs(&w, "");
+        keep(shared, "ovNoteTabs", json!(json!({ "at": at, "tabs": tabs.iter().map(|(n, w)| json!({ "n": n, "w": w })).collect::<Vec<_>>() }).to_string()));
+    }
+}
+// (written, and not kept yet: what it is, when the first of it came, and the last)
+thread_local! { static NOTE_NEW: RefCell<Option<(String, Instant, Instant)>> = const { RefCell::new(None) }; }
+const NOTES_MOST: usize = 20_000;
+
+/// The web page and the notepad made, put in their cards, kept there, and let go of once they're not wanted
+fn web_tick(shared: &Shared, o: &Opt) {
+    notes_tick(shared);
+    for part in ["web", "notes"] { if WEB_BUSY.with(|b| b.get().0) { return; } web_one(o, part); }
+}
+fn web_one(o: &Opt, part: &'static str) {
+    let note = part == "notes";
     // (its window as it is: nothing's held while the page is made, as Windows goes on calling back into this)
     let card = ST.with(|s| {
         let s = s.borrow();
-        let w = s.wins.iter().find(|w| w.part == "web" && w.shown && w.hwnd != 0)?;
+        // (a pinned notepad is drawn by the overlay itself: no browser kept up over your game)
+        if note && s.view == View::Closed { return None; }
+        let w = s.wins.iter().find(|w| w.part == part && w.shown && w.hwnd != 0)?;
         let k = w.w.window().scale_factor();
-        let (e, top) = if s.view == View::Closed { (0, 0) } else { ((WEB_EDGE * k) as i32, (WEB_HEAD * k) as i32) };
-        Some((w.w.as_weak(), w.hwnd, w.rect, (e, top, (w.rect.2 - e * 2).max(1), (w.rect.3 - top - e).max(1)), s.view))
+        let (e, top, foot) = if s.view == View::Closed { (0, 0, 0) } else { ((WEB_EDGE * k) as i32, (if note { NOTE_HEAD } else { WEB_HEAD } * k) as i32, (FOOT * k) as i32) };
+        Some((w.w.as_weak(), w.hwnd, w.rect, (e, top, (w.rect.2 - e * 2).max(1), (w.rect.3 - top - foot).max(1)), s.view))
     });
-    let Some((win, hwnd, card, at, v)) = card.filter(|_| !o.web.is_empty()) else {
+    let Some((win, hwnd, card, at, v)) = card.filter(|_| note || !o.web.is_empty()) else {
         return WEB.with(|w| {
             let mut w = w.borrow_mut();
-            if w.as_ref().is_some_and(|x| o.web.is_empty() || !o.has("web") || x.seen.elapsed() > WEB_KEEP) { *w = None; }
-            if let Some(x) = w.as_mut().filter(|x| x.up) { x.up = false; let _ = x.view.set_visible(false); }
+            w.retain(|x| x.part != part || ((note || !o.web.is_empty()) && o.has(part) && x.seen.elapsed() <= WEB_KEEP));
+            if let Some(x) = w.iter_mut().find(|x| x.part == part && x.up) { x.up = false; let _ = x.view.set_visible(false); }
         });
     };
     let rect = |r: Rect| wry::Rect { position: wry::dpi::PhysicalPosition::new(r.0, r.1).into(), size: wry::dpi::PhysicalSize::new(r.2 as u32, r.3 as u32).into() };
+    let colours = || {
+        let Some(w) = win.upgrade() else { return Value::Null };
+        let t = w.global::<Theme>();
+        let hex = |c: slint::Color| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue());
+        let mix = |a: slint::Color, b: slint::Color| slint::Color::from_rgb_u8(((a.red() as u16 * 3 + b.red() as u16) / 4) as u8, ((a.green() as u16 * 3 + b.green() as u16) / 4) as u8, ((a.blue() as u16 * 3 + b.blue() as u16) / 4) as u8);
+        json!({ "bg": hex(t.get_bg()), "panel": hex(t.get_elevated()), "line": hex(mix(t.get_bg(), t.get_muted())), "text": hex(t.get_text()), "muted": hex(t.get_muted()), "accent": hex(t.get_accent_own()) })
+    };
     let there = WEB.with(|w| {
         let mut w = w.borrow_mut();
-        let Some(x) = w.as_mut() else { return false };
+        let Some(x) = w.iter_mut().find(|x| x.part == part) else { return false };
         x.seen = Instant::now();
         if x.at != at { x.at = at; let _ = x.view.set_bounds(rect(at)); }
-        if !x.up { x.up = true; let _ = x.view.set_visible(true); }
-        if x.url != o.web { x.url = o.web.clone(); let _ = x.view.load_url(&x.url); }
-        if let Some(u) = WEB_GO.lock().ok().and_then(|mut g| g.take()) { let _ = x.view.load_url(&u); }
+        if !x.up { x.up = true; if note { let _ = x.view.evaluate_script(&format!("np.colours({})", colours())); } let _ = x.view.set_visible(true); }
+        if !note {
+            if x.url != o.web { x.url = o.web.clone(); let _ = x.view.load_url(&x.url); }
+            if let Some(u) = WEB_GO.lock().ok().and_then(|mut g| g.take()) { let _ = x.view.load_url(&u); }
+        }
         // (clicked: it's given the keyboard, so you can type in it; the overlay stays open till it's closed)
         if v != View::Closed && !testing() && win::held(0x01) && !win::front_is_ours() {
             let hit = win::pointer().is_some_and(|(px, py, _)| { let (a, b) = (px - card.0 - at.0, py - card.1 - at.1); a >= 0 && b >= 0 && a < at.2 && b < at.3 });
@@ -919,22 +1212,280 @@ fn web_tick(_shared: &Shared, o: &Opt) {
         }
         true
     });
-    if there || WEB_BUSY.with(|b| b.get().1.is_some_and(|t| t.elapsed() < Duration::from_secs(10))) { return; }
-    let Some(win) = win.upgrade() else { return };
+    thread_local! { static TRIED: RefCell<std::collections::HashMap<&'static str, Instant>> = RefCell::new(Default::default()); }
+    if there || TRIED.with(|t| t.borrow().get(part).is_some_and(|t| t.elapsed() < Duration::from_secs(10))) { return; }
+    let Some(window) = win.upgrade() else { return };
     WEB_BUSY.with(|b| b.set((true, Some(Instant::now()))));
     if let Ok(d) = omnipulse_core::data_dir() { unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", d.join("webview")); } }
     use slint::winit_030::WinitWindowAccessor;
-    // (a page like any other: nothing of OmniPulse's in it, no downloads, and its pop-ups open in it)
-    let view = win.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&o.web).with_focused(false).with_bounds(rect(at))
-        .with_download_started_handler(|_, _| false)
-        .with_new_window_req_handler(|u, _| { if web_url(&u).is_some() { if let Ok(mut g) = WEB_GO.lock() { *g = Some(u); } } wry::NewWindowResponse::Deny })
-        .build_as_child(w).ok()).flatten();
-    if testing() { println!("selftest: overlay web page made {}, at {at:?} in {hwnd}", view.is_some()); }
+    let view = if note {
+        let (c, bg) = (colours(), window.global::<Theme>().get_bg());
+        let init = json!({ "at": o.tab, "tabs": o.tabs.iter().map(|(n, w)| json!({ "n": n, "w": w })).collect::<Vec<_>>(), "colours": c });
+        window.window().with_winit_window(|w| wry::WebViewBuilder::new().with_initialization_script(format!("window.__init = {init};")).with_html(include_str!("../assets/notepad.html"))
+            .with_background_color((bg.red(), bg.green(), bg.blue(), 255)).with_focused(false).with_bounds(rect(at))
+            .with_ipc_handler(|r| { if let Ok(mut s) = NOTE_SAID.lock() { s.push(r.body().clone()); } })
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .build_as_child(w).ok()).flatten()
+    } else {
+        // (a page like any other: nothing of OmniPulse's in it, no downloads, and its pop-ups open in it)
+        window.window().with_winit_window(|w| wry::WebViewBuilder::new().with_url(&o.web).with_focused(false).with_bounds(rect(at))
+            .with_download_started_handler(|_, _| false)
+            .with_new_window_req_handler(|u, _| { if web_url(&u).is_some() { if let Ok(mut g) = WEB_GO.lock() { *g = Some(u); } } wry::NewWindowResponse::Deny })
+            .build_as_child(w).ok()).flatten()
+    };
+    if testing() { println!("selftest: overlay {part} page made {}, at {at:?} in {hwnd}", view.is_some()); }
     match view {
-        Some(view) => WEB.with(|w| *w.borrow_mut() = Some(Web { view, url: o.web.clone(), at, up: true, seen: Instant::now() })),
-        None => say("Windows couldn't open the web page. Check that Microsoft Edge WebView2 is installed.".into(), true),
+        Some(view) => WEB.with(|w| w.borrow_mut().push(Web { part, view, url: o.web.clone(), at, up: true, seen: Instant::now() })),
+        None => say(format!("Windows couldn't open the {}. Check that Microsoft Edge WebView2 is installed.", if note { "notepad" } else { "web page" }), true),
     }
+    TRIED.with(|t| t.borrow_mut().insert(part, Instant::now()));
     WEB_BUSY.with(|b| b.set((false, Some(Instant::now()))));
+}
+
+/// The notes as the overlay draws them once they're pinned, a line at a time: its kind (as the notepad's page has them: a
+/// heading, a bullet, a number, a tick box), how far in, ticked, its number, and its words as Markdown
+pub fn note_rows(md: &str) -> Vec<(&'static str, i32, bool, i32, String)> {
+    let mut count = [0i32; 8];
+    md.lines().take(60).map(|raw| {
+        let deep = (raw.len() - raw.trim_start_matches(' ').len()).min(12) / 2;
+        let t = raw.trim_start_matches(' ');
+        let after = |p: &str| t.strip_prefix(p).filter(|r| r.is_empty() || r.starts_with(' ')).map(|r| r.trim_start().to_string());
+        let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+        let (k, done, words) = if let Some(w) = after("- [x]").or_else(|| after("- [X]")) { ("t", true, w) } else if let Some(w) = after("- [ ]") { ("t", false, w) }
+            else if let Some(w) = after("-") { ("b", false, w) } else if let Some(w) = after("##") { ("h2", false, w) } else if let Some(w) = after("#") { ("h1", false, w) }
+            else if (1..=3).contains(&digits) && t[digits..].starts_with(". ") { ("n", false, t[digits + 2..].to_string()) } else { ("", false, t.to_string()) };
+        for c in count.iter_mut().skip(deep + 1) { *c = 0; }
+        count[deep] = if k == "n" { count[deep] + 1 } else { 0 };
+        let mut w = note_words(words.trim_end());
+        // (a heading in bold, unless it has bold of its own)
+        if k.starts_with('h') && !w.is_empty() && !w.contains("**") { w = format!("**{w}**"); }
+        (k, if k.starts_with('h') { 0 } else { deep as i32 }, done, count[deep], w)
+    }).collect()
+}
+/// A line's words as Markdown that says just what the notepad shows: its marks as they're drawn here, everything else as it is
+fn note_words(s: &str) -> String {
+    const MARKS: [(&str, &str, &str); 5] = [("**", "**", "**"), ("__", "<u>", "</u>"), ("~~", "~~", "~~"), ("==", "<font color=\"#ffd24a\">", "</font>"), ("*", "*", "*")];
+    let c: Vec<char> = s.chars().collect();
+    let at = |i: usize, m: &str| m.chars().enumerate().all(|(k, x)| c.get(i + k) == Some(&x));
+    let gap = |i: usize| c.get(i).is_none_or(|x| x.is_whitespace());
+    let plain = |out: &mut String, x: char| { if x.is_ascii_punctuation() { out.push('\\'); } out.push(x); };
+    let (mut out, mut open, mut i) = (String::new(), Vec::<usize>::new(), 0);
+    while i < c.len() {
+        if c[i] == '\\' && c.get(i + 1).is_some_and(|x| x.is_ascii_punctuation()) { plain(&mut out, c[i + 1]); i += 2; continue; }
+        if let Some(m) = MARKS.iter().position(|m| at(i, m.0)) {
+            let n = MARKS[m].0.len();
+            if let Some(p) = open.iter().position(|x| *x == m).filter(|_| i > 0 && !gap(i - 1)) {
+                // (closed in the order they'd have to be, and the ones inside it opened again)
+                for x in open[p..].iter().rev() { out.push_str(MARKS[*x].2); }
+                open.remove(p);
+                for x in &open[p..] { out.push_str(MARKS[*x].1); }
+                i += n; continue;
+            }
+            if !open.contains(&m) && !gap(i + n) && (i + n + 1..c.len()).any(|j| at(j, MARKS[m].0) && !gap(j - 1) && c[j - 1] != '\\') { out.push_str(MARKS[m].1); open.push(m); i += n; continue; }
+        }
+        plain(&mut out, c[i]);
+        i += 1;
+    }
+    for x in open.iter().rev() { out.push_str(MARKS[*x].2); }
+    out
+}
+
+/// The other programs' windows drawn in their cards (none: all taken down)
+fn thumbs(up: Option<(&State, &Opt)>) {
+    /// one that's up: its card, whose it is, Windows' number for it, where it is, and when it was last put there
+    struct Thumb { ours: isize, theirs: isize, id: isize, at: Rect, put: Option<Instant> }
+    thread_local! { static UP: RefCell<[Option<Thumb>; 3]> = const { RefCell::new([None, None, None]) }; }
+    UP.with(|t| for (i, t) in t.borrow_mut().iter_mut().enumerate() {
+        let want = up.and_then(|(s, _)| {
+            let w = s.wins.iter().find(|w| w.part == WINDOWS[i].0 && w.shown && w.hwnd != 0)?;
+            if s.data.windows[i].1 != "shown" || s.hosts[i].is_some() { return None; }
+            let k = w.w.window().scale_factor();
+            let (e, top, foot) = if s.view == View::Closed { (0, 0, 0) } else { ((WEB_EDGE * k) as i32, (NOTE_HEAD * k) as i32, (FOOT * k) as i32) };
+            Some((w.hwnd, s.others[i].1, (e, top, (w.rect.2 - e * 2).max(1), (w.rect.3 - top - foot).max(1))))
+        });
+        if t.as_ref().is_some_and(|x| want.is_none_or(|w| (w.0, w.1) != (x.ours, x.theirs))) { if let Some(x) = t.take() { win::thumb_off(x.id); } }
+        let Some((ours, theirs, at)) = want else { continue };
+        if t.is_none() { *t = win::thumb(ours, theirs).map(|id| Thumb { ours, theirs, id, at, put: None }); if testing() { println!("selftest: overlay {} drawn {}", WINDOWS[i].0, t.is_some()); } }
+        let Some(x) = t else { continue };
+        // (put again every second too: the window may have changed shape)
+        if x.at != at || x.put.is_none_or(|p| p.elapsed() > Duration::from_secs(1)) {
+            let ok = win::thumb_put(x.id, theirs, at);
+            if testing() && x.put.is_none() { println!("selftest: overlay {} put at {at:?}: {ok}", WINDOWS[i].0); }
+            (x.at, x.put) = (at, Some(Instant::now()));
+        }
+    });
+}
+
+/// The windows picked for it found among the ones open now, and what each card says
+fn others(s: &mut State, o: &Opt) {
+    let up: Vec<usize> = (0..3).filter(|i| o.has(WINDOWS[*i].0) && (s.view != View::Closed || o.pinned(WINDOWS[*i].0))).collect();
+    if up.is_empty() { return; }
+    for i in &up { if s.others[*i].0 != o.windows[*i] { s.others[*i] = (o.windows[*i].clone(), 0); } }
+    let lost = up.iter().any(|i| !win::alive(s.others[*i].1));
+    if lost && s.open_at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+        s.open_at = Some(Instant::now());
+        s.open = if testing() && std::env::var_os("OMNIPULSE_TEST_HOST").is_some() { procwatch::windows() } else if testing() { [("discord", "#general | Cosy Corner - Discord"), ("firefox", "How to Beat the Clockwork Boss - Mozilla Firefox"), ("notepad", "stream plan.txt - Notepad"), ("code", "main.rs - Visual Studio Code")].iter().enumerate().map(|(i, x)| (i as isize + 1, x.0.into(), x.1.into())).collect() } else { procwatch::windows() };
+        // (a self-test's stand-in: a real window to draw, its own)
+        if testing() { if let Some(h) = s.wins.iter().find(|w| w.part == "all" || w.part == "music").map(|w| w.hwnd) { s.open.insert(0, (h, "omnipulse".into(), "A Test Window".into())); } }
+        for i in &up { if !win::alive(s.others[*i].1) { s.others[*i].1 = same_window(&o.windows[*i], &s.open).unwrap_or(0); } }
+    }
+    for i in up {
+        let (set, h) = (&o.windows[i], s.others[i].1);
+        let (prog, title) = set.split_once('|').unwrap_or((set, ""));
+        s.data.windows[i] = if set.is_empty() { (String::new(), "pick") } else if !win::alive(h) { (if title.is_empty() { prog } else { title }.to_string(), "gone") }
+            else { (s.open.iter().find(|x| x.0 == h).map_or_else(|| title.to_string(), |x| x.2.clone()), if win::minimized(h) { "small" } else if s.hosts[i].is_some() { "here" } else { "shown" }) };
+    }
+    s.data.open = s.open.iter().map(|(h, p, t)| OvKey { id: h.to_string().into(), label: t.as_str().into(), icon: p.as_str().into(), look: 0 }).collect();
+}
+/// The window that was picked ("program|title"), among the ones open now: that title, else that program's (a browser's or a
+/// chat's title changes as it's used)
+fn same_window(set: &str, open: &[(isize, String, String)]) -> Option<isize> {
+    let (p, t) = set.split_once('|')?;
+    open.iter().find(|x| x.1 == p && x.2 == t).or_else(|| open.iter().find(|x| x.1 == p && p != "applicationframehost")).map(|x| x.0)
+}
+
+/// Whether one is over any of the other
+fn crosses(a: Rect, b: Rect) -> bool { a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3 }
+
+/// One of the windows on it is what's in front
+fn hosted_front(s: &State) -> bool { s.hosts.iter().flatten().any(|h| win::front_is(h.h)) }
+
+/// The other programs' windows put on their cards while the overlay's open: the windows themselves, so they're used as
+/// they always are. Given back just as they were once it's closed (one that's pinned is then drawn in its card, as
+/// clicks go to your game). One moved or resized by its own title bar takes its card with it: what to keep of that
+fn hosts(s: &mut State, o: Option<&Opt>) -> Option<(&'static str, Value, Value)> {
+    let mut keep = None;
+    let dim = s.wins.iter().find(|w| w.part == "dim" && w.shown && w.hwnd != 0).map(|w| w.hwnd);
+    let add = s.wins.iter().find(|w| w.part == "add" && w.shown && w.hwnd != 0).map(|w| (w.hwnd, w.rect));
+    for i in 0..3 {
+        let part = WINDOWS[i].0;
+        let want = o.filter(|_| s.view != View::Closed && !(testing() && std::env::var_os("OMNIPULSE_TEST_HOST").is_none())).and_then(|_| {
+            let h = s.others[i].1;
+            let w = s.wins.iter().find(|w| w.part == part && w.shown && w.hwnd != 0)?;
+            // (OmniPulse itself is over its card)
+            if s.app.is_some_and(|a| crosses(a, w.rect)) { return None; }
+            // (a card is still there for one you've since minimized or closed; one window is on one card; a full-screen game is left alone)
+            if !win::alive(h) || s.cant[i] == h || s.hosts.iter().enumerate().any(|(j, x)| j != i && x.as_ref().is_some_and(|x| x.h == h)) { return None; }
+            if s.hosts[i].is_none() && win::fills(h) { return None; }
+            Some((h, w.hwnd, w.rect, w.w.window().scale_factor()))
+        });
+        if s.hosts[i].as_ref().is_some_and(|x| want.is_none_or(|w| w.0 != x.h)) {
+            if let Some(x) = s.hosts[i].take() {
+                // (pinned: not minimized again, or there'd be nothing to draw)
+                let small = win::was_small(&x.was) && !o.is_some_and(|o| o.pinned(part) && !o.windows[i].is_empty());
+                if win::alive(x.h) { win::give_back(x.h, &x.was, x.at, x.top, small, s.before); }
+                if testing() { println!("selftest: overlay {part} given back: {:?}", win::rect(x.h)); }
+            }
+            s.need[i] = (0, 0);
+        }
+        let Some((h, card, mut r, k)) = want else { continue };
+        let (e, top, foot) = ((WEB_EDGE * k) as i32, (NOTE_HEAD * k) as i32, (FOOT * k) as i32);
+        if s.dragging == Some(part) { if let Some(x) = win::rect(card) { r = x; } }
+        let room = (r.0 + e, r.1 + top, (r.2 - e * 2).max(1), (r.3 - top - foot).max(1));
+        if s.hosts[i].is_none() {
+            let (Some(was), Some(at)) = (win::placed(h), win::rect(h)) else { continue };
+            let top = win::on_top(h);
+            if win::minimized(h) || win::zoomed(h) { win::unfold(h); }
+            if !win::host(h, room) {
+                s.cant[i] = h;
+                s.said = Some(("Windows won't let OmniPulse move that window, because it's running as administrator. You can still see it here. Click it to switch to it.".into(), true, Instant::now()));
+                continue;
+            }
+            if testing() { println!("selftest: overlay {part} on it: {h} at {room:?}, it was at {at:?}"); }
+            s.need[i] = (0, 0);
+            s.hosts[i] = Some(Host { h, was, at, top, put: room, when: Instant::now(), tries: 0, hand: false });
+            s.filled = None;
+            continue;
+        }
+        let Some(x) = s.hosts[i].as_mut() else { continue };
+        if win::minimized(h) { continue; }
+        // (maximized on it: back on its card)
+        if win::zoomed(h) { if x.when.elapsed() > Duration::from_millis(500) { win::unfold(h); win::host(h, room); (x.put, x.when) = (room, Instant::now()); } continue; }
+        // (its card just under it, and both over the dark behind them. Windows moves another program's window a moment
+        // after it's asked to, and a card put under one that isn't over everything yet wouldn't be either)
+        if !win::on_top(h) || dim.is_some_and(|d| win::over(d, h)) {
+            if x.when.elapsed() > Duration::from_millis(250) { win::host(h, room); (x.put, x.when) = (room, Instant::now()); }
+            continue;
+        }
+        // (what's being picked from stays over it)
+        if let Some(a) = add.filter(|a| win::over(h, a.0)) { win::put(a.0, a.1, true); }
+        if !win::on_top(card) || !win::over(h, card) || dim.is_some_and(|d| win::over(d, card)) { win::put(card, r, true); win::under(card, h); }
+        let Some(now) = win::bounds(h) else { continue };
+        let held = !testing() && win::held(0x01);
+        let mine = s.dragging == Some(part) || s.sizing.is_some_and(|z| z.0 == part);
+        // (where its card would be, around it)
+        let around = (now.0 - e, now.1 - top, now.2 + e * 2, now.3 + top + foot);
+        if held && !mine && x.put == room && now != x.put && win::front_is(h) && (x.hand || x.when.elapsed() > Duration::from_millis(300)) {
+            x.hand = true;
+            win::put(card, around, true);
+            win::under(card, h);
+            continue;
+        }
+        if x.hand {
+            if held { continue; }
+            x.hand = false;
+            (x.put, x.when) = (now, Instant::now());
+            let m = if s.full { s.screen.0 } else { s.screen.1 };
+            keep = Some((part, json!([(around.2 as f32 / k).round(), (around.3 as f32 / k).round()]), share(around, m)));
+            s.need[i] = (0, 0);
+            if let Some(w) = s.wins.iter_mut().find(|w| w.part == part) { w.rect = around; }
+            continue;
+        }
+        if room != x.put { win::host(h, room); (x.put, x.when, x.tries) = (room, Instant::now(), 0); continue; }
+        // (it isn't where it was put: it doesn't go that small, or it's moved itself since. Put back a few times, then let be)
+        if now != x.put && x.when.elapsed() > Duration::from_millis(350) {
+            if now.2 > x.put.2 + 1 || now.3 > x.put.3 + 1 { let n = (s.need[i].0.max(now.2), s.need[i].1.max(now.3)); if n != s.need[i] { s.need[i] = n; x.when = Instant::now(); continue; } }
+            if x.tries < 4 { x.tries += 1; x.when = Instant::now(); win::host(h, room); }
+        }
+    }
+    keep
+}
+
+/// OmniPulse is closing: what's written is kept, and the windows that were on the overlay are given back
+pub fn quit(shared: &Shared) {
+    close(shared, false);
+    ST.with(|s| { if let Ok(mut s) = s.try_borrow_mut() { hosts(&mut s, None); } });
+    notes_tick(shared);
+}
+
+/// A card being made bigger or smaller by its corner: following the mouse, and kept once it's let go of
+fn sizing(shared: &Shared, o: &Opt) {
+    let done = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        let (part, from, was) = s.sizing?;
+        let r = if s.full { s.screen.0 } else { s.screen.1 };
+        let w = s.wins.iter_mut().find(|w| w.part == part)?;
+        let k = w.w.window().scale_factor();
+        if win::held(0x01) {
+            let (x, y, _) = win::pointer()?;
+            let m = (((least(part).0 * k) as i32), ((least(part).1 * k) as i32));
+            let new = ((was.0 + x - from.0).clamp(m.0, (r[2] - w.rect.0).max(m.0)), (was.1 + y - from.1).clamp(m.1, (r[3] - w.rect.1).max(m.1)));
+            if new != (w.rect.2, w.rect.3) { (w.rect.2, w.rect.3) = new; win::put(w.hwnd, w.rect, true); }
+            return None;
+        }
+        let at = w.rect;
+        s.sizing = None;
+        if (at.2, at.3) == was { return None; }
+        // (the lyrics' look being changed: the room for that isn't theirs)
+        let more = if s.styling == Some(part) { LYR_EDIT } else { 0.0 };
+        Some((part, json!([(at.2 as f32 / k).round(), (at.3 as f32 / k - more).round()]), share(at, r)))
+    });
+    // (its place too: sized, it stays just where it is)
+    if let Some((part, size, at)) = done { placed(shared, o, part, Some(size), at); }
+}
+/// Where it is on the screen, as it's kept: in parts of it, so it's right on another screen too
+fn share(at: Rect, r: [i32; 4]) -> Value {
+    let f = |a: i32, from: i32, len: i32| ((a - from) as f64 / len.max(1) as f64 * 10000.0).round() / 10000.0;
+    json!([f(at.0, r[0], r[2] - r[0]), f(at.1, r[1], r[3] - r[1])])
+}
+/// A card's place kept, and its size
+fn placed(shared: &Shared, o: &Opt, part: &str, size: Option<Value>, at: Value) {
+    for (k, was, v) in [("ovSizes", &o.sizes, size), ("ovSpots", &o.spots, Some(at))] {
+        let Some(v) = v else { continue };
+        let mut all = was.as_object().cloned().unwrap_or_default();
+        all.insert(part.into(), v);
+        keep(shared, k, json!(Value::Object(all).to_string()));
+    }
 }
 
 /// A card let go of after it was dragged: its new place kept
@@ -951,13 +1502,9 @@ fn moved(shared: &Shared, o: &Opt) {
         w.w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: slint::LogicalPosition::new(4.0, 4.0), button: slint::platform::PointerEventButton::Left });
         if at.0 == w.rect.0 && at.1 == w.rect.1 { return None; }
         w.rect = at;
-        let f = |a: i32, from: i32, len: i32| ((a - from) as f64 / len.max(1) as f64 * 10000.0).round() / 10000.0;
-        Some((part.to_string(), json!([f(at.0, r[0], r[2] - r[0]), f(at.1, r[1], r[3] - r[1])])))
+        Some((part, share(at, r)))
     });
-    let Some((part, at)) = done else { return };
-    let mut all = o.spots.as_object().cloned().unwrap_or_default();
-    all.insert(part, at);
-    keep(shared, "ovSpots", json!(Value::Object(all).to_string()));
+    if let Some((part, at)) = done { placed(shared, o, part, None, at); }
 }
 
 /// One of its settings changed from the overlay itself: kept, and taken at once
@@ -1069,7 +1616,8 @@ fn gather(shared: &Shared, s: &mut State, o: &Opt) {
     if s.data.next.len() != next.len() || !testing() { s.data.next = next; }
     // the stream's keys
     let on = testing() || plugrun::get(botpage::BOT).is_some();
-    let st = &s.soft;
+    let st = s.soft.clone();
+    let st = &st;
     s.data.scenes = if !on || !o.scenes { Vec::new() } else { st["scenes"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).take(8).map(|n| OvKey { id: format!("scene:{n}").into(), label: n.into(), icon: "scene".into(), look: i32::from(st["scene"] == n) }).collect() };
     s.data.live = if on { st["scene"].as_str().unwrap_or("").to_string() } else { String::new() };
     let lit = s.lit.as_ref().filter(|l| l.1.elapsed() < Duration::from_millis(900)).map(|l| l.0.clone());
@@ -1086,17 +1634,20 @@ fn gather(shared: &Shared, s: &mut State, o: &Opt) {
     let since = st["since"].as_u64().filter(|x| *x > 0);
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     s.data.up = match since { Some(t) if on => (format!("Live for {}", clock(unix.saturating_sub(t).max(1000))), st["watching"].as_u64().map(|n| format!("{n} watching")).unwrap_or_default()), _ => Default::default() };
-    s.data.lyric = if testing() { ("Neon on the water, we were never far".into(), "Hold the harbour lights until the morning".into()) } else {
+    s.data.lyric = if testing() { ["Slow boats and city stars".into(), "Neon on the water, we were never far".into(), "Hold the harbour lights until the morning".into()] } else {
         let a = shared.borrow();
         let pos = a.engine.position_ms() + 100;
         let timed = a.lyrics.iter().any(|l| l.ms > 0);
         let i = a.lyrics.iter().rposition(|l| l.ms <= pos);
         let line = |i: usize| a.lyrics.get(i).map(|l| l.text.trim().to_string()).unwrap_or_default();
-        if !timed { Default::default() } else { (i.map(line).unwrap_or_default(), line(i.map_or(0, |i| i + 1))) }
+        if !timed { Default::default() } else { [i.and_then(|i| i.checked_sub(1)).map(line).unwrap_or_default(), i.map(line).unwrap_or_default(), line(i.map_or(0, |i| i + 1))] }
     };
+    others(s, o);
+    // (drawn here only when they're pinned: open, the notepad has them)
+    s.data.notes = if s.view == View::Closed && o.pinned("notes") { note_rows(&o.notes).into_iter().map(|(k, deep, done, num, w)| OvNote { k: k.into(), deep, done, num, words: slint::StyledText::from_markdown(&w).unwrap_or_else(|_| slint::StyledText::from_plain_text(&w)) }).collect() } else { Vec::new() };
     // the picker's lists: every part, every button, and your actions
     if s.adding {
-        s.data.all_parts = PINS.iter().map(|(id, name)| OvPart { id: (*id).into(), name: (*name).into(), note: if o.suite || !needs_suite(id) { about(id) } else { "Turn on the Stream Suite to use this." }.into(), on: o.has(id), pinned: o.pinned(id), can: o.suite || !needs_suite(id) }).collect();
+        s.data.all_parts = PINS.iter().filter(|p| offered(o, p.0)).map(|(id, name)| OvPart { id: (*id).into(), name: (*name).into(), note: if o.suite || !needs_suite(id) { about(id) } else { "Turn on the Stream Suite to use this." }.into(), on: o.has(id), pinned: o.pinned(id), can: o.suite || !needs_suite(id) }).collect();
         s.data.all_keys = if !on { Vec::new() } else {
             std::iter::once(OvKey { id: "scenes".into(), label: "Your Scenes".into(), icon: "scene".into(), look: i32::from(o.scenes) })
                 .chain(KEYS.iter().map(|(id, name, icon)| OvKey { id: (*id).into(), label: (*name).into(), icon: (*icon).into(), look: i32::from(botpage::ticked(&o.keys_off, id)) })).collect()
@@ -1113,7 +1664,9 @@ fn gather(shared: &Shared, s: &mut State, o: &Opt) {
     s.chat.retain(|x| !gone.contains(&x.0));
     for m in j["items"].as_array().into_iter().flatten().filter(|m| m["gone"] != true) {
         let notice = m["notice"].as_str();
-        s.chat.push_back((m["n"].as_u64().unwrap_or(0), OvLine { who: m["user"].as_str().unwrap_or("").into(), ink: ink(m, light), text: notice.or(m["text"].as_str()).unwrap_or("").into(), notice: notice.is_some(), bits: Default::default() }, if notice.is_some() { Vec::new() } else { omnipulse_core::emotes::pieces(m) }, usize::MAX));
+        // (from before OmniPulse opened: over what's been said since)
+        let at = if m["past"] == true { s.chat.iter().position(|x| x.4 > m["ts"].as_u64().unwrap_or(0)).unwrap_or(s.chat.len()) } else { s.chat.len() };
+        s.chat.insert(at, (m["n"].as_u64().unwrap_or(0), OvLine { who: m["user"].as_str().unwrap_or("").into(), ink: ink(m, light), text: notice.or(m["text"].as_str()).unwrap_or("").into(), notice: notice.is_some(), bits: Default::default() }, if notice.is_some() { Vec::new() } else { omnipulse_core::emotes::pieces(m) }, usize::MAX, m["ts"].as_u64().unwrap_or(0)));
     }
     while s.chat.len() > 24 { s.chat.pop_front(); }
     s.chat_n = j["last"].as_u64().unwrap_or(0);
@@ -1162,7 +1715,7 @@ fn time_words() -> (String, String) {
 fn time_words() -> (String, String) { Default::default() }
 
 /// One window given what it shows, in the app's colours
-fn show(ui: &AppWindow, w: &Win, v: View, d: &Data, o: &Opt, pinned: bool) {
+fn show(ui: &AppWindow, w: &Win, v: View, d: &Data, o: &Opt, pinned: bool, styling: Option<&'static str>) {
     let (mt, wt) = (ui.global::<Theme>(), w.w.global::<Theme>());
     let solid = |c: slint::Color| slint::Color::from_rgb_u8(c.red(), c.green(), c.blue());
     wt.set_bg(solid(mt.get_plain_panel())); wt.set_panel(solid(mt.get_plain_panel())); wt.set_elevated(solid(mt.get_menu())); wt.set_menu(solid(mt.get_menu()));
@@ -1174,16 +1727,26 @@ fn show(ui: &AppWindow, w: &Win, v: View, d: &Data, o: &Opt, pinned: bool) {
     g.set_pin_music(is("music")); g.set_pin_next(is("next")); g.set_pin_keys(is("keys")); g.set_pin_chat(is("chat")); g.set_pin_alerts(is("alerts"));
     g.set_live(d.live.clone().into());
     let is = |k: &str| o.pinned(k);
-    g.set_pin_clock(is("clock")); g.set_pin_live(is("live")); g.set_pin_lyrics(is("lyrics")); g.set_pin_notes(is("notes")); g.set_pin_web(is("web"));
+    g.set_pin_clock(is("clock")); g.set_pin_live(is("live")); g.set_pin_lyrics(is("lyrics")); g.set_pin_notes(is("notes")); g.set_pin_window(is("window")); g.set_pin_window2(is("window2")); g.set_pin_window3(is("window3")); g.set_seen(o.seen); g.set_pin_web(is("web"));
     g.set_has_music(o.has("music")); g.set_has_next(o.has("next")); g.set_has_keys(o.has("keys")); g.set_has_chat(o.has("chat")); g.set_has_alerts(o.has("alerts"));
-    g.set_has_clock(o.has("clock")); g.set_has_live(o.has("live")); g.set_has_lyrics(o.has("lyrics")); g.set_has_notes(o.has("notes")); g.set_has_web(o.has("web"));
+    g.set_has_clock(o.has("clock")); g.set_has_live(o.has("live")); g.set_has_lyrics(o.has("lyrics")); g.set_has_notes(o.has("notes")); g.set_has_window(o.has("window")); g.set_has_web(o.has("web"));
     // (its address: not while it's being typed)
     if g.get_web() != o.web.as_str() && !g.get_web_typing() { g.set_web(o.web.as_str().into()); }
     g.set_web_see(o.web_see as i32);
     g.set_clock(d.clock.0.as_str().into()); g.set_day(d.clock.1.as_str().into()); g.set_up_for(d.up.0.as_str().into()); g.set_up_note(d.up.1.as_str().into());
-    g.set_lyric(d.lyric.0.as_str().into()); g.set_lyric_next(d.lyric.1.as_str().into()); g.set_suite(o.suite);
-    // (your notes: not while they're being typed here)
-    if g.get_notes() != o.notes.as_str() && !g.get_noting() { g.set_notes(o.notes.as_str().into()); }
+    g.set_lyric_last(d.lyric[0].as_str().into()); g.set_lyric(d.lyric[1].as_str().into()); g.set_lyric_next(d.lyric[2].as_str().into()); g.set_suite(o.suite);
+    // (how the lyrics look, and whether that's being changed in this window)
+    let t = w.w.global::<Theme>();
+    g.set_lyr_size(o.lyr.size.into()); g.set_lyr_px(o.lyr.px()); g.set_lyr_lines(o.lyr.lines as i32); g.set_lyr_ink(o.lyr.ink.as_str().into()); g.set_lyr_left(o.lyr.left); g.set_lyr_card(o.lyr.card);
+    g.set_lyr_colour(match o.lyr.ink.as_str() { "text" => t.get_text(), "accent" => t.get_accent_own(), k => slint::Color::from_argb_encoded(0xff000000 | LYR_INKS.iter().find(|x| x.0 == k).map_or(0xffffff, |x| x.2)) });
+    g.set_lyr_edit(styling == Some(w.part));
+    g.set_note_saving(NOTE_NEW.with(|n| n.borrow().is_some()));
+    // (your notes, once they're pinned; and the window this card shows, or the ones to pick from)
+    if w.part == "notes" && (w.fresh || g.get_notes().iter().ne(d.notes.iter().cloned())) { g.set_notes(ModelRc::new(VecModel::from(d.notes.clone()))); }
+    if let Some(i) = nth_window(w.part) {
+        g.set_win_title(d.windows[i].0.as_str().into()); g.set_win_is(d.windows[i].1.into());
+        if d.windows[i].1 == "pick" && (w.fresh || g.get_win_open().iter().ne(d.open.iter().cloned())) { fill(&g.get_win_open(), &d.open, |m| g.set_win_open(m)); }
+    }
     if w.part == "add" {
         if w.fresh || g.get_all_parts().iter().ne(d.all_parts.iter().cloned()) { fill(&g.get_all_parts(), &d.all_parts, |m| g.set_all_parts(m)); }
         if w.fresh || g.get_all_keys().iter().ne(d.all_keys.iter().cloned()) { fill(&g.get_all_keys(), &d.all_keys, |m| g.set_all_keys(m)); }
@@ -1246,6 +1809,20 @@ pub fn act(shared: &Shared, part: &str, a: &str) {
             let Some(h) = s.wins.iter().find(|w| w.part == part).map(|w| w.hwnd) else { return };
             if h != 0 && !testing() { win::focus(h); s.by_key = true; s.had_focus = true; s.since = ms(); }
         }),
+        "size" => ST.with(|s| {
+            let mut s = s.borrow_mut();
+            let (Some((x, y, _)), Some((p, r))) = (win::pointer(), s.wins.iter().find(|w| w.part == part).map(|w| (w.part, w.rect))) else { return };
+            if !testing() { s.sizing = Some((p, (x, y), (r.2, r.3))); }
+        }),
+        // (the eye: whether viewers see the overlay)
+        "seen" => { let on = now_opt(shared).seen; keep(shared, "ovSeen", json!(!on)); say(if on { "Your viewers can't see the overlay now." } else { "Your viewers can see the overlay now." }.into(), false); }
+        // (another program's window picked for this card, another to be picked, and gone to)
+        "winclear" => if let Some(i) = nth_window(part) { keep(shared, WINDOWS[i].1, json!("")); ST.with(|s| { let mut s = s.borrow_mut(); s.open_at = None; s.cant[i] = 0; }); }
+        "wingo" => if let Some(i) = nth_window(part) {
+            let h = ST.with(|s| s.borrow().others[i].1);
+            // (one you've minimized while it's on the overlay: opened again where it was)
+            if ST.with(|s| s.borrow().hosts[i].is_some()) { win::unfold(h); } else if h != 0 && !testing() { close(shared, false); win::go(h); }
+        }
         "edit" => {
             close(shared, false);
             desktop_action(shared, "show");
@@ -1255,11 +1832,17 @@ pub fn act(shared: &Shared, part: &str, a: &str) {
         }
         // (the picker, on the overlay itself)
         "add" => ST.with(|s| { let mut s = s.borrow_mut(); s.adding = !s.adding; }),
+        "lyrstyle" => ST.with(|s| { let mut s = s.borrow_mut(); let p = if part == "all" { "all" } else { "lyrics" }; s.styling = if s.styling == Some(p) { None } else { Some(p) };
+            // (over the cards under it, as it's taller for that)
+            if let Some(w) = s.wins.iter().find(|w| w.part == "lyrics" && w.shown && w.hwnd != 0) { win::put(w.hwnd, w.rect, true); } }),
         "suite" => { close(shared, false); desktop_action(shared, "show"); open_page(shared, "suite"); }
         _ => {
             if let Some(p) = a.strip_prefix("part:") {
                 // ("part:<how>:<which>": off, on, or pinned)
                 if let Some((how, p)) = p.split_once(':') { let o = now_opt(shared); for (k, v) in part_set(&o, p, how) { keep(shared, k, json!(v)); } }
+            } else if let Some((k, v)) = a.strip_prefix("lyr:").and_then(|x| x.split_once(':')) {
+                let k = match k { "size" => "ovLyrSize", "lines" => "ovLyrLines", "ink" => "ovLyrInk", "align" => "ovLyrAlign", "back" => "ovLyrBack", _ => return };
+                keep(shared, k, json!(v));
             } else if a == "tick:scenes" { let on = now_opt(shared).scenes; keep(shared, "ovScenes", json!(!on));
             } else if let Some(id) = a.strip_prefix("tick:") {
                 let off = now_opt(shared).keys_off;
@@ -1276,12 +1859,14 @@ pub fn act(shared: &Shared, part: &str, a: &str) {
                     (_, Some(u)) => keep(shared, "ovWeb", json!(u)),
                     _ => say("That isn't a web address. Try one like twitch.tv or https://example.com/page.".into(), true),
                 }
-            } else if a == "webagain" { WEB.with(|w| if let Some(w) = w.borrow().as_ref() { let _ = w.view.load_url(&w.url); });
+            } else if a == "webagain" { WEB.with(|w| if let Some(w) = w.borrow().iter().find(|w| w.part == "web") { let _ = w.view.load_url(&w.url); });
             } else if let Some(n) = a.strip_prefix("webtry:").and_then(|n| n.parse::<u8>().ok()) { ST.with(|s| s.borrow_mut().web_try = Some(n.min(90)));
             } else if let Some(n) = a.strip_prefix("websee:").and_then(|n| n.parse::<u8>().ok()) {
                 ST.with(|s| s.borrow_mut().web_try = None);
                 keep(shared, "ovWebSee", json!(n.min(90).to_string()));
-            } else if let Some(t) = a.strip_prefix("notes:") { keep(shared, "ovNotes", json!(t.chars().take(1000).collect::<String>()));
+            } else if let Some((h, i)) = a.strip_prefix("winpick:").and_then(|h| h.parse::<isize>().ok()).zip(nth_window(part)) {
+                let set = ST.with(|s| { let mut s = s.borrow_mut(); let x = s.open.iter().find(|x| x.0 == h).map(|x| format!("{}|{}", x.1, x.2))?; s.others[i] = (x.clone(), h); Some(x) });
+                if let Some(x) = set { keep(shared, WINDOWS[i].1, json!(x)); }
             } else if let Some(f) = a.strip_prefix("seek:").and_then(|f| f.parse::<f32>().ok()) {
                 let ui = shared.borrow().ui.upgrade();
                 if let Some(ui) = ui { ui.invoke_seek(f); }
@@ -1331,11 +1916,20 @@ fn key(shared: &Shared, k: &str) {
 /// For the self-test: every window that's up, drawn where it goes over a made-up game, and what's so about each
 pub fn shot(shared: &Shared, path: &str) {
     let main = main_hwnd(shared);
+    let mut bare: Option<Rect> = None;
+    ST.with(|s| {
+        let s = s.borrow();
+        for x in s.hosts.iter().flatten() {
+            let on = |p: &str| s.wins.iter().find(|w| w.part == p && w.shown && w.hwnd != 0).map(|w| win::over(x.h, w.hwnd));
+            println!("selftest: overlay hosted {}: over the dark {:?}, over the add list {:?}", x.h, on("dim"), on("add"));
+        }
+    });
     let mut pics: Vec<(usize, Rect, u8, slint::SharedPixelBuffer<slint::Rgba8Pixel>)> = Vec::new();
     let (sw, sh, x0, wide) = ST.with(|s| {
         let s = s.borrow();
         for w in s.wins.iter().filter(|w| w.shown) {
             println!("selftest: overlay {:?} {}: {:?}, at {:?} size {:?}, hidden from capture {}, clicks through {:?}, {} of {}, really {}", s.view, w.part, w.rect, w.w.window().position(), w.w.window().size(), win::hidden_from_capture(w.hwnd), w.through, w.fade, w.to, win::solid(w.hwnd));
+            if w.bare { bare = Some(w.rect); }
             if let Ok(p) = w.w.window().take_snapshot() { pics.push((win::depth(w.hwnd), w.rect, w.to, p)); }
         }
         let r = s.screen.0;
@@ -1354,6 +1948,8 @@ pub fn shot(shared: &Shared, path: &str) {
         let (w, h) = (p.width() as i32, p.height() as i32);
         for (i, c) in p.as_slice().iter().enumerate() {
             let (x, y) = (i as i32 % w, i as i32 / w);
+            // (only its words: Windows leaves this colour out)
+            if bare == Some(*r) && (c.r, c.g, c.b) == (1, 2, 3) { continue; }
             // (Windows rounds its corners)
             let (dx, dy) = ((8 - x.min(w - 1 - x)).max(0), (8 - y.min(h - 1 - y)).max(0));
             if w < sw && dx * dx + dy * dy > 64 { continue; }
@@ -1417,16 +2013,60 @@ mod tests {
     }
 
     #[test]
+    fn notes_are_drawn_as_they_were_written() {
+        let r = note_rows("# Tonight\n- [x] Mic\n- [ ] Raid **them** at *end*\n  - ==new== __two__ ~~x~~\n1. a\n2. b\nplain\n1. c\n5 * 3 = 15 <b> [x](y)\n\\- no\n-5 to go\n3.5 stars\n**a *b** c*");
+        let k: Vec<(&str, i32, bool, i32)> = r.iter().map(|x| (x.0, x.1, x.2, x.3)).collect();
+        assert_eq!(k, [("h1", 0, false, 0), ("t", 0, true, 0), ("t", 0, false, 0), ("b", 1, false, 0), ("n", 0, false, 1), ("n", 0, false, 2), ("", 0, false, 0), ("n", 0, false, 1), ("", 0, false, 0), ("", 0, false, 0), ("", 0, false, 0), ("", 0, false, 0), ("", 0, false, 0)]);
+        let w: Vec<&str> = r.iter().map(|x| x.4.as_str()).collect();
+        assert_eq!((w[0], w[2], w[3], w[8], w[9]), ("**Tonight**", "Raid **them** at *end*", "<font color=\"#ffd24a\">new</font> <u>two</u> ~~x~~", "5 \\* 3 \\= 15 \\<b\\> \\[x\\]\\(y\\)", "\\- no"));
+        for x in &w { assert!(slint::StyledText::from_markdown(x).is_ok(), "{x}"); }
+    }
+
+    #[test]
+    fn notes_have_tabs_and_an_old_note_is_the_first() {
+        let t = |v: Value| { let o = opt(v.as_object().unwrap()); (o.tabs.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), o.tab, o.notes) };
+        assert_eq!(t(json!({})), (vec!["Notes".to_string()], 0, String::new()));
+        assert_eq!(t(json!({ "ovNotes": "- old" })), (vec!["Notes".to_string()], 0, "- old".into()));
+        let kept = json!({ "at": 1, "tabs": [{ "n": "Tonight", "w": "a" }, { "n": "Boss", "w": "b" }] });
+        assert_eq!(t(json!({ "ovNotes": "- old", "ovNoteTabs": kept.to_string() })), (vec!["Tonight".to_string(), "Boss".into()], 1, "b".into()));
+        assert_eq!(note_tabs(&json!({ "at": 99, "tabs": [{ "n": "x".repeat(90), "w": "y".repeat(NOTES_MOST + 5) }] }).to_string(), ""), (vec![("x".repeat(40), "y".repeat(NOTES_MOST))], 0));
+        assert_eq!(note_tabs("nonsense", "kept").0[0].1, "kept");
+    }
+
+    #[test]
+    fn lyrics_look_as_theyre_set_and_have_the_room() {
+        let o = |v: Value| opt(v.as_object().unwrap());
+        assert_eq!(o(json!({ "ovLyrSize": "enormous", "ovLyrInk": "mud", "ovLyrLines": "9" })).lyr, Lyr::default());
+        let big = o(json!({ "ovExtra": "lyrics", "ovPins": "lyrics", "ovLyrSize": "huge", "ovLyrLines": "3", "ovLyrAlign": "center", "ovLyrBack": "none", "ovLyrInk": "pink", "ovSizes": "{\"lyrics\":[700,60]}", "ovSpots": "{\"lyrics\":[0.5,0.99]}" }));
+        assert_eq!((big.lyr.px(), big.lyr.lines, big.lyr.left, big.lyr.card, big.lyr.ink.as_str()), (36.0, 3, false, false, "pink"));
+        let s = ([0, 0, 1920, 1080], [0, 0, 1920, 1080]);
+        let l = places(View::Closed, &big, s, true, 1.0, 9, 4);
+        let a = l.iter().find(|x| x.0 == "lyrics").unwrap().1;
+        assert!(a.2 == 700 && a.3 as f32 >= big.lyr.high() && a.1 + a.3 <= 1080, "{a:?}");
+    }
+
+    #[test]
+    fn a_window_is_found_again_and_keeps_its_shape() {
+        let open = [(7, "firefox".to_string(), "Cats".to_string()), (8, "discord".into(), "#general".into()), (9, "firefox".into(), "Dogs".into()), (10, "applicationframehost".into(), "Clock".into())];
+        assert_eq!(["firefox|Dogs", "firefox|Birds", "discord|#raids", "obs64|OBS", "applicationframehost|Photos", ""].map(|s| same_window(s, &open)), [Some(9), Some(7), Some(8), None, None, None]);
+        assert_eq!((fit((1920, 1080), (8, 42, 400, 400)), fit((500, 1000), (0, 0, 400, 400)), fit((0, 0), (0, 0, 10, 10))), ((8, 129, 400, 225), (100, 0, 200, 400), (4, 4, 1, 1)));
+        // (a second one's offered once there's a first; OmniPulse is seen by viewers and the overlay isn't, until you say so)
+        let o = |v: Value| opt(v.as_object().unwrap());
+        assert_eq!((offered(&o(json!({})), "window2"), offered(&o(json!({ "ovExtra": "window" })), "window2"), offered(&o(json!({})), "window")), (false, true, true));
+        assert_eq!((o(json!({})).app_seen, o(json!({})).seen, o(json!({ "ovAppSeen": false })).app_seen), (true, false, false));
+    }
+
+    #[test]
     fn the_cards_fit_the_screen_and_dont_overlap_and_pins_stay_where_theyre_put() {
         for (w, h) in [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440), (3440, 1440)] {
             let s = ([0, 0, w, h], [0, 0, w, h - 48]);
             for o in [opt(&Map::new()), opt(json!({ "ovPins": "music,next,chat,alerts,keys" }).as_object().unwrap()), opt(json!({ "ovExtra": "clock,live,lyrics,notes" }).as_object().unwrap()), opt(json!({ "ovOff": "music,keys", "ovExtra": "lyrics" }).as_object().unwrap()),
-                opt(json!({ "ovExtra": "web" }).as_object().unwrap()), opt(json!({ "ovExtra": "clock,live,lyrics,notes,web", "ovPins": "web,chat", "ovWebSize": "large", "ovSide": "left" }).as_object().unwrap()), opt(json!({ "ovOff": "keys", "ovExtra": "web" }).as_object().unwrap())] {
+                opt(json!({ "ovExtra": "web" }).as_object().unwrap()), opt(json!({ "ovExtra": "clock,live,lyrics,notes,web,window,window2,window3", "ovPins": "web,chat,window2", "ovWebSize": "large", "ovSide": "left" }).as_object().unwrap()), opt(json!({ "ovOff": "keys", "ovExtra": "web" }).as_object().unwrap()), opt(json!({ "ovExtra": "notes,window" }).as_object().unwrap()), opt(json!({ "ovExtra": "web,notes", "ovPins": "notes", "ovSizes": "{\"notes\":[9000,20]}", "ovSpots": "{\"notes\":[0.9,0.9]}" }).as_object().unwrap())] {
                 for v in [View::Closed, View::Panel, View::Wide, View::Cards] {
                     let l = places(v, &o, s, true, 1.0, 12, 8);
                     for (i, (p, a)) in l.iter().enumerate() {
                         assert!(a.0 >= 0 && a.1 >= 0 && a.0 + a.2 <= w && a.1 + a.3 <= h && a.2 > 60 && a.3 > 40, "{v:?} {w}x{h} {p} {a:?}");
-                        if v != View::Cards || *p == "dim" { continue; }
+                        if v != View::Cards || *p == "dim" || !o.sizes.is_null() { continue; }
                         for (q, b) in &l[i + 1..] { assert!(a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1, "{w}x{h}: {p} {a:?} over {q} {b:?}"); }
                     }
                 }
@@ -1439,7 +2079,7 @@ mod tests {
             for (i, (p, a)) in l.iter().enumerate() { for (q, b) in &l[i + 1..] { assert!(a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1, "{w}x{h}: {p} {a:?} over {q} {b:?}"); } }
             // (and with everything added, in a second column if there's no room in one)
             for side in ["right", "left"] {
-                let o = opt(json!({ "ovSide": side, "ovExtra": "clock,live,lyrics,notes,web", "ovPins": "music,next,chat,alerts,keys,clock,live,lyrics,notes,web" }).as_object().unwrap());
+                let o = opt(json!({ "ovSide": side, "ovExtra": "clock,live,lyrics,notes,web,window,window2,window3", "ovPins": "music,next,chat,alerts,keys,clock,live,lyrics,notes,web,window,window2,window3" }).as_object().unwrap());
                 let l = places(View::Closed, &o, ([0, 0, w, h], [0, 0, w, h - 48]), false, 1.0, 9, 4);
                 assert_eq!(l.len(), PINS.len());
                 for (i, (p, a)) in l.iter().enumerate() {

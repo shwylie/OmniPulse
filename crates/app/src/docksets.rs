@@ -64,7 +64,7 @@ fn defaults(page: &str) -> Map<String, Value> {
     // (the Chat Dock's catching up: grouping, folded repeats, where commands go, the highlighted and their
     // sound and keys. Apart from the rest: one list of them all is more than the json macro takes)
     if page == "chat" {
-        let more = json!({ "gifs": true, "once": true, "group": false, "fold": true, "cmds": "chat", "prioOn": true, "prio": "", "flags": false, "hlTop": true,
+        let more = json!({ "past": true, "gifs": true, "once": true, "group": false, "fold": true, "cmds": "chat", "prioOn": true, "prio": "", "flags": false, "hlTop": true,
             "hlKey": "", "hlKeyAll": "", "hlSound": false, "hlTone": "chime", "hlVol": "0.6", "hlDevice": "" });
         if let Some(o) = more.as_object() { for (k, x) in o { m.insert(k.clone(), x.clone()); } }
     }
@@ -352,6 +352,7 @@ pub fn fields(panel: &str, vals: &Map<String, Value>, port: u64) -> Vec<Value> {
             tog("badges", "Badges", "Subscriber, moderator and VIP badges next to names."),
             tog("gifs", "GIFs", "GIFs sent in Twitch chat show as pictures. Off, you see each GIF's name in words."),
             tog("time", "Times", "When each message was sent."),
+            tog("past", "Earlier Messages", "When OmniPulse opens, the dock fills in what was already said in your Twitch and Kick chats. Twitch doesn't offer its own, so OmniPulse asks recent-messages.robotty.de, a free service other chat apps use too. It's told your channel's name and nothing else, and the first time it may have nothing yet."),
             tog("split", "Split by Stream", "Co-Stream only: your channels' chat on the left, the guest's on the right. Off, it's one chat, the guest's messages marked with their channel."),
             sel("size", "Text Size", "", &[(json!("12"), "Small"), (json!("13"), "Normal"), (json!("15"), "Large"), (json!("17"), "Larger")]),
             note("Catching Up in a Fast Chat"),

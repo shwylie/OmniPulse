@@ -750,10 +750,11 @@
       const j = await (await fetch("/dock/chat.json?after=" + Math.max(0, last), { cache: "no-store" })).json();
       if (j.last < last) last = -1;
       // (opened now: only the last few, as it'd have shown them, not the whole kept list)
-      const items = j.items || [];
+      // (what was said before OmniPulse opened is for the Chat Dock: viewers have seen it)
+      const items = (j.items || []).filter((m) => !m.past);
       const fresh = last < 0 ? items.slice(-Math.max(1, Number(opt.max) || 30)).filter((m) => !(Number(opt.fade) > 0) || Date.now() - m.ts < Number(opt.fade) * 1000) : items;
       fresh.forEach(add);
-      if (items.length) last = Math.max(last, ...items.map((m) => m.n)); else if (last < 0) last = j.last || 0;
+      if ((j.items || []).length) last = Math.max(last, ...j.items.map((m) => m.n)); else if (last < 0) last = j.last || 0;
       for (const n of j.gone || []) gone(n);
     } catch (e) {}
     setTimeout(poll, 700);

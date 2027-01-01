@@ -30,9 +30,9 @@ pub fn setup(plat: &str) -> Option<Setup> {
             fields: vec![("spotify_client_id", "Client ID", r"^[0-9a-fA-F]{32}$")],
             steps: vec![
                 Step { text: "Open the Spotify Developer Dashboard and sign in. If it asks, accept the developer terms.", url: Some("https://developer.spotify.com/dashboard"), copies: vec![] },
-                Step { text: "Create an app. Name and description: anything (say, OmniPulse). Redirect URI: the address below, then Add. Tick Web API and Web Playback SDK, agree to the terms, and Save.", url: Some("https://developer.spotify.com/dashboard/create"),
+                Step { text: "Create an app. Name and description: anything (say, OmniPulse). Redirect URI: the address below, then Add. Agree to the terms and Save. Nothing else needs choosing: if it does ask which APIs you'll use, tick Web API.", url: Some("https://developer.spotify.com/dashboard/create"),
                     copies: vec![("App name", "OmniPulse".into()), ("Redirect URI", st["spotify_redirect"].as_str().filter(|s| !s.is_empty()).unwrap_or("http://127.0.0.1:8081/callback").to_string())] },
-                Step { text: "On your app's page, open Settings and copy its Client ID. There's no secret to copy: OmniPulse signs in without one.", url: None, copies: vec![] },
+                Step { text: "Copy the Client ID on your app's page. There's no secret to copy: OmniPulse signs in without one.", url: None, copies: vec![] },
             ],
             note: "With Premium, this app can be shared: friends with a free account can sign in with it too. On its page in the Developer Dashboard, open User Management and add each one (their name, and their Spotify account's email; up to five), then send them its Client ID.",
         },

@@ -470,9 +470,20 @@ fn overlay_page(cur: &Map<String, Value>, running: bool, acts: &[Value]) -> Vec<
     v.push(f("head", "", "On the Overlay", "", "", ""));
     v.push(f("note", "", "Pick what the overlay shows. Pinned parts also stay on your screen after you close the overlay. You can change this on the overlay too: click +, or Pin beside a part's name.", "", "", ""));
     if !running { v.push(f("note", "", "Chat, alerts, stream buttons and your stream's time come from the Stream Suite. Turn it on (Streaming > Suite) to add them.", "", "", "")); }
-    for (id, name) in ov::PINS.iter().filter(|p| running || !ov::needs_suite(p.0)) {
+    for (id, name) in ov::PINS.iter().filter(|p| (running || !ov::needs_suite(p.0)) && ov::offered(&o, p.0)) {
         let now = if !o.has(id) { "off" } else if o.pins.iter().any(|x| x == id) { "pin" } else { "on" };
         v.push(f("chips", &format!("ovPart_{id}"), name, ov::about(id), now, "off=Off|on=While Open|pin=Pinned"));
+        if *id == "lyrics" && o.has(id) {
+            let l = |x: &[(&str, &str)]| x.iter().map(|(k, n)| format!("{k}={n}")).collect::<Vec<_>>().join("|");
+            v.push(f("chips", "ovLyrSize", "Lyrics Size", "You can also change all of this on the overlay: click Style beside the lyrics.", o.lyr.size, &l(&ov::LYR_SIZES.map(|x| (x.0, x.1)))));
+            v.push(f("chips", "ovLyrLines", "Lyrics Lines", "", &o.lyr.lines.to_string(), "1=This Line|2=This and Next|3=Last, This and Next"));
+            v.push(f("chips", "ovLyrInk", "Lyrics Colour", "", &o.lyr.ink, &l(&ov::LYR_INKS.map(|x| (x.0, x.1)))));
+            v.push(f("chips", "ovLyrAlign", "Lyrics Alignment", "", if o.lyr.left { "left" } else { "center" }, "left=Left|center=Centre"));
+            v.push(f("chips", "ovLyrBack", "Lyrics Background", "Words Only shows just the words over your game, once the overlay is closed and the lyrics are pinned.", if o.lyr.card { "card" } else { "none" }, "card=Card|none=Words Only"));
+        }
+        if *id == "window" && o.has(id) {
+            v.push(f("note", "", "Your window moves onto the overlay while it's open, so you can click and type in it. It goes back where it was when you close the overlay. Windows can't hide another program's window from recordings, so your viewers can see it if you capture your whole screen.", "", "", ""));
+        }
         if *id == "web" && o.has(id) {
             v.push(f("text", "ovWeb", "Web Page Address", "The page to show. You can also type it on the overlay itself. To sign in to a site, open the overlay and sign in there.", s(cur, "ovWeb"), "twitch.tv/popout/yourname/chat"));
             v.push(f("slide", "ovWebSee", "How See-Through the Web Page Is", "Both while the overlay is open and once it's closed.", &o.web_see.to_string(), "0|90|%"));
@@ -481,7 +492,7 @@ fn overlay_page(cur: &Map<String, Value>, running: bool, acts: &[Value]) -> Vec<
     }
     v.push(f("slide", "ovPinSee", "How See-Through Pinned Parts Are", "Only while the overlay is closed. While it's open, they're solid. The web page has its own slider.", &o.see.to_string(), "0|80|%"));
     v.push(f("chips", "ovPinWhen", "When Pinned Parts Show", "Clicks go straight through them to your game. To move or click one, open the overlay first, then drag it by its name.", if o.always { "always" } else { "games" }, "games=Over Full-Screen Games|always=All the Time"));
-    v.push(f("buttons", "", "", "Puts everything you've dragged on the overlay back where it started.", "", "ovkey:tidy=Put Them Back"));
+    v.push(f("buttons", "", "", "Puts everything you've moved or resized on the overlay back how it started.", "", "ovkey:tidy=Put Them Back"));
     // (the stream's own, there only with the Suite on)
     if running {
     v.push(f("head", "", "Stream Buttons", "", "", ""));
@@ -514,7 +525,8 @@ fn overlay_page(cur: &Map<String, Value>, running: bool, acts: &[Value]) -> Vec<
         v.push(f("text", "ovSayDown", "Say This to Close", "", s(cur, "ovSayDown"), "Overlay down"));
     }
     v.push(f("head", "", "In Recordings and Streams", "", "", ""));
-    v.push(f("toggle", "ovSeen", "Show the Overlay to Viewers", "When this is off, your viewers don't see the overlay, even if you capture your whole screen.", if o.seen { "true" } else { "false" }, ""));
+    v.push(f("toggle", "ovAppSeen", "Show OmniPulse to Viewers", "OmniPulse's main window, when you capture it or your whole screen. Turn it off to keep it private, or leave it on to show people around the app.", if o.app_seen { "true" } else { "false" }, ""));
+    v.push(f("toggle", "ovSeen", "Show the Overlay to Viewers", "When this is off, your viewers don't see the overlay, even if you capture your whole screen. The eye at the top of the overlay switches this too.", if o.seen { "true" } else { "false" }, ""));
     v.push(f("note", "", "The overlay shows over games in a window or borderless full screen. A game in exclusive full screen covers it, so switch that game to borderless in its video settings.", "", "", ""));
     v
 }

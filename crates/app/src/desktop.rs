@@ -465,6 +465,14 @@ pub mod media {
     pub fn update(_now: &super::Now) {}
 }
 
+/// Running as administrator
+pub fn as_admin() -> bool {
+    #[cfg(windows)]
+    { static A: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *A.get_or_init(|| unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }) }
+    #[cfg(not(windows))]
+    false
+}
+
 // ---------- the taskbar widget's place: over the taskbar's empty room, left of the clock ----------
 #[cfg(windows)]
 pub mod dock {
